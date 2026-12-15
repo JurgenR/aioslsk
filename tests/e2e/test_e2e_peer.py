@@ -1,9 +1,10 @@
 from aioslsk.client import SoulSeekClient
 from aioslsk.commands import (
+    PeerGetDirectoryContentCommand,
     PeerGetSharesCommand,
     PeerGetUserInfoCommand,
 )
-from aioslsk.events import UserSharesReplyEvent, UserInfoUpdateEvent
+from aioslsk.events import UserDirectoryEvent, UserSharesReplyEvent, UserInfoUpdateEvent
 from .mock.server import MockServer
 from .fixtures import mock_server, client_1, client_2
 from .utils import (
@@ -67,10 +68,39 @@ class TestE2EPeer:
         assert event.current.has_slots_free is True
         assert event.current.queue_length == 0
 
-    # @pytest.mark.asyncio
-    # async def test_get_directory(self, mock_server: MockServer, client_1: SoulSeekClient, client_2: SoulSeekClient):
-    #     shares_listener = AsyncMock()
-    #     client_1.events.register(UserSharesReplyEvent, shares_listener)
-    #     await wait_until_clients_initialized(mock_server, amount=2)
+    @pytest.mark.asyncio
+    async def test_get_directory(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient
+    ):
 
-    #     await client_1.get_user_directory()
+        listener = AsyncMock()
+        client_1.events.register(UserDirectoryEvent, listener)
+        await wait_until_clients_initialized(mock_server, amount=2)
+
+        username = client_2.settings.credentials.username
+
+        # Get the remote path of the directory from the shares listing
+        shares, _ = await client_1.execute(PeerGetSharesCommand(username), response=True)
+        directory_name = next(
+            directory.name for directory in shares
+            if directory.name.endswith('Cool_Test_Album')
+        )
+
+        directories = await client_1.execute(
+            PeerGetDirectoryContentCommand(username, directory_name),
+            response=True
+        )
+
+        assert len(directories) == 1
+        assert directories[0].name == directory_name
+        assert [file.filename for file in directories[0].files] == ['Strange_Drone_Impact.mp3']
+
+        event = await wait_for_listener_awaited(listener)
+
+        assert isinstance(event, UserDirectoryEvent)
+        assert event.user.name == username
+        assert event.directory == directory_name
+        assert len(event.directories) == 1
