@@ -932,6 +932,9 @@ class PeerGetDirectoryContentCommand(BaseCommand[PeerDirectoryContentsReply.Requ
         self._ticket: Optional[int] = None
 
     async def send(self, client: SoulSeekClient):
+        if self._ticket is None:
+            self._ticket = next(client.ticket_generator)
+
         await client.network.send_peer_messages(
             self.username, PeerDirectoryContentsRequest.Request(self._ticket, self.directory)
         )
