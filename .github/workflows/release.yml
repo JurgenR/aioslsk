@@ -18,13 +18,31 @@ jobs:
           app_id: ${{ secrets.APP_ID }}
           private_key: ${{ secrets.APP_PRIVATE_KEY }}
 
-      - name: Publish aioslsk to PyPi
-        uses: code-specialist/pypi-poetry-publish@v1.2
+      - uses: actions/checkout@v7
         with:
-          PACKAGE_DIRECTORY: "./src/aioslsk/"
-          PYTHON_VERSION: "3.11"
-          POETRY_VERSION: "2.5.0"
-          POETRY_CORE_VERSION: "2.5.0"
-          ACCESS_TOKEN: ${{ steps.generate-app-token.outputs.token }}
-          BRANCH: "main"
-          PUBLISH_REGISTRY_PASSWORD: ${{ secrets.PYPI_TOKEN }}
+          ref: main
+          token: ${{ steps.generate-app-token.outputs.token }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.11"
+
+      - name: Set version from the release tag
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          sed -i -r 's/__version__ *= *".*"/__version__ = "'"$TAG"'"/' src/aioslsk/__init__.py
+          # Updates both pyproject.toml and the project's own entry in uv.lock
+          uv version "${TAG#v}" --no-sync
+          git add src/aioslsk/__init__.py pyproject.toml uv.lock
+          git -c user.name="github-actions[bot]" -c user.email="41898708+github-actions[bot]@users.noreply.github.com" \
+              commit -m "Change version to $TAG" --allow-empty
+          git push origin HEAD:main
+
+      - name: Publish aioslsk to PyPi
+        env:
+          UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
+        run: |
+          uv build
+          uv publish

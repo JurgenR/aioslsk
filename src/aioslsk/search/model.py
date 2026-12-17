@@ -65,15 +65,15 @@ class SearchQuery:
         """Generator for term matchers"""
         for include_term in self.include_terms:
             pattern = create_term_pattern(include_term, wildcard=False)
-            yield lambda fn: bool(pattern.search(fn))
+            yield lambda fn, p=pattern: bool(p.search(fn))
 
         for wildcard_term in self.wildcard_terms:
             pattern = create_term_pattern(wildcard_term, wildcard=True)
-            yield lambda fn: bool(pattern.search(fn))
+            yield lambda fn, p=pattern: bool(p.search(fn))
 
         for exclude_term in self.exclude_terms:
             pattern = create_term_pattern(exclude_term, wildcard=False)
-            yield lambda fn: not pattern.search(fn)
+            yield lambda fn, p=pattern: not p.search(fn)
 
     def has_inclusion_terms(self) -> bool:
         """Return whether this query has any valid inclusion terms"""

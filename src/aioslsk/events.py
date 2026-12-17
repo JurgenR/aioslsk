@@ -158,7 +158,7 @@ class EventBus:
         """
         for listener in self._get_listeners_for_event(event):
             try:
-                if iscoroutinefunction(listener):
+                if iscoroutinefunction(listener):  # ty: ignore[deprecated]
                     await listener(event)
                 else:
                     listener(event)
@@ -176,7 +176,7 @@ class EventBus:
         """
         for listener in self._get_listeners_for_event(event):
             try:
-                if iscoroutinefunction(listener):
+                if iscoroutinefunction(listener):  # ty: ignore[deprecated]
                     logger.warning(
                         "attempted to emit synchronous event to an async listener : %r",
                         listener

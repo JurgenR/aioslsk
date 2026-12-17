@@ -1,8 +1,7 @@
-from abc import ABC
 import asyncio
 
 
-class BaseManager(ABC):
+class BaseManager:
     """Base class for manager instances. This class provides hooks that will
     get called during starting and stopping of the client
     """

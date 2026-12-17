@@ -739,9 +739,9 @@ class TransferManager(BaseManager):
                 transfer.username,
                 PeerPlaceInQueueRequest.Request(transfer.remote_path)
             )
-        except ConnectionWriteError:
+        except ConnectionWriteError as exc:
             logger.info("failed to request place in queue of transfer : %s", transfer)
-            raise RequestPlaceFailedError("failed to request place in queue")
+            raise RequestPlaceFailedError("failed to request place in queue") from exc
 
         try:
             async with asyncio.timeout(15):
@@ -752,10 +752,10 @@ class TransferManager(BaseManager):
                         'filename': transfer.remote_path
                     }
                 )
-        except asyncio.TimeoutError:
+        except asyncio.TimeoutError as exc:
             logger.warning(
                 "timeout receiving response to place in queue for transfer : %s", transfer)
-            raise RequestPlaceFailedError("failed to request place in queue")
+            raise RequestPlaceFailedError("failed to request place in queue") from exc
 
         else:
             transfer.place_in_queue = response.place

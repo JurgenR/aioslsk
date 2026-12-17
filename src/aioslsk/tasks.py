@@ -39,10 +39,10 @@ class BackgroundTask:
         self._task: Optional[asyncio.Task] = None
 
     def resolve_interval(self) -> float:
-        if callable(self.interval):
-            return self.interval()
+        if isinstance(self.interval, (int, float)):
+            return self.interval
 
-        return self.interval
+        return self.interval()
 
     def start(self):
         if not self._task:
@@ -67,7 +67,7 @@ class BackgroundTask:
             await asyncio.sleep(self.resolve_interval())
 
         while True:
-            coro = self.task_coro(self.context) if self.context else self.task_coro()  # type: ignore[call-arg]
+            coro = self.task_coro(self.context) if self.context else self.task_coro()  # ty: ignore[too-many-positional-arguments, missing-argument]
             job_ival = await coro
 
             next_ival = self.resolve_interval() if job_ival is None else job_ival
@@ -78,9 +78,9 @@ class BackgroundTask:
 class Timer:
     """Re-schedulable timer which runs a callback after completion"""
 
-    def __init__(self, timeout: float, callback: TaskCoroutine):
+    def __init__(self, timeout: float, callback: Callable[[], Coroutine[None, None, Any]]):
         self.timeout: float = timeout
-        self.callback: TaskCoroutine = callback
+        self.callback: Callable[[], Coroutine[None, None, Any]] = callback
         self._task: Optional[asyncio.Task] = None
 
     def start(self):
@@ -98,7 +98,7 @@ class Timer:
 
     async def runner(self):
         await asyncio.sleep(self.timeout)
-        await self.callback()  # type: ignore[call-arg]
+        await self.callback()
 
     def reschedule(self, timeout: Optional[float] = None):
         self.timeout = self.timeout if timeout is None else timeout

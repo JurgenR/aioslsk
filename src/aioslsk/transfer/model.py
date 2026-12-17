@@ -257,7 +257,7 @@ class Transfer:
             oldest_time = self._speed_log[0][0]
 
             transfer_duration = current_time - oldest_time
-            if transfer_duration == 0.0:
+            if transfer_duration <= 0.0:
                 return 0.0
 
             return bytes_transfered / transfer_duration
@@ -268,7 +268,7 @@ class Transfer:
         else:
             transfer_duration = self.complete_time - self.start_time
 
-        if transfer_duration == 0.0:
+        if transfer_duration <= 0.0:
             return 0.0
 
         return self.bytes_transfered / transfer_duration

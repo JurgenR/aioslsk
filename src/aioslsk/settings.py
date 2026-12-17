@@ -180,7 +180,7 @@ class DebugSettings(BaseModel, validate_assignment=True):
 
 class Settings(BaseSettings, validate_assignment=True):
     network: NetworkSettings = Field(default_factory=NetworkSettings)
-    credentials: CredentialsSettings = Field(default_factory=CredentialsSettings)  # type: ignore
+    credentials: CredentialsSettings = Field(default_factory=CredentialsSettings)
     searches: SearchSettings = Field(default_factory=SearchSettings)
     shares: SharesSettings = Field(default_factory=SharesSettings)
     users: UsersSettings = Field(default_factory=UsersSettings)

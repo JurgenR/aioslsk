@@ -333,7 +333,7 @@ class DataConnection(Connection, abc.ABC):
         """
         try:
             if timeout:
-                async with asyncio.timeout(timeout) as self._read_timeout_object:  # type: ignore[assignment]
+                async with asyncio.timeout(timeout) as self._read_timeout_object:
                     data = await reader_coro
 
             else:
