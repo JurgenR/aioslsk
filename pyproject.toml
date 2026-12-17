@@ -52,14 +52,14 @@ tools = [
 ]
 
 [tool.uv]
-default-groups = ["dev"]   # `tools` stays opt-in, like Poetry's optional group
+default-groups = ["dev"]   # `tools` is opt-in: `uv sync --group tools`
 
 [tool.ruff]
 line-length = 120
 
 [tool.ruff.lint]
 # pycodestyle's whitespace/blank-line rules (E1, E2, E3) are still preview-only in ruff; without
-# this, ruff would check less than flake8 does today.
+# this, ruff would skip those checks.
 preview = true
 # E/F/W = what flake8 checked; B (bugbear), RUF and ASYNC are extra.
 select = ["E", "F", "W", "B", "RUF", "ASYNC"]
