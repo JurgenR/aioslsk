@@ -57,6 +57,10 @@ default-groups = ["dev"]   # `tools` is opt-in: `uv sync --group tools`
 [tool.ruff]
 line-length = 120
 
+[tool.ruff.format]
+# Keep each string's existing quotes
+quote-style = "preserve"
+
 [tool.ruff.lint]
 # pycodestyle's whitespace/blank-line rules (E1, E2, E3) are still preview-only in ruff; without
 # this, ruff would skip those checks.
@@ -73,6 +77,8 @@ ignore = [
 # Messages leave `MESSAGE_ID` unannotated to inherit the base class type: re-declaring it as
 # `ClassVar[uint8]` or `ClassVar[uint32]` is an incompatible override according to ty.
 "src/aioslsk/protocol/messages.py" = ["RUF045"]
+# The e2e tests import pytest fixtures, which look unused (F401) and redefined (F811) to ruff
+"tests/e2e/*.py" = ["F401", "F811"]
 
 [tool.ruff.lint.flake8-bugbear]
 # Flag enums are immutable, so `flags: TrackingFlag = TrackingFlag(0)` is a safe dataclass default (RUF009).
