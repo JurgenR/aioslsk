@@ -6,10 +6,12 @@ from tests.e2e.mock.model import DistributedValues, Settings
 
 
 class DistributedStrategy(ABC):
-
     def __init__(
-            self, settings: Settings, peers: list[Peer],
-            distributed_tree: dict[str, DistributedValues]):
+        self,
+        settings: Settings,
+        peers: list[Peer],
+        distributed_tree: dict[str, DistributedValues],
+    ):
 
         self.settings: Settings = settings
         self.peers: list[Peer] = peers
@@ -17,22 +19,17 @@ class DistributedStrategy(ABC):
 
     @classmethod
     @abstractmethod
-    def get_name(cls) -> str:
-        ...
+    def get_name(cls) -> str: ...
 
     @abstractmethod
-    def get_potential_parents(self, target_peer: Peer) -> list[Peer]:
-        ...
+    def get_potential_parents(self, target_peer: Peer) -> list[Peer]: ...
 
     def get_roots(self) -> list[Peer]:
         """Returns the distributed roots"""
         return self.get_potential_roots()
 
     def get_potential_roots(self) -> list[Peer]:
-        return [
-            peer for peer in self._get_valid_peers()
-            if self.tree[peer.user.name].level == 0
-        ]
+        return [peer for peer in self._get_valid_peers() if self.tree[peer.user.name].level == 0]
 
     def _get_valid_peers(self) -> list[Peer]:
         return [peer for peer in self.peers if peer.user]
@@ -53,11 +50,13 @@ class DistributedStrategy(ABC):
 
         return eligable_peers
 
-    def sort_peers_by_connect_time(self, peers: list[Peer], reverse: bool = False) -> list[Peer]:
-        peers.sort(
-            key=lambda p: p.connect_time,
-            reverse=reverse
-        )
+    def sort_peers_by_connect_time(
+        self,
+        peers: list[Peer],
+        reverse: bool = False,
+    ) -> list[Peer]:
+
+        peers.sort(key=lambda p: p.connect_time, reverse=reverse)
         return peers
 
 
@@ -69,10 +68,7 @@ class ConnectTimeOldestRootStrategy(DistributedStrategy):
         return 'connect_time_oldest_root'
 
     def get_potential_parents(self, target_peer: Peer) -> list[Peer]:
-        return [
-            peer for peer in self.get_roots()
-            if peer != target_peer
-        ]
+        return [peer for peer in self.get_roots() if peer != target_peer]
 
     def get_roots(self) -> list[Peer]:
         peers = self.sort_peers_by_connect_time(self.get_potential_roots())
@@ -93,7 +89,8 @@ class ConnectTimeChainStrategy(DistributedStrategy):
 
     def get_potential_parents(self, target_peer: Peer) -> list[Peer]:
         peers = [
-            peer for peer in self._get_peers_accepting_children()
+            peer
+            for peer in self._get_peers_accepting_children()
             if peer != target_peer and peer.connect_time < target_peer.connect_time
         ]
 
@@ -122,16 +119,12 @@ class ChainParentsStrategy(DistributedStrategy):
     def get_potential_parents(self, target_peer: Peer) -> list[Peer]:
         accepting_peers = self._get_peers_accepting_children()
         try:
-            max_level = max([
-                self.tree[peer.user.name].level for peer in accepting_peers
-                if peer != target_peer
-            ])
+            max_level = max([self.tree[peer.user.name].level for peer in accepting_peers if peer != target_peer])
         except ValueError:
             return []
 
         return [
-            peer for peer in accepting_peers
-            if self.tree[peer.user.name].level == max_level and peer != target_peer
+            peer for peer in accepting_peers if self.tree[peer.user.name].level == max_level and peer != target_peer
         ]
 
 
@@ -209,8 +202,11 @@ class RealisticParentsStrategy(DistributedStrategy):
     """
 
     def __init__(
-            self, settings: Settings, peers: list[Peer],
-            distributed_tree: dict[str, DistributedValues]):
+        self,
+        settings: Settings,
+        peers: list[Peer],
+        distributed_tree: dict[str, DistributedValues],
+    ):
 
         super().__init__(settings, peers, distributed_tree)
         self.root_percentage: float = 0.01
@@ -231,11 +227,7 @@ class RealisticParentsStrategy(DistributedStrategy):
         return random.choices(possible_peers, k=10)
 
     def get_roots(self) -> list[Peer]:
-        roots = sorted(
-            self.get_potential_roots(),
-            key=lambda p: p.user.avg_speed,
-            reverse=True
-        )
+        roots = sorted(self.get_potential_roots(), key=lambda p: p.user.avg_speed, reverse=True)
 
         amount_of_roots = ceil(len(self._get_valid_peers()) * self.root_percentage)
         return roots[:amount_of_roots]

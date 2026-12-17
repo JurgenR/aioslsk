@@ -16,6 +16,7 @@ This file contains 2 types of messages:
         data from another peer and the ``serialize`` method when sending to
         another peer
 """
+
 from dataclasses import dataclass, field
 import logging
 from typing import Optional
@@ -228,12 +229,8 @@ class AddUser(ServerMessage):
         status: Optional[int] = field(default=None, metadata={'type': uint32, 'if_true': 'exists'})
         user_stats: Optional[UserStats] = field(default=None, metadata={'type': UserStats, 'if_true': 'exists'})
         country_code: Optional[str] = field(
-            default=None,
-            metadata={
-                'type': string,
-                'if_true': 'exists',
-                'optional': True
-            })
+            default=None, metadata={'type': string, 'if_true': 'exists', 'optional': True}
+        )
 
 
 class RemoveUser(ServerMessage):
@@ -350,12 +347,8 @@ class JoinRoom(ServerMessage):
         users_countries: list[str] = field(metadata={'type': array, 'subtype': string})
         owner: Optional[str] = field(default=None, metadata={'type': string, 'optional': True})
         operators: Optional[list[str]] = field(
-            default=None,
-            metadata={
-                'type': array,
-                'subtype': string,
-                'optional': True
-            })
+            default=None, metadata={'type': array, 'subtype': string, 'optional': True}
+        )
 
 
 class LeaveRoom(ServerMessage):
@@ -722,12 +715,8 @@ class GetRecommendations(ServerMessage):
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x36)
-        recommendations: list[Recommendation] = field(
-            metadata={'type': array, 'subtype': Recommendation}
-        )
-        unrecommendations: list[Recommendation] = field(
-            metadata={'type': array, 'subtype': Recommendation}
-        )
+        recommendations: list[Recommendation] = field(metadata={'type': array, 'subtype': Recommendation})
+        unrecommendations: list[Recommendation] = field(metadata={'type': array, 'subtype': Recommendation})
 
 
 class GetInterests(ServerMessage):
@@ -767,12 +756,8 @@ class GetGlobalRecommendations(ServerMessage):
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x38)
-        recommendations: list[Recommendation] = field(
-            metadata={'type': array, 'subtype': Recommendation}
-        )
-        unrecommendations: list[Recommendation] = field(
-            metadata={'type': array, 'subtype': Recommendation}
-        )
+        recommendations: list[Recommendation] = field(metadata={'type': array, 'subtype': Recommendation})
+        unrecommendations: list[Recommendation] = field(metadata={'type': array, 'subtype': Recommendation})
 
 
 class GetUserInterests(ServerMessage):
@@ -1040,7 +1025,6 @@ class ParentInactivityTimeout(ServerMessage):
 
 
 class SearchInactivityTimeout(ServerMessage):
-
     """Presumably indicates after how much time search responses should no
     longer be accepted
 
@@ -1067,7 +1051,6 @@ class MinParentsInCache(ServerMessage):
 
 
 class DistributedDistributeInterval(ServerMessage):
-
     """Deprecated distributed network related message
 
     :status: DEPRECATED, DEFUNCT"""
@@ -1396,7 +1379,6 @@ class GiveUserPrivileges(ServerMessage):
 
 
 class PrivilegesNotification(ServerMessage):
-
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x7C)
@@ -1405,7 +1387,6 @@ class PrivilegesNotification(ServerMessage):
 
 
 class PrivilegesNotificationAck(ServerMessage):
-
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x7D)
@@ -1808,6 +1789,7 @@ class CannotCreateRoom(ServerMessage):
 
 # Peer Initialization messages
 
+
 class PeerPierceFirewall(PeerInitializationMessage):
     """Sent after connection was successfully established in response to a
     :ref:`ConnectToPeer` message. The ``ticket`` used here should be the ticket
@@ -1854,6 +1836,7 @@ class PeerInit(PeerInitializationMessage):
 
 # Peer messages
 
+
 class PeerSharesRequest(PeerMessage):
     """Request all shared files/directories from a peer
 
@@ -1899,16 +1882,13 @@ class PeerSharesReply(PeerMessage):
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x05)
-        directories: list[DirectoryData] = field(
-            metadata={'type': array, 'subtype': DirectoryData}
-        )
+        directories: list[DirectoryData] = field(metadata={'type': array, 'subtype': DirectoryData})
         # Unknown field that always seems to be 0, possibilities:
         # * This was another list, but it always empty (not tested)
         # * This is a ticket: See explanation of ticket in PeerSharesRequest
         unknown: int = field(default=0, metadata={'type': uint32})
         locked_directories: Optional[list[DirectoryData]] = field(
-            default=None,
-            metadata={'type': array, 'subtype': DirectoryData, 'optional': True}
+            default=None, metadata={'type': array, 'subtype': DirectoryData, 'optional': True}
         )
 
         def serialize(self, compress: bool = True) -> bytes:
@@ -1956,15 +1936,14 @@ class PeerSearchReply(PeerMessage):
         queue_size: int = field(metadata={'type': uint32})
         unknown: Optional[int] = field(default=0, metadata={'type': uint32})
         locked_results: Optional[list[FileData]] = field(
-            default=None,
-            metadata={'type': array, 'subtype': FileData, 'optional': True}
+            default=None, metadata={'type': array, 'subtype': FileData, 'optional': True}
         )
 
         def serialize(self, compress: bool = True) -> bytes:
             return super(type(self), self).serialize(compress)
 
         @classmethod
-        def deserialize(cls, pos: int,  message: bytes, decompress: bool = True):
+        def deserialize(cls, pos: int, message: bytes, decompress: bool = True):
             return super(cls, cls).deserialize(pos, message, decompress)
 
 
@@ -2154,6 +2133,7 @@ class PeerUploadQueueNotification(PeerMessage):
 
 
 # Distributed messages
+
 
 class DistributedPing(DistributedMessage):
     """Ping request from the parent. Most clients do not send this.

@@ -52,19 +52,17 @@ _COMPRESSED_FORMATS = [
     'MP3',
     'MP4',
     'ASF',  # WMA
-    'OggVorbis'
+    'OggVorbis',
 ]
-_LOSSLESS_FORMATS = [
-    'FLAC',
-    'WAVE'
-]
+_LOSSLESS_FORMATS = ['FLAC', 'WAVE']
 _QUERY_CLEAN_PATTERN = re.compile(r"[\W_]")
 """Pattern to remove all non-word/digit characters from a string"""
 
 
 def scan_directory(
-        shared_directory: SharedDirectory,
-        children: Optional[list[SharedDirectory]] = None) -> set[SharedItem]:
+    shared_directory: SharedDirectory,
+    children: Optional[list[SharedDirectory]] = None,
+) -> set[SharedItem]:
     """Scans the directory for items to share
 
     Warning: when using ProcessPoolExecutor on this method the returned items
@@ -99,9 +97,7 @@ def scan_directory(
             except OSError:
                 logger.debug("could not get modified time for file : %r ", filepath)
             else:
-                shared_items.add(
-                    SharedItem(shared_directory, subdir, filename, modified)
-                )
+                shared_items.add(SharedItem(shared_directory, subdir, filename, modified))
 
     return shared_items
 
@@ -119,27 +115,54 @@ def extract_attributes(filepath: str) -> ItemAttributes:
 
         if mutagen_file.__class__.__name__ in _COMPRESSED_FORMATS:
             attributes = [
-                (0, int(mutagen_file.info.bitrate / 1000), ),
-                (1, int(mutagen_file.info.length), )
+                (
+                    0,
+                    int(mutagen_file.info.bitrate / 1000),
+                ),
+                (
+                    1,
+                    int(mutagen_file.info.length),
+                ),
             ]
 
             # Figure out bitrate mode if applicable
             bitrate_mode = getattr(mutagen_file, 'bitrate_mode', BitrateMode.UNKNOWN)
             if bitrate_mode == BitrateMode.CBR:
-                attributes.append((2, 0, ))
-            elif bitrate_mode in (BitrateMode.VBR, BitrateMode.ABR, ):
-                attributes.append((2, 1, ))
+                attributes.append(
+                    (
+                        2,
+                        0,
+                    )
+                )
+            elif bitrate_mode in (
+                BitrateMode.VBR,
+                BitrateMode.ABR,
+            ):
+                attributes.append(
+                    (
+                        2,
+                        1,
+                    )
+                )
 
         elif mutagen_file.__class__.__name__ in _LOSSLESS_FORMATS:
             attributes = [
-                (1, int(mutagen_file.info.length), ),
-                (4, mutagen_file.info.sample_rate, ),
-                (5, mutagen_file.info.bits_per_sample, ),
+                (
+                    1,
+                    int(mutagen_file.info.length),
+                ),
+                (
+                    4,
+                    mutagen_file.info.sample_rate,
+                ),
+                (
+                    5,
+                    mutagen_file.info.bits_per_sample,
+                ),
             ]
 
     except mutagen.MutagenError as exc:
-        logger.warning(
-            "failed retrieve audio file metadata. path=%r", filepath, exc_info=exc)
+        logger.warning("failed retrieve audio file metadata. path=%r", filepath, exc_info=exc)
 
     return attributes
 
@@ -148,9 +171,13 @@ class SharesManager(BaseManager):
     _ALIAS_LENGTH = 5
 
     def __init__(
-            self, settings: Settings, event_bus: EventBus,
-            network: Network, cache: Optional[SharesCache] = None,
-            executor_factory: Optional[ExecutorFactory] = None):
+        self,
+        settings: Settings,
+        event_bus: EventBus,
+        network: Network,
+        cache: Optional[SharesCache] = None,
+        executor_factory: Optional[ExecutorFactory] = None,
+    ):
 
         self._settings: Settings = settings
         self._event_bus: EventBus = event_bus
@@ -163,18 +190,13 @@ class SharesManager(BaseManager):
         self.executor: Optional[Executor] = None
         self.executor_factory: Optional[ExecutorFactory] = executor_factory
 
-        self.naming_strategies: list[NamingStrategy] = [
-            DefaultNamingStrategy(),
-            NumberDuplicateStrategy()
-        ]
+        self.naming_strategies: list[NamingStrategy] = [DefaultNamingStrategy(), NumberDuplicateStrategy()]
 
         self.register_listeners()
 
     def register_listeners(self):
-        self._event_bus.register(
-            SessionInitializedEvent, self._on_session_initialized)
-        self._event_bus.register(
-            SessionDestroyedEvent, self._on_session_destroyed)
+        self._event_bus.register(SessionInitializedEvent, self._on_session_initialized)
+        self._event_bus.register(SessionDestroyedEvent, self._on_session_destroyed)
 
     @property
     def shared_directories(self):
@@ -198,12 +220,11 @@ class SharesManager(BaseManager):
         path_bytes = path.encode('utf8')
         unique_id = uuid.getnode().to_bytes(6, sys.byteorder)
 
-        alias_bytearr = bytearray(
-            [unique_id[-1] | offset for _ in range(self._ALIAS_LENGTH)])
+        alias_bytearr = bytearray([unique_id[-1] | offset for _ in range(self._ALIAS_LENGTH)])
 
         # Chunk the path into pieces of 5
         for c_idx in range(0, len(path_bytes), self._ALIAS_LENGTH):
-            chunk = path_bytes[c_idx:c_idx + self._ALIAS_LENGTH]
+            chunk = path_bytes[c_idx : c_idx + self._ALIAS_LENGTH]
             # previous_iter_byte XOR unique_id XOR current_iter_byte
             for b_idx, byte in enumerate(chunk):
                 alias_bytearr[b_idx] ^= byte ^ unique_id[b_idx]
@@ -245,15 +266,11 @@ class SharesManager(BaseManager):
                 shared_directory = self.get_shared_directory(directory_entry.path)
             except SharedDirectoryError:
                 shared_directory = self.add_shared_directory(
-                    directory_entry.path,
-                    share_mode=directory_entry.share_mode,
-                    users=directory_entry.users
+                    directory_entry.path, share_mode=directory_entry.share_mode, users=directory_entry.users
                 )
             else:
                 self.update_shared_directory(
-                    shared_directory,
-                    share_mode=directory_entry.share_mode,
-                    users=directory_entry.users or []
+                    shared_directory, share_mode=directory_entry.share_mode, users=directory_entry.users or []
                 )
 
             new_shared_directories.append(shared_directory)
@@ -303,7 +320,11 @@ class SharesManager(BaseManager):
             self._add_item_to_term_map(item)
         logger.debug("term map contains %d terms", len(self._term_map))
 
-    def get_shared_item_cache(self, remote_path: str, username: Optional[str] = None) -> SharedItem:
+    def get_shared_item_cache(
+        self,
+        remote_path: str,
+        username: Optional[str] = None,
+    ) -> SharedItem:
         """Gets a shared item from the cache if it exists
 
         If a ``username`` is passed this will also check if the file is locked
@@ -328,7 +349,11 @@ class SharesManager(BaseManager):
         else:
             raise FileNotFoundError(f"file name {remote_path} not found in cache")
 
-    async def get_shared_item(self, remote_path: str, username: Optional[str] = None) -> SharedItem:
+    async def get_shared_item(
+        self,
+        remote_path: str,
+        username: Optional[str] = None,
+    ) -> SharedItem:
         """Same as :meth:`get_shared_item_cache` but also checks if the file
         exists on disk
 
@@ -341,13 +366,14 @@ class SharesManager(BaseManager):
         """
         item = self.get_shared_item_cache(remote_path, username=username)
         if not await asyncos.path.exists(item.get_absolute_path()):
-            raise FileNotFoundError(
-                f"file with remote_path {remote_path} found in cache but not on disk"
-            )
+            raise FileNotFoundError(f"file with remote_path {remote_path} found in cache but not on disk")
         return item
 
     def find_shared_item_cache(
-            self, remote_path: str, username: Optional[str] = None) -> Optional[SharedItem]:
+        self,
+        remote_path: str,
+        username: Optional[str] = None,
+    ) -> Optional[SharedItem]:
         """Equivelant to :meth:`get_shared_item_cache` but returns ``None`` if the
         shared item is not found
         """
@@ -357,7 +383,10 @@ class SharesManager(BaseManager):
             return None
 
     async def find_shared_item(
-            self, remote_path: str, username: Optional[str] = None) -> Optional[SharedItem]:
+        self,
+        remote_path: str,
+        username: Optional[str] = None,
+    ) -> Optional[SharedItem]:
         """Equivelant to :meth:`get_shared_item` but returns ``None`` if the
         shared item is not found
         """
@@ -367,9 +396,11 @@ class SharesManager(BaseManager):
             return None
 
     def add_shared_directory(
-            self, shared_directory: str,
-            share_mode: DirectoryShareMode = DirectoryShareMode.EVERYONE,
-            users: Optional[list[str]] = None) -> SharedDirectory:
+        self,
+        shared_directory: str,
+        share_mode: DirectoryShareMode = DirectoryShareMode.EVERYONE,
+        users: Optional[list[str]] = None,
+    ) -> SharedDirectory:
         """Adds a shared directory. This method will call :meth:`generate_alias`
         and add the directory to the directory map.
 
@@ -388,19 +419,14 @@ class SharesManager(BaseManager):
         :raise SharedDirectoryError: if the directory is already shared
         """
         if self.is_directory_shared(shared_directory):
-            raise SharedDirectoryError(
-                f"directory {shared_directory} is already shared")
+            raise SharedDirectoryError(f"directory {shared_directory} is already shared")
 
         # Generate an absolute path, alias and create the object
         abs_directory = os.path.normpath(os.path.abspath(shared_directory))
         alias = self.generate_alias(abs_directory)
 
         directory_object = SharedDirectory(
-            shared_directory,
-            abs_directory,
-            alias,
-            share_mode=share_mode,
-            users=users or []
+            shared_directory, abs_directory, alias, share_mode=share_mode, users=users or []
         )
 
         # If the new directory is a child of an existing directory, move items
@@ -419,9 +445,11 @@ class SharesManager(BaseManager):
         return directory_object
 
     def update_shared_directory(
-            self, directory: str | SharedDirectory,
-            share_mode: Optional[DirectoryShareMode] = None,
-            users: Optional[list[str]] = None) -> SharedDirectory:
+        self,
+        directory: str | SharedDirectory,
+        share_mode: Optional[DirectoryShareMode] = None,
+        users: Optional[list[str]] = None,
+    ) -> SharedDirectory:
         """Updates ``share_mode`` and ``users`` values for the given directory
 
         :param directory: if a string is given this method will attempt to find
@@ -445,7 +473,10 @@ class SharesManager(BaseManager):
 
         return shared_directory
 
-    def remove_shared_directory(self, directory: str | SharedDirectory) -> SharedDirectory:
+    def remove_shared_directory(
+        self,
+        directory: str | SharedDirectory,
+    ) -> SharedDirectory:
         """Removes the given shared directory. If the directory was a
         subdirectory of another shared directory its items will be moved into
         that directory
@@ -480,9 +511,7 @@ class SharesManager(BaseManager):
             shared_directory = self.get_shared_directory(directory)
         else:
             if directory not in self._shared_directories:
-                raise SharedDirectoryError(
-                    "attempted to remove directory which was not added to the manager"
-                )
+                raise SharedDirectoryError("attempted to remove directory which was not added to the manager")
             else:
                 shared_directory = directory
 
@@ -513,8 +542,7 @@ class SharesManager(BaseManager):
             if shared_directory.absolute_path == abs_path:
                 return shared_directory
 
-        raise SharedDirectoryError(
-            f"did not find shared directory with path : {directory}")
+        raise SharedDirectoryError(f"did not find shared directory with path : {directory}")
 
     def is_directory_shared(self, directory: str) -> bool:
         """Checks if a directory is already a shared directory by checking the
@@ -537,19 +565,13 @@ class SharesManager(BaseManager):
         loop = asyncio.get_running_loop()
 
         if shared_directory not in self._shared_directories:
-            raise SharedDirectoryError(
-                "attempted to scan directory which was not added to the manager"
-            )
+            raise SharedDirectoryError("attempted to scan directory which was not added to the manager")
 
         logger.info("scheduling scan for directory : %r", shared_directory)
         try:
             shared_items: set[SharedItem] = await loop.run_in_executor(
                 self.executor,
-                partial(
-                    scan_directory,
-                    shared_directory,
-                    children=self._get_child_directories(shared_directory)
-                )
+                partial(scan_directory, shared_directory, children=self._get_child_directories(shared_directory)),
             )
         except Exception:
             logger.exception("exception scanning directory : %r", shared_directory)
@@ -571,12 +593,15 @@ class SharesManager(BaseManager):
             # with a changed `modified` parameter will also be removed meaning
             # their attributes will be reset and these files attributes need
             # to be rescanned
-            shared_directory.items -= (shared_directory.items ^ shared_items)
+            shared_directory.items -= shared_directory.items ^ shared_items
 
         self._build_term_map(shared_directory)
         self._cleanup_term_map()
 
-    async def scan_directory_file_attributes(self, shared_directory: SharedDirectory):
+    async def scan_directory_file_attributes(
+        self,
+        shared_directory: SharedDirectory,
+    ):
         """Scans the file attributes for files in the given ``shared_directory``
         only files that do not have attributes will be scanned
 
@@ -592,28 +617,29 @@ class SharesManager(BaseManager):
         futures: list[asyncio.Future] = []
         for item in shared_directory.items:
             if item.attributes is None:
-                future = loop.run_in_executor(
-                    self.executor,
-                    partial(extract_attributes, item.get_absolute_path())
-                )
-                future.add_done_callback(
-                    partial(self._extract_attributes_callback, item)
-                )
+                future = loop.run_in_executor(self.executor, partial(extract_attributes, item.get_absolute_path()))
+                future.add_done_callback(partial(self._extract_attributes_callback, item))
                 futures.append(future)
 
         logger.debug(
             "scheduled %d / %d items for attribute extracting for directory %s",
-            len(futures), len(shared_directory.items), shared_directory
+            len(futures),
+            len(shared_directory.items),
+            shared_directory,
         )
 
         start = time.perf_counter()
 
         await asyncio.gather(*futures, return_exceptions=True)
 
-        logger.debug(
-            "scanned attributes for %d items in %f s", len(futures), time.perf_counter() - start)
+        logger.debug("scanned attributes for %d items in %f s", len(futures), time.perf_counter() - start)
 
-    def _extract_attributes_callback(self, item: SharedItem, future: asyncio.Future):
+    def _extract_attributes_callback(
+        self,
+        item: SharedItem,
+        future: asyncio.Future,
+    ):
+
         try:
             item.attributes = future.result()
         except Exception:
@@ -628,23 +654,17 @@ class SharesManager(BaseManager):
         """
         start_time = time.perf_counter()
 
-        files_tasks = [
-            self.scan_directory_files(shared_directory)
-            for shared_directory in self._shared_directories
-        ]
+        files_tasks = [self.scan_directory_files(shared_directory) for shared_directory in self._shared_directories]
         await asyncio.gather(*files_tasks, return_exceptions=True)
 
         attribute_futures = [
-            self.scan_directory_file_attributes(shared_directory)
-            for shared_directory in self._shared_directories
+            self.scan_directory_file_attributes(shared_directory) for shared_directory in self._shared_directories
         ]
         await asyncio.gather(*attribute_futures)
 
         logger.info("completed scan in %f seconds", time.perf_counter() - start_time)
         folder_count, file_count = self.get_stats()
-        await self._event_bus.emit(
-            ScanCompleteEvent(folder_count, file_count)
-        )
+        await self._event_bus.emit(ScanCompleteEvent(folder_count, file_count))
 
         await self.report_shares()
 
@@ -655,9 +675,8 @@ class SharesManager(BaseManager):
         self,
         query: str | SearchQuery,
         username: Optional[str] = None,
-        excluded_search_phrases: Optional[list[str]] = None
+        excluded_search_phrases: Optional[list[str]] = None,
     ) -> tuple[list[SharedItem], list[SharedItem]]:
-
         """Performs a query on the ``shared_directories`` returning the matching
         items. If ``username`` is passed this method will return a list of
         visible results and list of locked results. If ``None`` the second list
@@ -706,10 +725,7 @@ class SharesManager(BaseManager):
                     continue
 
                 if idx == 0:
-                    matching_terms = [
-                        map_term for map_term in self._term_map.keys()
-                        if map_term.endswith(subterm)
-                    ]
+                    matching_terms = [map_term for map_term in self._term_map.keys() if map_term.endswith(subterm)]
 
                     if not matching_terms:  # Optimization
                         return [], []
@@ -750,7 +766,6 @@ class SharesManager(BaseManager):
         to_keep = set()
         excl_phrases = excluded_search_phrases or []
         for found_item in found_items:
-
             if not all(matcher(found_item.get_query_path()) for matcher in search_query.matchers_iter()):
                 continue
 
@@ -759,7 +774,8 @@ class SharesManager(BaseManager):
                 if excl_phrase in found_item.get_query_path().lower():
                     logger.debug(
                         "removing search result %r due to excluded phrase %r",
-                        found_item.get_absolute_path(), excl_phrase
+                        found_item.get_absolute_path(),
+                        excl_phrase,
                     )
                     break
 
@@ -789,13 +805,8 @@ class SharesManager(BaseManager):
 
         :return: directory and file count as a ``tuple``
         """
-        file_count = sum(
-            len(directory.items) for directory in self._shared_directories
-        )
-        dir_count = sum(
-            len(set(item.subdir for item in directory.items))
-            for directory in self._shared_directories
-        )
+        file_count = sum(len(directory.items) for directory in self._shared_directories)
+        dir_count = sum(len(set(item.subdir for item in directory.items)) for directory in self._shared_directories)
         return dir_count, file_count
 
     def calculate_download_path(self, remote_path: str) -> tuple[str, str]:
@@ -806,13 +817,13 @@ class SharesManager(BaseManager):
         """
         download_dir = self.get_download_directory()
 
-        return chain_strategies(
-            self.naming_strategies,
-            remote_path,
-            download_dir
-        )
+        return chain_strategies(self.naming_strategies, remote_path, download_dir)
 
-    def get_shared_directories_for_user(self, username: str) -> tuple[list[SharedDirectory], list[SharedDirectory]]:
+    def get_shared_directories_for_user(
+        self,
+        username: str,
+    ) -> tuple[list[SharedDirectory], list[SharedDirectory]]:
+
         public_dirs = []
         locked_dirs = []
         for shared_dir in self._shared_directories:
@@ -823,7 +834,10 @@ class SharesManager(BaseManager):
 
         return public_dirs, locked_dirs
 
-    def create_shares_reply(self, username: str) -> tuple[list[DirectoryData], list[DirectoryData]]:
+    def create_shares_reply(
+        self,
+        username: str,
+    ) -> tuple[list[DirectoryData], list[DirectoryData]]:
         """Creates a complete list of the currently shared items as a reply to
         a :class:`.PeerSharesRequest` messages
 
@@ -832,7 +846,11 @@ class SharesManager(BaseManager):
         :return: ``tuple`` with two lists: public directories and locked
             directories
         """
-        def list_unique_directories(directories: list[SharedDirectory]) -> dict[tuple[str, ...], list[SharedItem]]:
+
+        def list_unique_directories(
+            directories: list[SharedDirectory],
+        ) -> dict[tuple[str, ...], list[SharedItem]]:
+
             response_dirs: dict[tuple[str, ...], list[SharedItem]] = {}
 
             for directory in directories:
@@ -841,7 +859,7 @@ class SharesManager(BaseManager):
 
                     # Create all possible subdirectory paths
                     for x in range(len(dir_path)):
-                        dir_path_subpart = dir_path[:x + 1]
+                        dir_path_subpart = dir_path[: x + 1]
                         if dir_path_subpart not in response_dirs:
                             response_dirs[dir_path_subpart] = []
 
@@ -849,26 +867,29 @@ class SharesManager(BaseManager):
 
             return response_dirs
 
-        def convert_to_directory_shares(directory_map: dict[tuple[str, ...], list[SharedItem]]) -> list[DirectoryData]:
+        def convert_to_directory_shares(
+            directory_map: dict[tuple[str, ...], list[SharedItem]],
+        ) -> list[DirectoryData]:
+
             public_shares = []
             for directory, files in directory_map.items():
                 public_shares.append(
                     DirectoryData(
-                        name='\\'.join(directory),
-                        files=convert_items_to_file_data(files, use_full_path=False)
+                        name='\\'.join(directory), files=convert_items_to_file_data(files, use_full_path=False)
                     )
                 )
             return public_shares
 
         visible_dirs, locked_dirs = self.get_shared_directories_for_user(username)
-        visible_shares = convert_to_directory_shares(
-            list_unique_directories(visible_dirs))
-        locked_shares = convert_to_directory_shares(
-            list_unique_directories(locked_dirs))
+        visible_shares = convert_to_directory_shares(list_unique_directories(visible_dirs))
+        locked_shares = convert_to_directory_shares(list_unique_directories(locked_dirs))
 
         return visible_shares, locked_shares
 
-    def create_directory_reply(self, remote_directory: str) -> list[DirectoryData]:
+    def create_directory_reply(
+        self,
+        remote_directory: str,
+    ) -> list[DirectoryData]:
         """Lists directory data as a response to a directory request. This will
         not contain any information about subdirectories, only the files within
         that directory
@@ -900,12 +921,7 @@ class SharesManager(BaseManager):
         if not is_shared:
             return []
 
-        return [
-            DirectoryData(
-                name=remote_directory,
-                files=convert_items_to_file_data(items, use_full_path=False)
-            )
-        ]
+        return [DirectoryData(name=remote_directory, files=convert_items_to_file_data(items, use_full_path=False))]
 
     def _add_item_to_term_map(self, item: SharedItem):
         path = (item.subdir + "/" + item.filename).lower()
@@ -919,17 +935,18 @@ class SharesManager(BaseManager):
             self._term_map[term].add(item)
 
     def _cleanup_term_map(self):
-        self._term_map = {
-            term: values for term, values in self._term_map.items()
-            if len(values) > 0
-        }
+        self._term_map = {term: values for term, values in self._term_map.items() if len(values) > 0}
 
-    def _get_parent_directories(self, shared_directory: SharedDirectory) -> list[SharedDirectory]:
+    def _get_parent_directories(
+        self,
+        shared_directory: SharedDirectory,
+    ) -> list[SharedDirectory]:
         """Returns a list of parent shared directories. The parent directories
         will be sorted by length of the absolute path (longest last)
         """
         parent_dirs = [
-            directory for directory in self._shared_directories
+            directory
+            for directory in self._shared_directories
             if directory != shared_directory and directory.is_parent_of(shared_directory)
         ]
         return sorted(parent_dirs, key=lambda d: len(d.absolute_path))
@@ -937,14 +954,18 @@ class SharesManager(BaseManager):
     def _get_child_directories(self, shared_directory: SharedDirectory):
         """Returns a list of child directories"""
         children = [
-            directory for directory in self._shared_directories
+            directory
+            for directory in self._shared_directories
             if directory != shared_directory and directory.is_child_of(shared_directory)
         ]
         return children
 
-    def is_directory_locked(self, directory: SharedDirectory, username: str) -> bool:
-        """Checks if the shared directory is locked for the given ``username``
-        """
+    def is_directory_locked(
+        self,
+        directory: SharedDirectory,
+        username: str,
+    ) -> bool:
+        """Checks if the shared directory is locked for the given ``username``"""
         if directory.share_mode == DirectoryShareMode.FRIENDS:
             return username not in self._settings.users.friends
         elif directory.share_mode == DirectoryShareMode.USERS:
@@ -963,10 +984,7 @@ class SharesManager(BaseManager):
         folder_count, file_count = self.get_stats()
         logger.debug("reporting shares (folder_count=%d, file_count=%d)", folder_count, file_count)
         await self._network.send_server_messages(
-            SharedFoldersFiles.Request(
-                shared_folder_count=folder_count,
-                shared_file_count=file_count
-            )
+            SharedFoldersFiles.Request(shared_folder_count=folder_count, shared_file_count=file_count)
         )
 
     async def _on_session_initialized(self, event: SessionInitializedEvent):

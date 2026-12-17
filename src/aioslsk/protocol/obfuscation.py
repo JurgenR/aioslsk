@@ -6,6 +6,7 @@ de-obfuscate the key is XOR'd with the next 4 bytes of the message, after which
 a circular rotation of 31 bits to the right is performed on the key, the result
 of the rotation is then XOR'd with the next 4 bytes of the message and so forth
 """
+
 import secrets
 from typing import Optional
 
@@ -59,9 +60,7 @@ def _build_key_lookup_tables() -> tuple[tuple[int, ...], ...]:
         for byte_value in range(256):
             key_i = byte_value << (8 * key_byte_position)
             block = b''.join(
-                ((key_i >> rot) | ((key_i << (32 - rot)) & _MASK)).to_bytes(
-                    KEY_SIZE, 'little'
-                )
+                ((key_i >> rot) | ((key_i << (32 - rot)) & _MASK)).to_bytes(KEY_SIZE, 'little')
                 for rot in range(31, -1, -1)
             )
             values.append(int.from_bytes(block, 'little'))
@@ -108,19 +107,15 @@ def _xor(data: bytes, key: bytes) -> bytes:
 
     keystream = _create_keystream(key, min(length, CHUNK_SIZE))
     if length <= CHUNK_SIZE:
-        return (
-            int.from_bytes(data, 'little') ^ int.from_bytes(keystream, 'little')
-        ).to_bytes(length, 'little')
+        return (int.from_bytes(data, 'little') ^ int.from_bytes(keystream, 'little')).to_bytes(length, 'little')
 
     full_mask = int.from_bytes(keystream, 'little')
     pieces = []
     data_view = memoryview(data)
     for offset in range(0, length, CHUNK_SIZE):
-        piece = data_view[offset:offset + CHUNK_SIZE]
+        piece = data_view[offset : offset + CHUNK_SIZE]
         size = len(piece)
-        mask = full_mask if size == CHUNK_SIZE else int.from_bytes(
-            keystream[:size], 'little'
-        )
+        mask = full_mask if size == CHUNK_SIZE else int.from_bytes(keystream[:size], 'little')
         pieces.append((int.from_bytes(piece, 'little') ^ mask).to_bytes(size, 'little'))
 
     return b''.join(pieces)

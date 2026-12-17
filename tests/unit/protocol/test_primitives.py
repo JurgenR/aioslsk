@@ -28,18 +28,16 @@ class FieldWithoutType(MessageDataclass):
 
 
 class TestPrimitives:
-
     def test_whenDecodeString_utf8_shouldDecode(self):
-        a_string = "test \u4E20"
+        a_string = "test \u4e20"
         assert a_string == decode_string(a_string.encode('utf8'))
 
     def test_whenDecodeString_cp1252_shouldDecode(self):
-        a_string = "test \xF1"
+        a_string = "test \xf1"
         assert a_string == decode_string(a_string.encode('cp1252'))
 
 
 class TestMessageDataclass:
-
     def test_whenDeserialize_andHasUnparsedBytes_shouldWarn(self, caplog):
         data = bytes.fromhex('0400000001000000ff')
         SimpleMessage.deserialize(0, data)
@@ -63,7 +61,6 @@ class TestMessageDataclass:
 
 
 class TestFileData:
-
     def test_getAttributeMap(self):
         attrs = [
             Attribute(0, 320),
@@ -72,7 +69,7 @@ class TestFileData:
             Attribute(4, 44100),
             Attribute(5, 24),
             # Unknown value
-            Attribute(10, 10)
+            Attribute(10, 10),
         ]
         file_data = FileData(1, 'test', 2, '', attrs)
 
@@ -81,5 +78,5 @@ class TestFileData:
             AttributeKey.DURATION: 120,
             AttributeKey.VBR: 1,
             AttributeKey.SAMPLE_RATE: 44100,
-            AttributeKey.BIT_DEPTH: 24
+            AttributeKey.BIT_DEPTH: 24,
         }

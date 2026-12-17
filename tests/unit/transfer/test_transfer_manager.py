@@ -39,14 +39,8 @@ from aioslsk.user.manager import UserManager
 FRIEND = 'friend0'
 DEFAULT_SETTINGS = {
     'credentials': {'username': 'user0', 'password': 'pass0'},
-    'transfers': {
-        'limits': {
-            'upload_slots': 2
-        }
-    },
-    'users': {
-        'friends': [FRIEND]
-    }
+    'transfers': {'limits': {'upload_slots': 2}},
+    'users': {'friends': [FRIEND]},
 }
 DEFAULT_FILENAME = "myfile.mp3"
 DEFAULT_USERNAME = "username"
@@ -57,8 +51,8 @@ RESOURCES = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'resources
 def user_manager() -> UserManager:
     user_manager = UserManager(
         Settings(**DEFAULT_SETTINGS),
-        Mock(), # Event bus
-        AsyncMock(), # Network
+        Mock(),  # Event bus
+        AsyncMock(),  # Network
     )
     user_manager.track_user = AsyncMock()
     user_manager.untrack_user = AsyncMock()
@@ -78,18 +72,21 @@ def manager(tmpdir, user_manager: UserManager) -> TransferManager:
 
     return TransferManager(
         Settings(**DEFAULT_SETTINGS),
-        event_bus, # event bus
+        event_bus,  # event bus
         user_manager,
-        shares_manager, # shares manager
-        network, # network
-        cache=TransferShelveCache(tmpdir)
+        shares_manager,  # shares manager
+        network,  # network
+        cache=TransferShelveCache(tmpdir),
     )
 
 
 class TestTransferManager:
-
     @pytest.mark.asyncio
-    async def test_whenAddTransfer_shouldAddTransfer(self, manager: TransferManager):
+    async def test_whenAddTransfer_shouldAddTransfer(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer = Transfer(DEFAULT_USERNAME, DEFAULT_FILENAME, TransferDirection.DOWNLOAD)
         await manager.add(transfer)
 
@@ -99,7 +96,11 @@ class TestTransferManager:
         assert manager._management_queue.qsize() == 1
 
     @pytest.mark.asyncio
-    async def test_whenAddTransfer_alreadyExists_shouldNotAdd(self, manager: TransferManager):
+    async def test_whenAddTransfer_alreadyExists_shouldNotAdd(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer = Transfer(DEFAULT_USERNAME, DEFAULT_FILENAME, TransferDirection.DOWNLOAD)
         await manager.add(transfer)
 
@@ -110,7 +111,11 @@ class TestTransferManager:
         assert len(manager.transfers) == 1
 
     @pytest.mark.asyncio
-    async def test_whenQueueTransfer_shouldSetQueuedState(self, manager: TransferManager):
+    async def test_whenQueueTransfer_shouldSetQueuedState(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer = Transfer(DEFAULT_USERNAME, DEFAULT_FILENAME, TransferDirection.DOWNLOAD)
         await manager.add(transfer)
 
@@ -119,7 +124,11 @@ class TestTransferManager:
         assert transfer.state.VALUE == TransferState.QUEUED
 
     @pytest.mark.asyncio
-    async def test_whenAbortTransfer_download_shouldSetAbortStateAndDeleteFile(self, manager: TransferManager):
+    async def test_whenAbortTransfer_download_shouldSetAbortStateAndDeleteFile(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer = Transfer(DEFAULT_USERNAME, DEFAULT_FILENAME, TransferDirection.DOWNLOAD)
         local_path = '/some/path.mp3'
         transfer.local_path = local_path
@@ -136,7 +145,11 @@ class TestTransferManager:
         patched_remove.assert_awaited_once_with(local_path)
 
     @pytest.mark.asyncio
-    async def test_whenAbortTransfer_upload_shouldSetAbortState(self, manager: TransferManager):
+    async def test_whenAbortTransfer_upload_shouldSetAbortState(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer = Transfer(DEFAULT_USERNAME, DEFAULT_FILENAME, TransferDirection.UPLOAD)
         transfer.local_path = '/some/path.mp3'
         await manager.add(transfer)
@@ -152,7 +165,11 @@ class TestTransferManager:
         patched_remove.assert_not_awaited()
 
     # Speed calculations
-    def test_whenGetUploadSpeed_returnsUploadSpeed(self, manager: TransferManager):
+    def test_whenGetUploadSpeed_returnsUploadSpeed(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer1 = Transfer(None, None, TransferDirection.UPLOAD)
         transfer1.state = UploadingState(transfer1)
         transfer2 = Transfer(None, None, TransferDirection.UPLOAD)
@@ -163,20 +180,34 @@ class TestTransferManager:
         transfer2.get_speed = MagicMock(return_value=2.0)
         transfer3.get_speed = MagicMock(return_value=0.0)
 
-        manager._transfers = [transfer1, transfer2, transfer3, ]
+        manager._transfers = [
+            transfer1,
+            transfer2,
+            transfer3,
+        ]
 
         assert manager.get_upload_speed() == 3.0
 
-    def test_whenGetUploadSpeedAndNothingUploading_returnsZero(self, manager: TransferManager):
+    def test_whenGetUploadSpeedAndNothingUploading_returnsZero(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer1 = Transfer(None, None, TransferDirection.DOWNLOAD)
         transfer1.state = DownloadingState(transfer1)
         transfer1.get_speed = MagicMock(return_value=1.0)
 
-        manager._transfers = [transfer1, ]
+        manager._transfers = [
+            transfer1,
+        ]
 
         assert manager.get_upload_speed() == 0.0
 
-    def test_whenGetDownloadSpeed_returnsDownloadSpeed(self, manager: TransferManager):
+    def test_whenGetDownloadSpeed_returnsDownloadSpeed(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer1 = Transfer(None, None, TransferDirection.DOWNLOAD)
         transfer1.state = DownloadingState(transfer1)
         transfer2 = Transfer(None, None, TransferDirection.DOWNLOAD)
@@ -187,20 +218,34 @@ class TestTransferManager:
         transfer2.get_speed = MagicMock(return_value=2.0)
         transfer3.get_speed = MagicMock(return_value=0.0)
 
-        manager._transfers = [transfer1, transfer2, transfer3, ]
+        manager._transfers = [
+            transfer1,
+            transfer2,
+            transfer3,
+        ]
 
         assert manager.get_download_speed() == 3.0
 
-    def test_whenGetDownloadSpeedAndNothingDownloading_returnsZero(self, manager: TransferManager):
+    def test_whenGetDownloadSpeedAndNothingDownloading_returnsZero(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer1 = Transfer(None, None, TransferDirection.UPLOAD)
         transfer1.state = UploadingState(transfer1)
         transfer1.get_speed = MagicMock(return_value=1.0)
 
-        manager._transfers = [transfer1, ]
+        manager._transfers = [
+            transfer1,
+        ]
 
         assert manager.get_download_speed() == 0.0
 
-    def test_whenGetAverageUploadSpeed_shouldReturnSpeed(self, manager: TransferManager):
+    def test_whenGetAverageUploadSpeed_shouldReturnSpeed(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer1 = Transfer(None, None, TransferDirection.DOWNLOAD)
         transfer1.state = CompleteState(transfer1)
         transfer2 = Transfer(None, None, TransferDirection.DOWNLOAD)
@@ -217,29 +262,53 @@ class TestTransferManager:
         transfer4.get_speed = MagicMock(return_value=10.0)
         transfer5.get_speed = MagicMock(return_value=20.0)
 
-        manager._transfers = [transfer1, transfer2, transfer3, transfer4, transfer5, ]
+        manager._transfers = [
+            transfer1,
+            transfer2,
+            transfer3,
+            transfer4,
+            transfer5,
+        ]
 
         assert manager.get_average_upload_speed() == 15.0
 
-    def test_whenGetAverageUploadSpeedNoCompleteUploads_shouldReturnZero(self, manager: TransferManager):
+    def test_whenGetAverageUploadSpeedNoCompleteUploads_shouldReturnZero(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer1 = Transfer(None, None, TransferDirection.UPLOAD)
         transfer1.state = UploadingState(transfer1)
         transfer1.get_speed = MagicMock(return_value=100.0)
 
-        manager._transfers = [transfer1, ]
+        manager._transfers = [
+            transfer1,
+        ]
 
         assert manager.get_average_upload_speed() == 0.0
 
     # Retrieval of single transfer
-    def test_whenGetTransferExists_shouldReturnTransfer(self, manager: TransferManager):
+    def test_whenGetTransferExists_shouldReturnTransfer(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer = Transfer("myuser", "myfile", TransferDirection.UPLOAD)
-        manager._transfers = [transfer, ]
+        manager._transfers = [
+            transfer,
+        ]
 
         assert manager.get_transfer("myuser", "myfile", TransferDirection.UPLOAD) == transfer
 
-    def test_whenGetTransferNotExists_shouldRaiseException(self, manager: TransferManager):
+    def test_whenGetTransferNotExists_shouldRaiseException(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer = Transfer("myuser", "myfile", TransferDirection.UPLOAD)
-        manager._transfers = [transfer, ]
+        manager._transfers = [
+            transfer,
+        ]
 
         with pytest.raises(ValueError):
             manager.get_transfer("myuser", "myfile", TransferDirection.DOWNLOAD)
@@ -252,47 +321,87 @@ class TestTransferManager:
 
     # Retrieval of multiple transfers
 
-    def test_whenGetUploading_shouldReturnUploading(self, manager: TransferManager):
+    def test_whenGetUploading_shouldReturnUploading(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer0 = Transfer(None, None, TransferDirection.UPLOAD)
         transfer0.state = InitializingState(transfer0)
         transfer1 = Transfer(None, None, TransferDirection.UPLOAD)
         transfer1.state = UploadingState(transfer1)
         transfer2 = Transfer(None, None, TransferDirection.DOWNLOAD)
         transfer2.state = DownloadingState(transfer2)
-        manager._transfers = [transfer0, transfer1, transfer2, ]
+        manager._transfers = [
+            transfer0,
+            transfer1,
+            transfer2,
+        ]
 
-        assert manager.get_uploading() == [transfer0, transfer1, ]
+        assert manager.get_uploading() == [
+            transfer0,
+            transfer1,
+        ]
 
-    def test_whenGetDownloading_shouldReturnDownloading(self, manager: TransferManager):
+    def test_whenGetDownloading_shouldReturnDownloading(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer0 = Transfer(None, None, TransferDirection.DOWNLOAD)
         transfer0.state = InitializingState(transfer0)
         transfer1 = Transfer(None, None, TransferDirection.UPLOAD)
         transfer1.state = UploadingState(transfer1)
         transfer2 = Transfer(None, None, TransferDirection.DOWNLOAD)
         transfer2.state = DownloadingState(transfer2)
-        manager._transfers = [transfer0, transfer1, transfer2, ]
+        manager._transfers = [
+            transfer0,
+            transfer1,
+            transfer2,
+        ]
 
-        assert manager.get_downloading() == [transfer0, transfer2, ]
+        assert manager.get_downloading() == [
+            transfer0,
+            transfer2,
+        ]
 
     def test_whenGetUploads_shouldReturnUploads(self, manager: TransferManager):
         transfer1 = Transfer(None, None, TransferDirection.UPLOAD)
         transfer2 = Transfer(None, None, TransferDirection.DOWNLOAD)
         transfer3 = Transfer(None, None, TransferDirection.UPLOAD)
-        manager._transfers = [transfer1, transfer2, transfer3, ]
+        manager._transfers = [
+            transfer1,
+            transfer2,
+            transfer3,
+        ]
 
         assert manager.get_uploads() == [transfer1, transfer3]
 
-    def test_whenGetDownloads_shouldReturnDownloads(self, manager: TransferManager):
+    def test_whenGetDownloads_shouldReturnDownloads(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer1 = Transfer(None, None, TransferDirection.UPLOAD)
         transfer2 = Transfer(None, None, TransferDirection.DOWNLOAD)
         transfer3 = Transfer(None, None, TransferDirection.UPLOAD)
-        manager._transfers = [transfer1, transfer2, transfer3, ]
+        manager._transfers = [
+            transfer1,
+            transfer2,
+            transfer3,
+        ]
 
-        assert manager.get_downloads() == [transfer2, ]
+        assert manager.get_downloads() == [
+            transfer2,
+        ]
 
     @pytest.mark.parametrize('init_state', [(InitializingState), (UploadingState)])
     def test_getQueuedTransfers_alreadyUploading_shouldNotQueue(
-            self, manager: TransferManager, init_state):
+        self,
+        manager: TransferManager,
+        init_state,
+    ):
+
         transfer1 = Transfer('user0', 'user/file1', TransferDirection.UPLOAD)
         transfer1.state = init_state(transfer1)
         transfer2 = Transfer('user0', 'user/file2', TransferDirection.UPLOAD)
@@ -305,7 +414,11 @@ class TestTransferManager:
 
         assert len(uploads) == 0
 
-    def test_getQueuedTransfers_multipleQueued_shouldQueueOnlyOne(self, manager: TransferManager):
+    def test_getQueuedTransfers_multipleQueued_shouldQueueOnlyOne(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer1 = Transfer('user0', None, TransferDirection.UPLOAD)
         transfer1.state = QueuedState(transfer1)
         transfer2 = Transfer('user0', None, TransferDirection.UPLOAD)
@@ -314,7 +427,11 @@ class TestTransferManager:
         transfer3 = Transfer('user1', None, TransferDirection.UPLOAD)
         transfer3.state = QueuedState(transfer3)
 
-        manager._transfers = [transfer1, transfer2, transfer3, ]
+        manager._transfers = [
+            transfer1,
+            transfer2,
+            transfer3,
+        ]
 
         _, uploads = manager._get_queued_transfers()
 
@@ -323,7 +440,11 @@ class TestTransferManager:
         # be in reversed order
         assert uploads == [transfer3, transfer1]
 
-    def test_prioritizeUploads_userOnline_shouldSortUploads(self, manager: TransferManager):
+    def test_prioritizeUploads_userOnline_shouldSortUploads(
+        self,
+        manager: TransferManager,
+    ):
+
         USER = 'user0'
         USER2 = 'user1'
 
@@ -337,7 +458,11 @@ class TestTransferManager:
 
         assert manager._prioritize_uploads([transfer, transfer2]) == [transfer2, transfer]
 
-    def test_prioritizeUploads_privileged_shouldSortUploads(self, manager: TransferManager):
+    def test_prioritizeUploads_privileged_shouldSortUploads(
+        self,
+        manager: TransferManager,
+    ):
+
         USER = 'user0'
         USER2 = 'user1'
 
@@ -351,7 +476,11 @@ class TestTransferManager:
 
         assert manager._prioritize_uploads([transfer, transfer2]) == [transfer2, transfer]
 
-    def test_prioritizeUploads_isFriend_shouldSortUploads(self, manager: TransferManager):
+    def test_prioritizeUploads_isFriend_shouldSortUploads(
+        self,
+        manager: TransferManager,
+    ):
+
         USER = 'user0'
         USER2 = FRIEND
 
@@ -364,7 +493,11 @@ class TestTransferManager:
         assert manager._prioritize_uploads([transfer, transfer2]) == [transfer2, transfer]
 
     @pytest.mark.asyncio
-    async def test_manageUserTracking_shouldTrackIfUnfinished(self, manager: TransferManager):
+    async def test_manageUserTracking_shouldTrackIfUnfinished(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer0 = Transfer('user0', 'file0-0.mp3', TransferDirection.DOWNLOAD)
         transfer0.state = DownloadingState(transfer0)
         transfer1 = Transfer('user0', 'file0-1.mp3', TransferDirection.DOWNLOAD)
@@ -373,12 +506,14 @@ class TestTransferManager:
 
         await manager.manage_user_tracking()
 
-        manager._user_manager.track_user.assert_awaited_once_with(
-            'user0', TrackingFlag.TRANSFER
-        )
+        manager._user_manager.track_user.assert_awaited_once_with('user0', TrackingFlag.TRANSFER)
 
     @pytest.mark.asyncio
-    async def test_manageUserTracking_shouldUntrackIfAllFinished(self, manager: TransferManager):
+    async def test_manageUserTracking_shouldUntrackIfAllFinished(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer0 = Transfer('user0', 'file0-0.mp3', TransferDirection.DOWNLOAD)
         transfer0.state = AbortedState(transfer0)
         transfer1 = Transfer('user0', 'file0-1.mp3', TransferDirection.DOWNLOAD)
@@ -387,9 +522,7 @@ class TestTransferManager:
 
         await manager.manage_user_tracking()
 
-        manager._user_manager.untrack_user.assert_awaited_once_with(
-            'user0', TrackingFlag.TRANSFER
-        )
+        manager._user_manager.untrack_user.assert_awaited_once_with('user0', TrackingFlag.TRANSFER)
 
     @pytest.mark.asyncio
     async def test_requestPlaceInQueue(self, manager: TransferManager):
@@ -397,35 +530,39 @@ class TestTransferManager:
         expected_place = 10
 
         response = PeerPlaceInQueueReply.Request(DEFAULT_FILENAME, expected_place)
-        manager._network.create_peer_response_future = AsyncMock(
-            return_value=(None, response))
+        manager._network.create_peer_response_future = AsyncMock(return_value=(None, response))
 
         place = await manager.request_place_in_queue(transfer)
 
         manager._network.send_peer_messages.assert_awaited_once_with(
-            DEFAULT_USERNAME,
-            PeerPlaceInQueueRequest.Request(DEFAULT_FILENAME)
+            DEFAULT_USERNAME, PeerPlaceInQueueRequest.Request(DEFAULT_FILENAME)
         )
         assert transfer.place_in_queue == expected_place
         assert place == expected_place
 
     @pytest.mark.asyncio
-    async def test_requestPlaceInQueue_failSendingRequest(self, manager: TransferManager):
+    async def test_requestPlaceInQueue_failSendingRequest(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer = Transfer(DEFAULT_USERNAME, DEFAULT_FILENAME, TransferDirection.DOWNLOAD)
 
-        manager._network.send_peer_messages = AsyncMock(
-            side_effect=ConnectionWriteError('write error'))
+        manager._network.send_peer_messages = AsyncMock(side_effect=ConnectionWriteError('write error'))
 
         with pytest.raises(RequestPlaceFailedError):
             await manager.request_place_in_queue(transfer)
 
         manager._network.send_peer_messages.assert_awaited_once_with(
-            DEFAULT_USERNAME,
-            PeerPlaceInQueueRequest.Request(DEFAULT_FILENAME)
+            DEFAULT_USERNAME, PeerPlaceInQueueRequest.Request(DEFAULT_FILENAME)
         )
 
     @pytest.mark.asyncio
-    async def test_requestPlaceInQueue_timeoutWaitingForResponse(self, manager: TransferManager):
+    async def test_requestPlaceInQueue_timeoutWaitingForResponse(
+        self,
+        manager: TransferManager,
+    ):
+
         transfer = Transfer(DEFAULT_USERNAME, DEFAULT_FILENAME, TransferDirection.DOWNLOAD)
 
         with pytest.raises(RequestPlaceFailedError):
@@ -433,8 +570,7 @@ class TestTransferManager:
                 await manager.request_place_in_queue(transfer)
 
         manager._network.send_peer_messages.assert_awaited_once_with(
-            DEFAULT_USERNAME,
-            PeerPlaceInQueueRequest.Request(DEFAULT_FILENAME)
+            DEFAULT_USERNAME, PeerPlaceInQueueRequest.Request(DEFAULT_FILENAME)
         )
 
     @pytest.mark.asyncio
@@ -454,10 +590,14 @@ class TestTransferManager:
             (TransferState.VIRGIN, None),
             (TransferState.DOWNLOADING, None),
             (TransferState.INCOMPLETE, None),
-        ]
+        ],
     )
     async def test_onPeerTransferRequest_existingUpload_shouldDoNothing(
-            self, manager: TransferManager, state: TransferState.State, expected_reason: Optional[str]):
+        self,
+        manager: TransferManager,
+        state: TransferState.State,
+        expected_reason: Optional[str],
+    ):
 
         manager.on_transfer_state_changed = AsyncMock()
         username = 'downloader0'
@@ -473,29 +613,24 @@ class TestTransferManager:
 
         # Execute request and verify
         message = PeerTransferRequest.Request(
-            direction=TransferDirection.UPLOAD.value,
-            ticket=ticket,
-            filename=shared_item.get_remote_path()
+            direction=TransferDirection.UPLOAD.value, ticket=ticket, filename=shared_item.get_remote_path()
         )
         await manager._on_peer_transfer_request(message, connection)
 
         if expected_reason:
             connection.send_message.assert_awaited_once_with(
-                PeerTransferReply.Request(
-                    ticket=ticket,
-                    allowed=False,
-                    reason=expected_reason
-                )
+                PeerTransferReply.Request(ticket=ticket, allowed=False, reason=expected_reason)
             )
         else:
             connection.send_message.assert_not_awaited()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "exception_type", [(FileNotSharedError), (FileNotFoundError)]
-    )
+    @pytest.mark.parametrize("exception_type", [(FileNotSharedError), (FileNotFoundError)])
     async def test_onPeerTransferRequest_nonExistingUpload_fileNotSharedOrFound_shouldDoNothing(
-            self, manager: TransferManager, exception_type):
+        self,
+        manager: TransferManager,
+        exception_type,
+    ):
 
         username = 'downloader0'
         ticket = 123
@@ -507,23 +642,19 @@ class TestTransferManager:
 
         # Execute request and verify
         message = PeerTransferRequest.Request(
-            direction=TransferDirection.UPLOAD.value,
-            ticket=ticket,
-            filename=DEFAULT_FILENAME
+            direction=TransferDirection.UPLOAD.value, ticket=ticket, filename=DEFAULT_FILENAME
         )
         await manager._on_peer_transfer_request(message, connection)
 
         connection.send_message.assert_awaited_once_with(
-            PeerTransferReply.Request(
-                ticket=ticket,
-                allowed=False,
-                reason=FailReason.FILE_NOT_SHARED
-            )
+            PeerTransferReply.Request(ticket=ticket, allowed=False, reason=FailReason.FILE_NOT_SHARED)
         )
 
     @pytest.mark.asyncio
     async def test_onPeerTransferRequest_existingUpload_fileNotSharedOrFound_shouldFailTransfer(
-            self, manager: TransferManager):
+        self,
+        manager: TransferManager,
+    ):
 
         manager.on_transfer_state_changed = AsyncMock()
         username = 'downloader0'
@@ -539,28 +670,20 @@ class TestTransferManager:
 
         # Execute request and verify
         message = PeerTransferRequest.Request(
-            direction=TransferDirection.UPLOAD.value,
-            ticket=ticket,
-            filename=shared_item.get_remote_path()
+            direction=TransferDirection.UPLOAD.value, ticket=ticket, filename=shared_item.get_remote_path()
         )
         await manager._on_peer_transfer_request(message, connection)
 
-        manager.on_transfer_state_changed.assert_awaited_once_with(
-            upload,
-            TransferState.QUEUED,
-            TransferState.FAILED
-        )
+        manager.on_transfer_state_changed.assert_awaited_once_with(upload, TransferState.QUEUED, TransferState.FAILED)
         connection.send_message.assert_awaited_once_with(
-            PeerTransferReply.Request(
-                ticket=ticket,
-                allowed=False,
-                reason=FailReason.FILE_NOT_SHARED
-            )
+            PeerTransferReply.Request(ticket=ticket, allowed=False, reason=FailReason.FILE_NOT_SHARED)
         )
 
     @pytest.mark.asyncio
     async def test_onPeerTransferRequest_nonExistingDownload_shouldReplyCancelled(
-            self, manager: TransferManager):
+        self,
+        manager: TransferManager,
+    ):
 
         manager.on_transfer_state_changed = AsyncMock()
         username = 'uploader'
@@ -573,18 +696,12 @@ class TestTransferManager:
 
         # Execute request and verify
         message = PeerTransferRequest.Request(
-            direction=TransferDirection.DOWNLOAD.value,
-            ticket=ticket,
-            filename=shared_item.get_remote_path()
+            direction=TransferDirection.DOWNLOAD.value, ticket=ticket, filename=shared_item.get_remote_path()
         )
         await manager._on_peer_transfer_request(message, connection)
 
         connection.send_message.assert_awaited_once_with(
-            PeerTransferReply.Request(
-                ticket=ticket,
-                allowed=False,
-                reason=FailReason.CANCELLED
-            )
+            PeerTransferReply.Request(ticket=ticket, allowed=False, reason=FailReason.CANCELLED)
         )
 
     @pytest.mark.asyncio
@@ -600,10 +717,14 @@ class TestTransferManager:
             (TransferState.INITIALIZING, None),
             # Possible states with no response
             (TransferState.INITIALIZING, None),
-        ]
+        ],
     )
     async def test_onPeerTransferRequest_existingDownload_shouldReply(
-            self, manager: TransferManager, state: TransferState.State, expected_reason: Optional[str]):
+        self,
+        manager: TransferManager,
+        state: TransferState.State,
+        expected_reason: Optional[str],
+    ):
 
         manager.on_transfer_state_changed = AsyncMock()
         username = 'uploader'
@@ -619,19 +740,13 @@ class TestTransferManager:
 
         # Execute request and verify
         message = PeerTransferRequest.Request(
-            direction=TransferDirection.DOWNLOAD.value,
-            ticket=ticket,
-            filename=shared_item.get_remote_path()
+            direction=TransferDirection.DOWNLOAD.value, ticket=ticket, filename=shared_item.get_remote_path()
         )
         await manager._on_peer_transfer_request(message, connection)
 
         if expected_reason:
             connection.send_message.assert_awaited_once_with(
-                PeerTransferReply.Request(
-                    ticket=ticket,
-                    allowed=False,
-                    reason=expected_reason
-                )
+                PeerTransferReply.Request(ticket=ticket, allowed=False, reason=expected_reason)
             )
         else:
             connection.send_message.assert_not_awaited()
@@ -648,10 +763,14 @@ class TestTransferManager:
             (TransferState.INITIALIZING, None),
             # Possible states with no response
             (TransferState.INITIALIZING, None),
-        ]
+        ],
     )
     async def test_onPeerTransferRequest_existingDownload_shouldReply(
-            self, manager: TransferManager, state: TransferState.State, expected_reason: Optional[str]):
+        self,
+        manager: TransferManager,
+        state: TransferState.State,
+        expected_reason: Optional[str],
+    ):
 
         manager.on_transfer_state_changed = AsyncMock()
         username = 'uploader'
@@ -667,19 +786,13 @@ class TestTransferManager:
 
         # Execute request and verify
         message = PeerTransferRequest.Request(
-            direction=TransferDirection.DOWNLOAD.value,
-            ticket=ticket,
-            filename=shared_item.get_remote_path()
+            direction=TransferDirection.DOWNLOAD.value, ticket=ticket, filename=shared_item.get_remote_path()
         )
         await manager._on_peer_transfer_request(message, connection)
 
         if expected_reason:
             connection.send_message.assert_awaited_once_with(
-                PeerTransferReply.Request(
-                    ticket=ticket,
-                    allowed=False,
-                    reason=expected_reason
-                )
+                PeerTransferReply.Request(ticket=ticket, allowed=False, reason=expected_reason)
             )
         else:
             connection.send_message.assert_not_awaited()
@@ -690,10 +803,13 @@ class TestTransferManager:
         [
             (TransferState.QUEUED),
             (TransferState.INCOMPLETE),
-        ]
+        ],
     )
     async def test_onPeerTransferRequest_existingDownload_ready_shouldStartDownload(
-            self, manager: TransferManager, state: TransferState.State):
+        self,
+        manager: TransferManager,
+        state: TransferState.State,
+    ):
 
         manager.on_transfer_state_changed = AsyncMock()
         username = 'uploader'
@@ -714,20 +830,18 @@ class TestTransferManager:
 
         # Execute request and verify
         message = PeerTransferRequest.Request(
-            direction=TransferDirection.DOWNLOAD.value,
-            ticket=ticket,
-            filename=shared_item.get_remote_path()
+            direction=TransferDirection.DOWNLOAD.value, ticket=ticket, filename=shared_item.get_remote_path()
         )
         await manager._on_peer_transfer_request(message, connection)
 
         manager.on_transfer_state_changed.assert_not_awaited()
-        manager._initialize_download.assert_called_once_with(
-            download, connection, message
-        )
+        manager._initialize_download.assert_called_once_with(download, connection, message)
 
     @pytest.mark.asyncio
     async def test_onPeerTransferRequest_existingDownload_fromFailedState_shouldQueueAndStartDownload(
-            self, manager: TransferManager):
+        self,
+        manager: TransferManager,
+    ):
 
         manager.on_transfer_state_changed = AsyncMock()
         username = 'uploader'
@@ -745,53 +859,58 @@ class TestTransferManager:
 
         # Execute request and verify
         message = PeerTransferRequest.Request(
-            direction=TransferDirection.DOWNLOAD.value,
-            ticket=ticket,
-            filename=shared_item.get_remote_path()
+            direction=TransferDirection.DOWNLOAD.value, ticket=ticket, filename=shared_item.get_remote_path()
         )
         await manager._on_peer_transfer_request(message, connection)
 
-        manager.on_transfer_state_changed.assert_awaited_once_with(
-            download,
-            TransferState.FAILED,
-            TransferState.QUEUED
-        )
-        manager._initialize_download.assert_called_once_with(
-            download, connection, message
-        )
+        manager.on_transfer_state_changed.assert_awaited_once_with(download, TransferState.FAILED, TransferState.QUEUED)
+        manager._initialize_download.assert_called_once_with(download, connection, message)
 
     def _create_upload(
-            self, manager: TransferManager, username: str, state: TransferState.State,
-            shared_item: SharedItem) -> Transfer:
+        self,
+        manager: TransferManager,
+        username: str,
+        state: TransferState.State,
+        shared_item: SharedItem,
+    ) -> Transfer:
 
-        return self._create_transfer(
-            manager, username, state, shared_item, TransferDirection.UPLOAD)
+        return self._create_transfer(manager, username, state, shared_item, TransferDirection.UPLOAD)
 
     def _create_download(
-            self, manager: TransferManager, username: str, state: TransferState.State,
-            shared_item: SharedItem) -> Transfer:
+        self,
+        manager: TransferManager,
+        username: str,
+        state: TransferState.State,
+        shared_item: SharedItem,
+    ) -> Transfer:
 
-        return self._create_transfer(
-            manager, username, state, shared_item, TransferDirection.DOWNLOAD)
+        return self._create_transfer(manager, username, state, shared_item, TransferDirection.DOWNLOAD)
 
     def _create_transfer(
-            self, manager: TransferManager, username: str, state: TransferState.State,
-            shared_item: SharedItem, direction: TransferDirection) -> Transfer:
+        self,
+        manager: TransferManager,
+        username: str,
+        state: TransferState.State,
+        shared_item: SharedItem,
+        direction: TransferDirection,
+    ) -> Transfer:
 
-        transfer = Transfer(
-            username=username,
-            remote_path=shared_item.get_remote_path(),
-            direction=direction
-        )
+        transfer = Transfer(username=username, remote_path=shared_item.get_remote_path(), direction=direction)
         transfer.state = TransferState.init_from_state(state, transfer)
         transfer.state_listeners.append(manager)
-        manager._transfers = [transfer, ]
+        manager._transfers = [
+            transfer,
+        ]
         return transfer
 
-    def _create_peer_connection(self, manager: TransferManager, username: str) -> PeerConnection:
+    def _create_peer_connection(
+        self,
+        manager: TransferManager,
+        username: str,
+    ) -> PeerConnection:
+
         connection = PeerConnection(
-            '1.2.3.4', 1234, manager._network,
-            username=username, connection_type=PeerConnectionType.PEER
+            '1.2.3.4', 1234, manager._network, username=username, connection_type=PeerConnectionType.PEER
         )
         connection.send_message = AsyncMock()
         connection.queue_message = Mock()
@@ -801,14 +920,7 @@ class TestTransferManager:
         """Creates a dummy shared item"""
         abs_dir_path = os.path.join('testdir', 'music')
         file_subdir = 'someband'
-        shared_directory = SharedDirectory(
-            directory='testdir',
-            absolute_path=abs_dir_path,
-            alias='abcdef'
-        )
+        shared_directory = SharedDirectory(directory='testdir', absolute_path=abs_dir_path, alias='abcdef')
         return SharedItem(
-            shared_directory=shared_directory,
-            subdir=file_subdir,
-            filename=DEFAULT_FILENAME,
-            modified=1.0
+            shared_directory=shared_directory, subdir=file_subdir, filename=DEFAULT_FILENAME, modified=1.0
         )

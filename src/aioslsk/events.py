@@ -90,9 +90,10 @@ EventListener = Callable[[E], None] | Callable[[E], Coroutine[Any, Any, Any]]
 
 # Internal functions
 
+
 def on_message(message_class: type[MessageDataclass]):
-    """Decorator for methods listening to specific :class:`.MessageData` events
-    """
+    """Decorator for methods listening to specific :class:`.MessageData` events"""
+
     def register(event_func):
         event_func._registered_message = message_class
         return event_func
@@ -112,14 +113,17 @@ def build_message_map(obj: object) -> dict[type[MessageDataclass], Callable]:
 
 # External functions
 
+
 class EventBus:
-
     def __init__(self):
-        self._events: dict[
-            type[Event],
-            list[tuple[int, weakref.ReferenceType[EventListener]]]] = {}
+        self._events: dict[type[Event], list[tuple[int, weakref.ReferenceType[EventListener]]]] = {}
 
-    def register(self, event_class: type[E], listener: EventListener, priority: int = 100):
+    def register(
+        self,
+        event_class: type[E],
+        listener: EventListener,
+        priority: int = 100,
+    ):
         """Registers an event listener to listen on an event class. The order in
         which the listeners are called can be managed using the ``priority``
         parameter
@@ -128,14 +132,13 @@ class EventBus:
         if isinstance(listener, MethodType):
             ref_factory = weakref.WeakMethod
 
-        entry = (
-            priority,
-            ref_factory(listener, lambda ref: self._remove_callback(event_class, ref))
-        )
+        entry = (priority, ref_factory(listener, lambda ref: self._remove_callback(event_class, ref)))
         try:
             self._events[event_class].append(entry)
         except KeyError:
-            self._events[event_class] = [entry, ]
+            self._events[event_class] = [
+                entry,
+            ]
 
         self._events[event_class].sort(key=lambda e: e[0])
 
@@ -145,9 +148,7 @@ class EventBus:
             return
 
         self._events[event_class] = [
-            listener_def
-            for listener_def in self._events[event_class]
-            if listener != listener_def[1]()
+            listener_def for listener_def in self._events[event_class] if listener != listener_def[1]()
         ]
 
     async def emit(self, event: Event):
@@ -164,10 +165,7 @@ class EventBus:
                     listener(event)
 
             except Exception:
-                logger.exception(
-                    "exception notifying listener %r of event %r",
-                    listener, event
-                )
+                logger.exception("exception notifying listener %r of event %r", listener, event)
 
     def emit_sync(self, event: Event):
         """Emit an event on the event bus. Only listener functions are notified
@@ -177,18 +175,12 @@ class EventBus:
         for listener in self._get_listeners_for_event(event):
             try:
                 if iscoroutinefunction(listener):  # ty: ignore[deprecated]
-                    logger.warning(
-                        "attempted to emit synchronous event to an async listener : %r",
-                        listener
-                    )
+                    logger.warning("attempted to emit synchronous event to an async listener : %r", listener)
                 else:
                     listener(event)
 
             except Exception:
-                logger.exception(
-                    "exception notifying listener %r of event %r",
-                    listener, event
-                )
+                logger.exception("exception notifying listener %r of event %r", listener, event)
 
     def _get_listeners_for_event(self, event: Event) -> list[EventListener]:
         try:
@@ -206,13 +198,13 @@ class EventBus:
         return listeners
 
     def _remove_callback(
-            self, event_class: type[E],
-            listener_ref: weakref.ReferenceType[EventListener]):
+        self,
+        event_class: type[E],
+        listener_ref: weakref.ReferenceType[EventListener],
+    ):
 
         self._events[event_class] = [
-            listener_def
-            for listener_def in self._events[event_class]
-            if listener_ref != listener_def[1]
+            listener_def for listener_def in self._events[event_class] if listener_ref != listener_def[1]
         ]
 
 
@@ -224,6 +216,7 @@ class Event:
 @dataclass(frozen=True, slots=True)
 class SessionInitializedEvent(Event):
     """Emitted after successful login"""
+
     session: Session
     raw_message: Login.Response
 
@@ -233,12 +226,14 @@ class SessionDestroyedEvent(Event):
     """Emitted after the login session has been destroyed (this is always after
     disconnect)
     """
+
     session: Session
 
 
 @dataclass(frozen=True, slots=True)
 class AdminMessageEvent(Event):
     """Emitted when a global admin message has been received"""
+
     message: str
     raw_message: AdminMessage.Response
 
@@ -246,6 +241,7 @@ class AdminMessageEvent(Event):
 @dataclass(frozen=True, slots=True)
 class KickedEvent(Event):
     """Emitted when we are kicked from the server"""
+
     raw_message: Kicked.Response
 
 
@@ -273,6 +269,7 @@ class UserTrackingEvent(Event):
     .. deprecated:: 1.6
         Use :class:`.UserTrackingStateChangedEvent` instead
     """
+
     user: User
     raw_message: AddUser.Response
 
@@ -283,6 +280,7 @@ class UserTrackingFailedEvent(Event):
     .. deprecated:: 1.6
         Use :class:`.UserTrackingStateChangedEvent` instead
     """
+
     username: str
     raw_message: AddUser.Response
 
@@ -294,6 +292,7 @@ class UserUntrackingEvent(Event):
     .. deprecated:: 1.6
         Use :class:`.UserTrackingStateChangedEvent` instead
     """
+
     user: User
 
 
@@ -302,6 +301,7 @@ class UserStatusUpdateEvent(Event):
     """Emitted when the server sends an update for the users status / privileges
     or a request for it
     """
+
     before: User
     current: User
     raw_message: GetUserStatus.Response
@@ -309,8 +309,8 @@ class UserStatusUpdateEvent(Event):
 
 @dataclass(frozen=True, slots=True)
 class UserStatsUpdateEvent(Event):
-    """Emitted when the server send an update for the user's sharing statistics
-    """
+    """Emitted when the server send an update for the user's sharing statistics"""
+
     before: User
     current: User
     raw_message: GetUserStats.Response
@@ -319,6 +319,7 @@ class UserStatsUpdateEvent(Event):
 @dataclass(frozen=True, slots=True)
 class UserInfoUpdateEvent(Event):
     """Emitted when user info has been received"""
+
     before: User
     current: User
     raw_message: PeerUserInfoReply.Request
@@ -339,6 +340,7 @@ class RoomMessageEvent(Event):
 @dataclass(frozen=True, slots=True)
 class RoomTickersEvent(Event):
     """Emitted when a list of tickers has been received for a room"""
+
     room: Room
     tickers: dict[str, str]
     raw_message: RoomTickers.Response
@@ -347,6 +349,7 @@ class RoomTickersEvent(Event):
 @dataclass(frozen=True, slots=True)
 class RoomTickerAddedEvent(Event):
     """Emitted when a ticker has been added to the room by a user"""
+
     room: Room
     user: User
     ticker: str
@@ -356,6 +359,7 @@ class RoomTickerAddedEvent(Event):
 @dataclass(frozen=True, slots=True)
 class RoomTickerRemovedEvent(Event):
     """Emitted when a ticker has been removed from the room by a user"""
+
     room: Room
     user: User
     raw_message: RoomTickerRemoved.Response
@@ -368,6 +372,7 @@ class RoomJoinedEvent(Event):
     The value of ``user`` will be ``None`` in case it is us who has joined the
     room
     """
+
     room: Room
     raw_message: JoinRoom.Response | UserJoinedRoom.Response
     user: Optional[User] = None
@@ -380,6 +385,7 @@ class RoomLeftEvent(Event):
     The value of ``user`` will be ``None`` in case it is us who has left the
     room
     """
+
     room: Room
     raw_message: LeaveRoom.Response | UserLeftRoom.Response
     user: Optional[User] = None
@@ -392,6 +398,7 @@ class RoomMembershipGrantedEvent(Event):
     The value of ``member`` will be ``None`` in case it is us who has been added
     to the room
     """
+
     room: Room
     raw_message: PrivateRoomGrantMembership.Response | PrivateRoomMembershipGranted.Response
     member: Optional[User] = None
@@ -404,6 +411,7 @@ class RoomMembershipRevokedEvent(Event):
     The value of ``member`` will be ``None`` in case it is us who has been
     removed from the room
     """
+
     room: Room
     raw_message: PrivateRoomRevokeMembership.Response | PrivateRoomMembershipRevoked.Response
     member: Optional[User] = None
@@ -417,6 +425,7 @@ class RoomOperatorGrantedEvent(Event):
     The value of ``member`` will be ``None`` in case it is us who has been
     granted operator
     """
+
     room: Room
     raw_message: PrivateRoomGrantOperator.Response | PrivateRoomOperatorGranted.Response
     member: Optional[User] = None
@@ -429,6 +438,7 @@ class RoomOperatorRevokedEvent(Event):
     The value of ``user`` will be ``None`` in case it is us who has been revoked
     operator
     """
+
     room: Room
     raw_message: PrivateRoomRevokeOperator.Response | PrivateRoomOperatorRevoked.Response
     member: Optional[User] = None
@@ -437,6 +447,7 @@ class RoomOperatorRevokedEvent(Event):
 @dataclass(frozen=True, slots=True)
 class RoomOperatorsEvent(Event):
     """Emitted when the server sends us a list of operators in a room"""
+
     room: Room
     operators: list[User]
     raw_message: PrivateRoomOperators.Response
@@ -447,6 +458,7 @@ class RoomMembersEvent(Event):
     """Emitted when the server sends us a list of members of a room. The list
     of members always excludes the owner of the room
     """
+
     room: Room
     members: list[User]
     raw_message: PrivateRoomMembers.Response
@@ -455,6 +467,7 @@ class RoomMembersEvent(Event):
 @dataclass(frozen=True, slots=True)
 class PrivateMessageEvent(Event):
     """Emitted when a private message has been received"""
+
     message: ChatMessage
     raw_message: PrivateChatMessage.Response
 
@@ -464,6 +477,7 @@ class PublicMessageEvent(Event):
     """Emitted when a message has been received from a public room and public
     chat has been enabled
     """
+
     timestamp: int
     user: User
     room: Room
@@ -474,18 +488,21 @@ class PublicMessageEvent(Event):
 @dataclass(frozen=True, slots=True)
 class SearchRequestSentEvent(Event):
     """Emitted when a search request has been sent out"""
+
     query: SearchRequest
 
 
 @dataclass(frozen=True, slots=True)
 class SearchRequestRemovedEvent(Event):
     """Emitted when a search request has been removed"""
+
     query: SearchRequest
 
 
 @dataclass(frozen=True, slots=True)
 class SearchResultEvent(Event):
     """Emitted when a search result has been received"""
+
     query: SearchRequest
     result: SearchResult
 
@@ -493,6 +510,7 @@ class SearchResultEvent(Event):
 @dataclass(frozen=True, slots=True)
 class SearchRequestReceivedEvent(Event):
     """Emitted when a search request by another user has been received"""
+
     username: str
     query: str
     result_count: int
@@ -543,6 +561,7 @@ class UserInterestsEvent(Event):
 @dataclass(frozen=True, slots=True)
 class PrivilegedUsersEvent(Event):
     """Emitted when the list of privileged users has been received"""
+
     users: list[User]
     raw_message: PrivilegedUsers.Response
 
@@ -550,6 +569,7 @@ class PrivilegedUsersEvent(Event):
 @dataclass(frozen=True, slots=True)
 class PrivilegedUserAddedEvent(Event):
     """Emitted when a new privileged user has been added"""
+
     user: User
 
 
@@ -559,11 +579,13 @@ class PrivilegesUpdateEvent(Event):
     current user's privileges. If ``time_left`` is 0 the current user has no
     privileges
     """
+
     time_left: int
     raw_message: CheckPrivileges.Response
 
 
 # Peer
+
 
 @dataclass(frozen=True, slots=True)
 class UserSharesReplyEvent(Event):
@@ -583,15 +605,18 @@ class UserDirectoryEvent(Event):
 
 # Transfer
 
+
 @dataclass(frozen=True, slots=True)
 class TransferAddedEvent(Event):
     """Emitted when a transfer has been attached to the client"""
+
     transfer: Transfer
 
 
 @dataclass(frozen=True, slots=True)
 class TransferRemovedEvent(Event):
     """Emitted when a transfer has been detached from the client"""
+
     transfer: Transfer
 
 
@@ -604,6 +629,7 @@ class TransferProgressEvent(Event):
     since the previous event. If there are no updates the event will no be
     called
     """
+
     updates: list[tuple[Transfer, TransferProgressSnapshot, TransferProgressSnapshot]]
     """List of progress updates: transfer instance, previous snapshot, current
     snapshot
@@ -612,6 +638,7 @@ class TransferProgressEvent(Event):
 
 # Internal Events
 
+
 class InternalEvent(Event):
     """Base class for internal events"""
 
@@ -619,6 +646,7 @@ class InternalEvent(Event):
 @dataclass(frozen=True, slots=True)
 class ConnectionStateChangedEvent(InternalEvent):
     """Indicates a state change in any type of connection"""
+
     connection: Connection
     state: ConnectionState
     close_reason: Optional[CloseReason] = None
@@ -634,6 +662,7 @@ class ServerReconnectedEvent(InternalEvent):
 @dataclass(frozen=True, slots=True)
 class MessageReceivedEvent(InternalEvent):
     """Emitted when a message was received on a connection"""
+
     message: MessageDataclass
     connection: Connection
 
@@ -643,6 +672,7 @@ class PeerInitializedEvent(InternalEvent):
     """Emitted when a new peer connection has been established and the
     initialization message has been received or sent
     """
+
     connection: PeerConnection
     requested: bool
     """Indictes whether the connection was initialized by another user or opened
@@ -653,6 +683,7 @@ class PeerInitializedEvent(InternalEvent):
 @dataclass(frozen=True, slots=True)
 class ScanCompleteEvent(InternalEvent):
     """Emitted when shares scan was completed"""
+
     folder_count: int
     file_count: int
 
@@ -660,6 +691,7 @@ class ScanCompleteEvent(InternalEvent):
 @dataclass(frozen=True, slots=True)
 class FriendListChangedEvent(InternalEvent):
     """Emitted when a change was detected in the friends list"""
+
     added: set[str] = field(default_factory=set)
     removed: set[str] = field(default_factory=set)
 
@@ -667,6 +699,7 @@ class FriendListChangedEvent(InternalEvent):
 @dataclass(frozen=True, slots=True)
 class BlockListChangedEvent(InternalEvent):
     """Emitted when a change was detected in the blocked list"""
+
     changes: dict[str, tuple[BlockingFlag, BlockingFlag]]
     """List of changes. The key contains the username, the value is a tuple
     containing the old and new flags.

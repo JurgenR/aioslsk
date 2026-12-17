@@ -26,6 +26,7 @@ class ReceivedSearch:
     """Used for keeping track of searches received from the distributed parent
     or server
     """
+
     username: str
     query: str
     result_count: int
@@ -83,6 +84,7 @@ class SearchQuery:
 @dataclass(slots=True)
 class SearchResult:
     """Search result received from a user"""
+
     ticket: int
     username: str
 
@@ -97,6 +99,7 @@ class SearchResult:
 @dataclass(slots=True)
 class SearchRequest:
     """Search request we have made"""
+
     ticket: int
     query: str
     search_type: SearchType = SearchType.NETWORK

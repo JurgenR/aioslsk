@@ -8,7 +8,6 @@ INTERVAL = 0.01
 
 
 class RateLimiter(ABC):
-
     def __init__(self, limit_bps: int):
         self.limit_bps: int = limit_bps
         self.bucket: int = 0

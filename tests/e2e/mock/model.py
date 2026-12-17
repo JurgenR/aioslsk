@@ -31,16 +31,12 @@ class MockVariables:
         default=0,
         metadata={
             'doc': (
-                "Assign a default average upload speed to users connecting. "
-                "Useful when testing distributed connections"
+                "Assign a default average upload speed to users connecting. Useful when testing distributed connections"
             )
-        }
+        },
     )
     search_interval: float = field(
-        default=0.0,
-        metadata={
-            'doc': "Periodically send a search request through the distributed network"
-        }
+        default=0.0, metadata={'doc': "Periodically send a search request through the distributed network"}
     )
 
 
@@ -51,13 +47,17 @@ class QueuedPrivateMessage:
     message: str
     timestamp: int
 
-    def to_protocol_message(self, is_direct: bool = False) -> PrivateChatMessage.Response:
+    def to_protocol_message(
+        self,
+        is_direct: bool = False,
+    ) -> PrivateChatMessage.Response:
+
         return PrivateChatMessage.Response(
             chat_id=self.chat_id,
             timestamp=self.timestamp,
             username=self.username,
             message=self.message,
-            is_direct=is_direct
+            is_direct=is_direct,
         )
 
 
@@ -149,7 +149,14 @@ class Room:
 
     @property
     def all_members(self) -> list[User]:
-        return self.members + [self.owner, ] if self.owner else []
+        return (
+            self.members
+            + [
+                self.owner,
+            ]
+            if self.owner
+            else []
+        )
 
     def can_join(self, user: User) -> bool:
         return user in self.members or self.owner == user

@@ -30,31 +30,20 @@ import pytest
 from unittest.mock import AsyncMock, Mock, patch
 
 DEFAULT_USER = 'user0'
-DEFAULT_SETTINGS = {
-    'credentials': {
-        'username': DEFAULT_USER,
-        'password': 'password0'
-    }
-}
+DEFAULT_SETTINGS = {'credentials': {'username': DEFAULT_USER, 'password': 'password0'}}
 
 
 @pytest.fixture
 def session() -> Session:
-    return Session(
-        User(DEFAULT_USER),
-        ip_address='1.2.3.4',
-        greeting='',
-        client_version=157,
-        minor_version=100
-    )
+    return Session(User(DEFAULT_USER), ip_address='1.2.3.4', greeting='', client_version=157, minor_version=100)
 
 
 @pytest.fixture
 def user_manager(session: Session) -> UserManager:
     user_manager = UserManager(
         Settings(**DEFAULT_SETTINGS),
-        Mock(), # Event bus
-        AsyncMock(), # Network
+        Mock(),  # Event bus
+        AsyncMock(),  # Network
     )
     user_manager._session = session
     user_manager.get_user_object(session.user.name)
@@ -68,19 +57,17 @@ def manager(user_manager: UserManager) -> RoomManager:
     network = AsyncMock()
     network.server = AsyncMock()
 
-    manager = RoomManager(
-        Settings(**DEFAULT_SETTINGS),
-        event_bus,
-        user_manager,
-        network
-    )
+    manager = RoomManager(Settings(**DEFAULT_SETTINGS), event_bus, user_manager, network)
 
     return manager
 
 
 class TestRoomManager:
+    def test_whenMissingRoom_shouldCreateAndReturnRoom(
+        self,
+        manager: RoomManager,
+    ):
 
-    def test_whenMissingRoom_shouldCreateAndReturnRoom(self, manager: RoomManager):
         room_name = 'myroom'
 
         room = manager.get_or_create_room(room_name)
@@ -172,35 +159,32 @@ class TestRoomManager:
     #     assert len(room.users) == 0
 
     @pytest.mark.asyncio
-    async def test_whenRoomTickersReceived_shouldUpdateModelAndEmit(self, manager: RoomManager):
+    async def test_whenRoomTickersReceived_shouldUpdateModelAndEmit(
+        self,
+        manager: RoomManager,
+    ):
+
         callback = AsyncMock()
         manager._event_bus.register(RoomTickersEvent, callback)
 
         raw_message = RoomTickers.Response(
-            room='room0',
-            tickers=[
-                RoomTicker('user0', 'hello'),
-                RoomTicker('user1', 'world')
-            ]
+            room='room0', tickers=[RoomTicker('user0', 'hello'), RoomTicker('user1', 'world')]
         )
         await manager._on_chat_room_tickers(raw_message, manager._network.server)
         # Check model
-        expected_tickers = {
-            'user0': 'hello',
-            'user1': 'world'
-        }
+        expected_tickers = {'user0': 'hello', 'user1': 'world'}
 
         assert manager.rooms['room0'].tickers == expected_tickers
         callback.assert_awaited_once_with(
-            RoomTickersEvent(
-                manager.rooms['room0'],
-                tickers=expected_tickers,
-                raw_message=raw_message
-            )
+            RoomTickersEvent(manager.rooms['room0'], tickers=expected_tickers, raw_message=raw_message)
         )
 
     @pytest.mark.asyncio
-    async def test_whenRoomTickerAdded_shouldUpdateModelAndEmit(self, manager: RoomManager):
+    async def test_whenRoomTickerAdded_shouldUpdateModelAndEmit(
+        self,
+        manager: RoomManager,
+    ):
+
         callback = AsyncMock()
         manager._event_bus.register(RoomTickerAddedEvent, callback)
 
@@ -212,15 +196,16 @@ class TestRoomManager:
         assert manager.rooms['room0'].tickers == expected_tickers
         callback.assert_awaited_once_with(
             RoomTickerAddedEvent(
-                manager.rooms['room0'],
-                manager._user_manager.users['user0'],
-                'hello',
-                raw_message=raw_message
+                manager.rooms['room0'], manager._user_manager.users['user0'], 'hello', raw_message=raw_message
             )
         )
 
     @pytest.mark.asyncio
-    async def test_whenRoomTickerRemoved_shouldUpdateModelAndEmit(self, manager: RoomManager):
+    async def test_whenRoomTickerRemoved_shouldUpdateModelAndEmit(
+        self,
+        manager: RoomManager,
+    ):
+
         callback = AsyncMock()
         manager._event_bus.register(RoomTickerRemovedEvent, callback)
 
@@ -235,14 +220,17 @@ class TestRoomManager:
         assert manager.rooms['room0'].tickers == expected_tickers
         callback.assert_awaited_once_with(
             RoomTickerRemovedEvent(
-                manager.rooms['room0'],
-                manager._user_manager.users['user0'],
-                raw_message=raw_message
+                manager.rooms['room0'], manager._user_manager.users['user0'], raw_message=raw_message
             )
         )
 
     @pytest.mark.asyncio
-    async def test_whenRoomTickerRemoved_noTickerForUser_shouldWarnAndEmit(self, caplog, manager: RoomManager):
+    async def test_whenRoomTickerRemoved_noTickerForUser_shouldWarnAndEmit(
+        self,
+        caplog,
+        manager: RoomManager,
+    ):
+
         callback = AsyncMock()
         manager._event_bus.register(RoomTickerRemovedEvent, callback)
 
@@ -254,34 +242,35 @@ class TestRoomManager:
         assert caplog.records[-1].levelname == 'WARNING'
         callback.assert_awaited_once_with(
             RoomTickerRemovedEvent(
-                manager.rooms['room0'],
-                manager._user_manager.users['user0'],
-                raw_message=raw_message
+                manager.rooms['room0'], manager._user_manager.users['user0'], raw_message=raw_message
             )
         )
 
     @pytest.mark.asyncio
-    async def test_onRoomChatMessage_shouldEmitEvent(self, manager: RoomManager):
+    async def test_onRoomChatMessage_shouldEmitEvent(
+        self,
+        manager: RoomManager,
+    ):
+
         callback = AsyncMock()
         manager._event_bus.register(RoomMessageEvent, callback)
 
         room = manager.get_or_create_room('room0')
         user = manager._user_manager.get_user_object('user0')
 
-        raw_message = RoomChatMessage.Response(
-            room='room0',
-            username='user0',
-            message='hello'
-        )
+        raw_message = RoomChatMessage.Response(room='room0', username='user0', message='hello')
         with patch('time.time', return_value=100.0):
             await manager._on_chat_room_message(raw_message, manager._network.server)
 
         message = RoomMessage(timestamp=100.0, room=room, user=user, message='hello')
-        callback.assert_awaited_once_with(
-            RoomMessageEvent(message, raw_message=raw_message))
+        callback.assert_awaited_once_with(RoomMessageEvent(message, raw_message=raw_message))
 
     @pytest.mark.asyncio
-    async def test_onJoinRoom_shouldUpdateRoomAndUsers(self, manager: RoomManager):
+    async def test_onJoinRoom_shouldUpdateRoomAndUsers(
+        self,
+        manager: RoomManager,
+    ):
+
         callback = AsyncMock()
         manager._event_bus.register(RoomJoinedEvent, callback)
 
@@ -298,7 +287,7 @@ class TestRoomManager:
             users_slots_free=[10],
             users_countries=['US'],
             owner='user0',
-            operators=['user0']
+            operators=['user0'],
         )
         await manager._on_join_room(raw_message, manager._network.server)
 
@@ -312,16 +301,14 @@ class TestRoomManager:
         assert 10 == user.slots_free
         assert UserStatus.ONLINE == user.status
 
-        callback.assert_awaited_once_with(
-            RoomJoinedEvent(
-                room=room,
-                user=None,
-                raw_message=raw_message
-            )
-        )
+        callback.assert_awaited_once_with(RoomJoinedEvent(room=room, user=None, raw_message=raw_message))
 
     @pytest.mark.asyncio
-    async def test_onLeaveRoom_shouldUpdateRoomAndUsers(self, manager: RoomManager):
+    async def test_onLeaveRoom_shouldUpdateRoomAndUsers(
+        self,
+        manager: RoomManager,
+    ):
+
         callback = AsyncMock()
         manager._event_bus.register(RoomLeftEvent, callback)
 
@@ -337,11 +324,14 @@ class TestRoomManager:
         assert len(room0.users) == 0
         assert room0.joined is False
 
-        callback.assert_awaited_once_with(
-            RoomLeftEvent(room=room0, raw_message=raw_message, user=None))
+        callback.assert_awaited_once_with(RoomLeftEvent(room=room0, raw_message=raw_message, user=None))
 
     @pytest.mark.asyncio
-    async def test_onUserJoinedRoom_shouldAddUserToRoom(self, manager: RoomManager):
+    async def test_onUserJoinedRoom_shouldAddUserToRoom(
+        self,
+        manager: RoomManager,
+    ):
+
         callback = AsyncMock()
         manager._event_bus.register(RoomJoinedEvent, callback)
 
@@ -355,7 +345,7 @@ class TestRoomManager:
             status=UserStatus.ONLINE,
             user_stats=UserStats(*user_stats),
             slots_free=10,
-            country_code='US'
+            country_code='US',
         )
         await manager._on_user_joined_room(raw_message, manager._network.server)
 
@@ -365,16 +355,14 @@ class TestRoomManager:
         assert 'US' == user.country
         assert 10 == user.slots_free
         assert UserStatus.ONLINE == user.status
-        callback.assert_awaited_once_with(
-            RoomJoinedEvent(
-                room=room,
-                user=user,
-                raw_message=raw_message
-            )
-        )
+        callback.assert_awaited_once_with(RoomJoinedEvent(room=room, user=user, raw_message=raw_message))
 
     @pytest.mark.asyncio
-    async def test_onUserLeftRoom_shouldRemoveUserFromRoom(self, manager: RoomManager):
+    async def test_onUserLeftRoom_shouldRemoveUserFromRoom(
+        self,
+        manager: RoomManager,
+    ):
+
         callback = AsyncMock()
         manager._event_bus.register(RoomLeftEvent, callback)
 
@@ -386,10 +374,4 @@ class TestRoomManager:
         await manager._on_user_left_room(raw_message, manager._network.server)
 
         assert 0 == len(room.users)
-        callback.assert_awaited_once_with(
-            RoomLeftEvent(
-                room=room,
-                user=user,
-                raw_message=raw_message
-            )
-        )
+        callback.assert_awaited_once_with(RoomLeftEvent(room=room, user=user, raw_message=raw_message))

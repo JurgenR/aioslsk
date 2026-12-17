@@ -4,7 +4,6 @@ from aioslsk.user.model import User
 
 
 class TestModelRoom:
-
     def test_addUser_userExists_shouldNotAdd(self):
         user = User(name='myuser')
         room = Room(name='myroom', users=[user])

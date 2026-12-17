@@ -12,7 +12,6 @@ import pytest
 
 
 class TestUtils:
-
     @pytest.mark.parametrize(
         "duration,expected",
         [
@@ -20,9 +19,14 @@ class TestUtils:
             (120, '0h 2m 0s'),
             (7200, '2h 0m 0s'),
             (7200 + (30 * 60) + 5, '2h 30m 5s'),
-        ]
+        ],
     )
-    def test_whenGetDuration_shouldReturnDuration(self, duration: int, expected: str):
+    def test_whenGetDuration_shouldReturnDuration(
+        self,
+        duration: int,
+        expected: str,
+    ):
+
         attributes = [Attribute(1, duration)]
         duration_str = get_duration(attributes)
         assert expected == duration_str
@@ -37,28 +41,23 @@ class TestUtils:
         assert next(ticket_gen) == 0xFFFFFFFE
 
     def test_whenGetAttributeString_shouldReturnString(self):
-        attrs = [
-            Attribute(0, 320),
-            Attribute(2, 1),
-            Attribute(4, 5000),
-            Attribute(5, 4)
-        ]
+        attrs = [Attribute(0, 320), Attribute(2, 1), Attribute(4, 5000), Attribute(5, 4)]
         assert get_attribute_string(attrs) == "320kbps VBR 5.0kHz 4ch"
 
     @pytest.mark.parametrize(
         "value,expected",
         [
             ("basic", "basic"),
-            ("test \u4E20".encode('utf8'), "test \u4E20"),
-            ("test \xF1".encode('cp1252'), "test \xF1")
-        ]
+            ("test \u4e20".encode('utf8'), "test \u4e20"),
+            ("test \xf1".encode('cp1252'), "test \xf1"),
+        ],
     )
     def test_whenTryDecoding_shouldDecode(self, value: bytes, expected: str):
         assert try_decoding(value) == expected
 
     def test_whenTryDecoding_unknownEncoding_shouldRaise(self):
         with pytest.raises(Exception):
-            try_decoding(bytes([0x8f]))
+            try_decoding(bytes([0x8F]))
 
     @pytest.mark.parametrize(
         "value,expected",
@@ -67,7 +66,7 @@ class TestUtils:
             ("aaa\\bbb/ccc", "aaa\\bbb\\ccc"),
             ("aaa\\\\bbb/ccc", "aaa\\bbb\\ccc"),
             ("aaa\\bbb//ccc", "aaa\\bbb\\ccc"),
-        ]
+        ],
     )
     def test_normalizeRemotePath(self, value: str, expected: str):
         assert expected == normalize_remote_path(value)
@@ -81,7 +80,7 @@ class TestUtils:
             ("aaa\\bbb//ccc"),
             ("aaa/bbb/ccc/"),
             ("aaa\\bbb\\ccc\\"),
-        ]
+        ],
     )
     def test_splitRemotePath(self, value: str):
         assert ['aaa', 'bbb', 'ccc'] == split_remote_path(value)

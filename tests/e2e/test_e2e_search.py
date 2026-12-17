@@ -22,10 +22,12 @@ SERVER_SETTINGS = Settings(wishlist_interval=WISHLIST_INTERVAL)
 
 
 class TestE2ESearch:
-
     @pytest.mark.asyncio
     async def test_search_without_timeout(
-            self, mock_server: MockServer, client_1: SoulSeekClient):
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+    ):
 
         await wait_until_clients_initialized(mock_server, amount=1)
 
@@ -49,14 +51,33 @@ class TestE2ESearch:
     @pytest.mark.parametrize(
         'search_func_name,search_params,search_type',
         [
-            ('search', ('test', ), SearchType.NETWORK),
-            ('search_room', ('test', 'room0', ), SearchType.ROOM),
-            ('search_user', ('test', 'user0', ), SearchType.USER)
-        ]
+            ('search', ('test',), SearchType.NETWORK),
+            (
+                'search_room',
+                (
+                    'test',
+                    'room0',
+                ),
+                SearchType.ROOM,
+            ),
+            (
+                'search_user',
+                (
+                    'test',
+                    'user0',
+                ),
+                SearchType.USER,
+            ),
+        ],
     )
     async def test_search_with_timeout(
-            self, mock_server: MockServer, client_1: SoulSeekClient,
-            search_func_name: str, search_params: tuple, search_type: SearchType):
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        search_func_name: str,
+        search_params: tuple,
+        search_type: SearchType,
+    ):
 
         await wait_until_clients_initialized(mock_server, amount=1)
 
@@ -86,14 +107,15 @@ class TestE2ESearch:
     @pytest.mark.asyncio
     @pytest.mark.parametrize('mock_server', [SERVER_SETTINGS], indirect=True)
     async def test_search_wishlist_without_timeout(
-            self, mock_server: MockServer, client_1: SoulSeekClient):
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+    ):
 
         await wait_until_clients_initialized(mock_server, amount=1)
 
         client_1.settings.searches.send.wishlist_request_timeout = 0
-        client_1.settings.searches.wishlist.append(
-            WishlistSettingEntry(query='test', enabled=True)
-        )
+        client_1.settings.searches.wishlist.append(WishlistSettingEntry(query='test', enabled=True))
 
         sent_listener = AsyncMock()
         client_1.events.register(SearchRequestSentEvent, sent_listener)
@@ -106,18 +128,18 @@ class TestE2ESearch:
         assert request.timer is None
         assert request in client_1.searches.requests.values()
 
-
     @pytest.mark.asyncio
     @pytest.mark.parametrize('mock_server', [SERVER_SETTINGS], indirect=True)
     async def test_search_wishlist_with_server_timeout(
-            self, mock_server: MockServer, client_1: SoulSeekClient):
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+    ):
 
         await wait_until_clients_initialized(mock_server, amount=1)
 
         client_1.settings.searches.send.wishlist_request_timeout = -1
-        client_1.settings.searches.wishlist.append(
-            WishlistSettingEntry(query='test', enabled=True)
-        )
+        client_1.settings.searches.wishlist.append(WishlistSettingEntry(query='test', enabled=True))
 
         sent_listener = AsyncMock()
         removed_listener = AsyncMock()
@@ -139,14 +161,15 @@ class TestE2ESearch:
     @pytest.mark.asyncio
     @pytest.mark.parametrize('mock_server', [SERVER_SETTINGS], indirect=True)
     async def test_search_wishlist_with_custom_timeout(
-            self, mock_server: MockServer, client_1: SoulSeekClient):
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+    ):
 
         await wait_until_clients_initialized(mock_server, amount=1)
 
         client_1.settings.searches.send.wishlist_request_timeout = 3
-        client_1.settings.searches.wishlist.append(
-            WishlistSettingEntry(query='test', enabled=True)
-        )
+        client_1.settings.searches.wishlist.append(WishlistSettingEntry(query='test', enabled=True))
 
         sent_listener = AsyncMock()
         removed_listener = AsyncMock()

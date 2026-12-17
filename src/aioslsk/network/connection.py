@@ -86,9 +86,7 @@ class PeerConnectionState(Enum):
 
 
 class Connection(abc.ABC):
-
-    _CLOSING_STATES: tuple[ConnectionState, ConnectionState] = (
-        ConnectionState.CLOSING, ConnectionState.CLOSED)
+    _CLOSING_STATES: tuple[ConnectionState, ConnectionState] = (ConnectionState.CLOSING, ConnectionState.CLOSED)
 
     def __init__(self, hostname: str, port: int, network: Network):
         self.hostname: str = hostname
@@ -98,18 +96,20 @@ class Connection(abc.ABC):
         self._is_closing: bool = False
 
     @abc.abstractmethod
-    async def disconnect(self, reason: CloseReason = CloseReason.UNKNOWN):
-        ...
+    async def disconnect(self, reason: CloseReason = CloseReason.UNKNOWN): ...
 
-    async def set_state(self, state: ConnectionState, close_reason: CloseReason = CloseReason.UNKNOWN):
+    async def set_state(
+        self,
+        state: ConnectionState,
+        close_reason: CloseReason = CloseReason.UNKNOWN,
+    ):
+
         self.state = state
         self._is_closing = state in self._CLOSING_STATES
         await self.network.on_state_changed(state, self, close_reason=close_reason)
 
     def __repr__(self) -> str:
-        return (
-            f"{self.__class__.__name__}(hostname={self.hostname!r}, port={self.port}, "
-            f"state={self.state})")
+        return f"{self.__class__.__name__}(hostname={self.hostname!r}, port={self.port}, state={self.state})"
 
 
 class ListeningConnection(Connection):
@@ -117,7 +117,14 @@ class ListeningConnection(Connection):
     accepting incoming connections from peers
     """
 
-    def __init__(self, hostname: str, port: int, network: Network, obfuscated: bool = False):
+    def __init__(
+        self,
+        hostname: str,
+        port: int,
+        network: Network,
+        obfuscated: bool = False,
+    ):
+
         super().__init__(hostname, port, network)
         self.obfuscated: bool = obfuscated
 
@@ -135,8 +142,7 @@ class ListeningConnection(Connection):
                     await self._server.wait_closed()
 
         except Exception as exc:
-            adapter.warning(
-                "exception while disconnecting", extra=self.__dict__, exc_info=exc)
+            adapter.warning("exception while disconnecting", extra=self.__dict__, exc_info=exc)
 
         finally:
             self._server = None
@@ -159,7 +165,7 @@ class ListeningConnection(Connection):
                 self.port,
                 family=socket.AF_INET,
                 start_serving=True,
-                reuse_address=sys.platform != 'win32'
+                reuse_address=sys.platform != 'win32',
             )
 
         except OSError as exc:
@@ -169,17 +175,23 @@ class ListeningConnection(Connection):
 
         await self.set_state(ConnectionState.CONNECTED)
 
-    async def accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    async def accept(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ):
+
         hostname, port = writer.get_extra_info('peername')
 
-        adapter.debug(
-            "accepted connection : %s:%d", hostname, port, extra=self.__dict__)
+        adapter.debug("accepted connection : %s:%d", hostname, port, extra=self.__dict__)
 
         connection = PeerConnection(
-            hostname, port, self.network,
+            hostname,
+            port,
+            self.network,
             obfuscated=self.obfuscated,
             connection_type=PeerConnectionType.PEER,
-            incoming=True
+            incoming=True,
         )
         connection._reader, connection._writer = reader, writer
         await self.network.on_peer_accepted(connection)
@@ -190,8 +202,13 @@ class DataConnection(Connection, abc.ABC):
     """Connection for message and data transfer"""
 
     def __init__(
-            self, hostname: str, port: int, network: Network,
-            obfuscated: bool = False, read_timeout: float = DEFAULT_READ_TIMEOUT):
+        self,
+        hostname: str,
+        port: int,
+        network: Network,
+        obfuscated: bool = False,
+        read_timeout: float = DEFAULT_READ_TIMEOUT,
+    ):
 
         super().__init__(hostname, port, network)
         self.obfuscated = obfuscated
@@ -232,8 +249,7 @@ class DataConnection(Connection, abc.ABC):
 
         try:
             async with asyncio.timeout(timeout):
-                self._reader, self._writer = await asyncio.open_connection(
-                    self.hostname, self.port)
+                self._reader, self._writer = await asyncio.open_connection(self.hostname, self.port)
 
         except (Exception, asyncio.TimeoutError) as exc:
             await self.disconnect(CloseReason.CONNECT_FAILED)
@@ -268,8 +284,7 @@ class DataConnection(Connection, abc.ABC):
                     await self._writer.wait_closed()
 
         except Exception as exc:
-            adapter.warning(
-                "exception while disconnecting : %r", exc, extra=self.__dict__)
+            adapter.warning("exception while disconnecting : %r", exc, extra=self.__dict__)
 
         finally:
             await self.set_state(ConnectionState.CLOSED, close_reason=reason)
@@ -303,27 +318,25 @@ class DataConnection(Connection, abc.ABC):
                 adapter.warning("read error", extra=self.__dict__)
 
             except MessageDeserializationError as exc:
-                adapter.warning(
-                    "failed to deserialize message : %s", exc.proto_message, extra=self.__dict__)
+                adapter.warning("failed to deserialize message : %s", exc.proto_message, extra=self.__dict__)
 
             else:
-
                 if not message:
                     return
 
                 # Do not handle messages when closing/closed
                 if self._is_closing:
                     adapter.warning(
-                        "connection is closing, skipping handling message : %s",
-                        message,
-                        extra=self.__dict__
+                        "connection is closing, skipping handling message : %s", message, extra=self.__dict__
                     )
                 else:
                     await self._perform_message_callback(message)
 
     async def _read(
-            self, reader_coro: Awaitable[Optional[bytes]],
-            timeout: Optional[float] = None) -> Optional[bytes]:
+        self,
+        reader_coro: Awaitable[Optional[bytes]],
+        timeout: Optional[float] = None,
+    ) -> Optional[bytes]:
         """Read data from the connection using the passed ``reader_coro``. When
         an error occurs during reading the connection will be CLOSED
 
@@ -344,7 +357,8 @@ class DataConnection(Connection, abc.ABC):
             if exc.partial:
                 await self.disconnect(CloseReason.READ_ERROR)
                 raise ConnectionReadError(
-                    f"{self.hostname}:{self.port} : incomplete read on connection : {exc.partial!r}") from exc
+                    f"{self.hostname}:{self.port} : incomplete read on connection : {exc.partial!r}"
+                ) from exc
             else:
                 await self.disconnect(CloseReason.EOF)
                 return None
@@ -366,8 +380,7 @@ class DataConnection(Connection, abc.ABC):
 
     async def _read_message(self) -> bytes:
         if not self._reader:
-            raise ConnectionReadError(
-                f"{self.hostname}:{self.port} : cannot read message, connection is not open")
+            raise ConnectionReadError(f"{self.hostname}:{self.port} : cannot read message, connection is not open")
 
         header_size = HEADER_SIZE_OBFUSCATED if self.obfuscated else HEADER_SIZE_UNOBFUSCATED
 
@@ -398,25 +411,22 @@ class DataConnection(Connection, abc.ABC):
         if message_data:
             message = self.decode_message_data(message_data)
             adapter.debug(
-                "received message : %s",
-                message,
-                extra={
-                    **self.__dict__,
-                    **{'message_type': message.__class__}
-                }
+                "received message : %s", message, extra={**self.__dict__, **{'message_type': message.__class__}}
             )
             return message
 
         return None
 
-    async def receive_until_eof(self, raise_exception: bool = True) -> Optional[bytes]:
+    async def receive_until_eof(
+        self,
+        raise_exception: bool = True,
+    ) -> Optional[bytes]:
         """Receives data until the other end closes the connection. If
         ``raise_exception`` parameter is set to ``True`` other read errors are
         treated as EOF as well
         """
         if not self._reader:
-            raise ConnectionReadError(
-                f"{self.hostname}:{self.port} : cannot read until EOF, connection is not open")
+            raise ConnectionReadError(f"{self.hostname}:{self.port} : cannot read until EOF, connection is not open")
 
         # Note: _read raises ConnectionReadError also on IncompleteReadError,
         # however when using StreamReader.read this error can never be raised
@@ -431,24 +441,21 @@ class DataConnection(Connection, abc.ABC):
             return b''
 
     def queue_message(self, message: bytes | MessageDataclass) -> asyncio.Task:
-        task = asyncio.create_task(
-            self.send_message(message),
-            name=f'queue-message-task-{task_counter()}'
-        )
+        task = asyncio.create_task(self.send_message(message), name=f'queue-message-task-{task_counter()}')
         self._queued_messages.append(task)
         task.add_done_callback(self._queued_messages.remove)
         return task
 
-    def queue_messages(self, *messages: bytes | MessageDataclass) -> list[asyncio.Task]:
-        return [
-            self.queue_message(message)
-            for message in messages
-        ]
+    def queue_messages(
+        self,
+        *messages: bytes | MessageDataclass,
+    ) -> list[asyncio.Task]:
+
+        return [self.queue_message(message) for message in messages]
 
     async def _send(self, data: bytes, timeout: Optional[float] = None):
         if not self._writer:
-            raise ConnectionWriteError(
-                f"{self.hostname}:{self.port} : cannot send data, connection is not open")
+            raise ConnectionWriteError(f"{self.hostname}:{self.port} : cannot send data, connection is not open")
 
         try:
             self._writer.write(data)
@@ -476,21 +483,10 @@ class DataConnection(Connection, abc.ABC):
         :raise ConnectionWriteError: error or timeout occured during writing
         """
         if self._is_closing:
-            adapter.warning(
-                "not sending message, connection is closing / closed : %s",
-                message,
-                extra=self.__dict__
-            )
+            adapter.warning("not sending message, connection is closing / closed : %s", message, extra=self.__dict__)
             return
 
-        adapter.debug(
-            "send message : %s",
-            message,
-            extra={
-                **self.__dict__,
-                **{'message_type': message.__class__}
-            }
-        )
+        adapter.debug("send message : %s", message, extra={**self.__dict__, **{'message_type': message.__class__}})
         # Serialize the message
         try:
             data = self.encode_message_data(message)
@@ -553,9 +549,7 @@ class DataConnection(Connection, abc.ABC):
             try:
                 current_deadline = self._read_timeout_object.when()
                 if current_deadline is not None:
-                    self._read_timeout_object.reschedule(
-                        current_deadline + self.read_timeout
-                    )
+                    self._read_timeout_object.reschedule(current_deadline + self.read_timeout)
 
             except RuntimeError:
                 # Possible if the timeout has already expired
@@ -573,14 +567,16 @@ class DataConnection(Connection, abc.ABC):
 
 
 class ServerConnection(DataConnection):
-
     def __init__(
-            self, hostname: str, port: int, network: Network,
-            obfuscated: bool = False, read_timeout: float = SERVER_READ_TIMEOUT):
+        self,
+        hostname: str,
+        port: int,
+        network: Network,
+        obfuscated: bool = False,
+        read_timeout: float = SERVER_READ_TIMEOUT,
+    ):
 
-        super().__init__(
-            hostname, port, network,
-            obfuscated=obfuscated, read_timeout=read_timeout)
+        super().__init__(hostname, port, network, obfuscated=obfuscated, read_timeout=read_timeout)
 
     async def connect(self, timeout: float = SERVER_CONNECT_TIMEOUT):
         await super().connect(timeout=timeout)
@@ -590,16 +586,20 @@ class ServerConnection(DataConnection):
 
 
 class PeerConnection(DataConnection):
-
     def __init__(
-            self, hostname: str, port: int, network: Network, obfuscated: bool = False,
-            username: Optional[str] = None, connection_type: str = PeerConnectionType.PEER,
-            incoming: bool = False, read_timeout: float = PEER_READ_TIMEOUT,
-            transfer_read_timeout: float = TRANSFER_TIMEOUT):
+        self,
+        hostname: str,
+        port: int,
+        network: Network,
+        obfuscated: bool = False,
+        username: Optional[str] = None,
+        connection_type: str = PeerConnectionType.PEER,
+        incoming: bool = False,
+        read_timeout: float = PEER_READ_TIMEOUT,
+        transfer_read_timeout: float = TRANSFER_TIMEOUT,
+    ):
 
-        super().__init__(
-            hostname, port, network,
-            obfuscated=obfuscated, read_timeout=read_timeout)
+        super().__init__(hostname, port, network, obfuscated=obfuscated, read_timeout=read_timeout)
 
         self.transfer_read_timeout: float = transfer_read_timeout
 
@@ -647,15 +647,13 @@ class PeerConnection(DataConnection):
         """Receive the transfer ticket from the connection"""
         if not self._reader:
             raise ConnectionReadError(
-                f"{self.hostname}:{self.port} : cannot read transfer ticket, "
-                "connection is not open"
+                f"{self.hostname}:{self.port} : cannot read transfer ticket, connection is not open"
             )
 
         data = await self._read(self._reader.readexactly(struct.calcsize('I')))
         if data is None:  # pragma: no cover
             raise ConnectionReadError(
-                f"{self.hostname}:{self.port} : couldn't receive transfer ticket, "
-                "connection closed"
+                f"{self.hostname}:{self.port} : couldn't receive transfer ticket, connection closed"
             )
 
         _, ticket = uint32.deserialize(0, data)
@@ -665,15 +663,13 @@ class PeerConnection(DataConnection):
         """Receive the transfer offset from the connection"""
         if not self._reader:
             raise ConnectionReadError(
-                f"{self.hostname}:{self.port} : cannot read transfer offset, "
-                "connection is not open"
+                f"{self.hostname}:{self.port} : cannot read transfer offset, connection is not open"
             )
 
         data = await self._read(self._reader.readexactly(struct.calcsize('Q')))
         if data is None:  # pragma: no cover
             raise ConnectionReadError(
-                f"{self.hostname}:{self.port} : couldn't receive transfer offset, "
-                "connection closed"
+                f"{self.hostname}:{self.port} : couldn't receive transfer offset, connection closed"
             )
 
         _, offset = uint64.deserialize(0, data)
@@ -694,15 +690,16 @@ class PeerConnection(DataConnection):
             case the connection reached EOF
         """
         if not self._reader:
-            raise ConnectionReadError(
-                f"{self.hostname}:{self.port} : cannot read data, connection is not open")
+            raise ConnectionReadError(f"{self.hostname}:{self.port} : cannot read data, connection is not open")
 
-        return await self._read(
-            self._reader.read(n_bytes), timeout=self.transfer_read_timeout)
+        return await self._read(self._reader.read(n_bytes), timeout=self.transfer_read_timeout)
 
     async def receive_file(
-            self, file_handle: AsyncBufferedIOBase, filesize: int,
-            callback: Optional[Callable[[bytes], None]] = None):
+        self,
+        file_handle: AsyncBufferedIOBase,
+        filesize: int,
+        callback: Optional[Callable[[bytes], None]] = None,
+    ):
         """Receives a file on the current connection and writes it to the given
         ``file_handle``
 
@@ -734,7 +731,11 @@ class PeerConnection(DataConnection):
     async def send_data(self, data: bytes):
         await self._send(data, timeout=TRANSFER_TIMEOUT)
 
-    async def send_file(self, file_handle: AsyncBufferedReader, callback: Optional[Callable[[bytes], None]] = None):
+    async def send_file(
+        self,
+        file_handle: AsyncBufferedReader,
+        callback: Optional[Callable[[bytes], None]] = None,
+    ):
         """Sends a file over the connection. This method makes use of the
         :attr:`upload_rate_limiter` to limit how many bytes are being sent at a
         time
@@ -768,4 +769,5 @@ class PeerConnection(DataConnection):
             f"{self.__class__.__name__}("
             f"hostname={self.hostname!r}, port={self.port}, state={self.state}, "
             f"incoming={self.incoming}, obfuscated={self.obfuscated}, username={self.username!r}, "
-            f"connection_state={self.connection_state}, connection_type={self.connection_type!r})")
+            f"connection_state={self.connection_state}, connection_type={self.connection_type!r})"
+        )

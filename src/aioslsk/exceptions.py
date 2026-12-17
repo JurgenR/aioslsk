@@ -11,7 +11,6 @@ class AioSlskException(Exception):
 
 
 class AuthenticationError(AioSlskException):
-
     def __init__(self, reason: str, message: str):
         self.reason: str = reason
         self.message: str = message
@@ -26,7 +25,6 @@ class NoSuchUserError(AioSlskException):
 
 
 class UnknownMessageError(AioSlskException):
-
     def __init__(self, message_id: int, data: bytes, message: str):
         self.message_id: int = message_id
         self.data: bytes = data
@@ -38,7 +36,6 @@ class MessageSerializationError(AioSlskException):
 
 
 class MessageDeserializationError(AioSlskException):
-
     def __init__(self, proto_message: bytes, message: str) -> None:
         self.proto_message: bytes = proto_message
         self.message: str = message
@@ -69,11 +66,14 @@ class TransferNotFoundError(TransferException):
 
 
 class InvalidStateTransition(TransferException):
-
     def __init__(
-            self, transfer: Transfer,
-            current: TransferState.State, desired: TransferState.State,
-            message: str = "could not make the desired state transition"):
+        self,
+        transfer: Transfer,
+        current: TransferState.State,
+        desired: TransferState.State,
+        message: str = "could not make the desired state transition",
+    ):
+
         self.transfer = transfer
         self.current: TransferState.State = current
         self.desired: TransferState.State = desired

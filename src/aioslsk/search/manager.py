@@ -58,9 +58,13 @@ class SearchManager(BaseManager):
     """Handler for searches requests"""
 
     def __init__(
-            self, settings: Settings, event_bus: EventBus,
-            shares_manager: SharesManager, upload_info_provider: UploadInfoProvider,
-            network: Network):
+        self,
+        settings: Settings,
+        event_bus: EventBus,
+        shares_manager: SharesManager,
+        upload_info_provider: UploadInfoProvider,
+        network: Network,
+    ):
 
         self._settings: Settings = settings
         self._event_bus: EventBus = event_bus
@@ -85,20 +89,14 @@ class SearchManager(BaseManager):
 
         self._search_reply_tasks: list[asyncio.Task] = []
         self._wishlist_task: BackgroundTask = BackgroundTask(
-            interval=DEFAULT_WISHLIST_INTERVAL,
-            task_coro=self._wishlist_job,
-            name='wishlist-task'
+            interval=DEFAULT_WISHLIST_INTERVAL, task_coro=self._wishlist_job, name='wishlist-task'
         )
 
     def register_listeners(self):
-        self._event_bus.register(
-            ConnectionStateChangedEvent, self._on_state_changed)
-        self._event_bus.register(
-            MessageReceivedEvent, self._on_message_received)
-        self._event_bus.register(
-            SessionInitializedEvent, self._on_session_initialized)
-        self._event_bus.register(
-            SessionDestroyedEvent, self._on_session_destroyed)
+        self._event_bus.register(ConnectionStateChangedEvent, self._on_state_changed)
+        self._event_bus.register(MessageReceivedEvent, self._on_message_received)
+        self._event_bus.register(SessionInitializedEvent, self._on_session_initialized)
+        self._event_bus.register(SessionDestroyedEvent, self._on_session_destroyed)
 
     def remove_request(self, request: SearchRequest | int):
         """Removes the search request from the client. Incoming results after
@@ -120,14 +118,8 @@ class SearchManager(BaseManager):
         """
         ticket = next(self._ticket_generator)
 
-        await self._network.send_server_messages(
-            FileSearch.Request(ticket, query)
-        )
-        request = SearchRequest(
-            ticket=ticket,
-            query=query,
-            search_type=SearchType.NETWORK
-        )
+        await self._network.send_server_messages(FileSearch.Request(ticket, query))
+        request = SearchRequest(ticket=ticket, query=query, search_type=SearchType.NETWORK)
         await self._attach_request_timer_and_emit(request)
 
         return request
@@ -144,15 +136,8 @@ class SearchManager(BaseManager):
         room_name = room.name if isinstance(room, Room) else room
         ticket = next(self._ticket_generator)
 
-        await self._network.send_server_messages(
-            RoomSearch.Request(room_name, ticket, query)
-        )
-        request = SearchRequest(
-            ticket=ticket,
-            query=query,
-            search_type=SearchType.ROOM,
-            room=room_name
-        )
+        await self._network.send_server_messages(RoomSearch.Request(room_name, ticket, query))
+        request = SearchRequest(ticket=ticket, query=query, search_type=SearchType.ROOM, room=room_name)
         await self._attach_request_timer_and_emit(request)
 
         return request
@@ -168,20 +153,18 @@ class SearchManager(BaseManager):
         """
         ticket = next(self._ticket_generator)
 
-        await self._network.send_server_messages(
-            UserSearch.Request(username, ticket, query)
-        )
-        request = SearchRequest(
-            ticket=ticket,
-            query=query,
-            search_type=SearchType.USER,
-            username=username
-        )
+        await self._network.send_server_messages(UserSearch.Request(username, ticket, query))
+        request = SearchRequest(ticket=ticket, query=query, search_type=SearchType.USER, username=username)
         await self._attach_request_timer_and_emit(request)
 
         return request
 
-    async def _query_shares_and_reply(self, ticket: int, username: str, query: str):
+    async def _query_shares_and_reply(
+        self,
+        ticket: int,
+        username: str,
+        query: str,
+    ):
         """Performs a query on the shares manager and reports the results to the
         user
         """
@@ -193,34 +176,19 @@ class SearchManager(BaseManager):
             return
 
         visible, locked = self._shares_manager.query(
-            query,
-            username=username,
-            excluded_search_phrases=self.excluded_search_phrases
+            query, username=username, excluded_search_phrases=self.excluded_search_phrases
         )
 
         result_count = len(visible) + len(locked)
-        self.received_searches.append(
-            ReceivedSearch(
-                username=username,
-                query=query,
-                result_count=result_count
-            )
-        )
+        self.received_searches.append(ReceivedSearch(username=username, query=query, result_count=result_count))
         await self._event_bus.emit(
-            SearchRequestReceivedEvent(
-                username=username,
-                query=query,
-                result_count=result_count
-            )
+            SearchRequestReceivedEvent(username=username, query=query, result_count=result_count)
         )
 
         if len(visible) + len(locked) == 0:
             return
 
-        logger.info(
-            "found %d/%d results for query %r (username=%r)",
-            len(visible), len(locked), query, username
-        )
+        logger.info("found %d/%d results for query %r (username=%r)", len(visible), len(locked), query, username)
 
         task = asyncio.create_task(
             self._network.send_peer_messages(
@@ -232,16 +200,21 @@ class SearchManager(BaseManager):
                     has_slots_free=self._upload_info_provider.has_slots_free(),
                     avg_speed=int(self._upload_info_provider.get_average_upload_speed()),
                     queue_size=self._upload_info_provider.get_queue_size(),
-                    locked_results=convert_items_to_file_data(locked, use_full_path=True)
-                )
+                    locked_results=convert_items_to_file_data(locked, use_full_path=True),
+                ),
             ),
-            name=f'search-reply-{task_counter()}'
+            name=f'search-reply-{task_counter()}',
         )
-        task.add_done_callback(
-            partial(self._search_reply_task_callback, ticket, username, query))
+        task.add_done_callback(partial(self._search_reply_task_callback, ticket, username, query))
         self._search_reply_tasks.append(task)
 
-    def _search_reply_task_callback(self, ticket: int, username: str, query: str, task: asyncio.Task):
+    def _search_reply_task_callback(
+        self,
+        ticket: int,
+        username: str,
+        query: str,
+        task: asyncio.Task,
+    ):
         """Callback for a search reply task. This callback simply logs the
         results and removes the task from the list
         """
@@ -250,19 +223,14 @@ class SearchManager(BaseManager):
 
         except asyncio.CancelledError:
             logger.debug(
-                "cancelled delivery of search results (ticket=%d, username=%s, query=%s)",
-                ticket, username, query
+                "cancelled delivery of search results (ticket=%d, username=%s, query=%s)", ticket, username, query
             )
         except Exception as exc:
             logger.warning(
-                "failed to deliver search results : %r (ticket=%d, username=%s, query=%s)",
-                exc, ticket, username, query
+                "failed to deliver search results : %r (ticket=%d, username=%s, query=%s)", exc, ticket, username, query
             )
         else:
-            logger.info(
-                "delivered search results (ticket=%d, username=%s, query=%s)",
-                ticket, username, query
-            )
+            logger.info("delivered search results (ticket=%d, username=%s, query=%s)", ticket, username, query)
         finally:
             self._search_reply_tasks.remove(task)
 
@@ -281,19 +249,12 @@ class SearchManager(BaseManager):
         for item in enabled_items:
             ticket = next(self._ticket_generator)
 
-            await self._network.send_server_messages(
-                WishlistSearch.Request(ticket, item.query)
-            )
+            await self._network.send_server_messages(WishlistSearch.Request(ticket, item.query))
 
-            request = SearchRequest(
-                ticket,
-                item.query,
-                search_type=SearchType.WISHLIST
+            request = SearchRequest(ticket, item.query, search_type=SearchType.WISHLIST)
+            request.timer = (
+                Timer(timeout=timeout, callback=partial(self._timeout_search_request, request)) if timeout else None
             )
-            request.timer = Timer(
-                timeout=timeout,
-                callback=partial(self._timeout_search_request, request)
-            ) if timeout else None
             self.requests[ticket] = request
 
             if request.timer:
@@ -317,7 +278,7 @@ class SearchManager(BaseManager):
         if self._settings.searches.send.request_timeout > 0:
             request.timer = Timer(
                 timeout=self._settings.searches.send.request_timeout,
-                callback=partial(self._timeout_search_request, request)
+                callback=partial(self._timeout_search_request, request),
             )
             request.timer.start()
 
@@ -333,18 +294,29 @@ class SearchManager(BaseManager):
             await self._MESSAGE_MAP[message.__class__](message, event.connection)
 
     @on_message(SearchInactivityTimeout.Response)
-    async def _on_search_inactivity_timeout(self, message: SearchInactivityTimeout.Response, connection):
+    async def _on_search_inactivity_timeout(
+        self,
+        message: SearchInactivityTimeout.Response,
+        connection,
+    ):
+
         self.search_inactivity_timeout = message.timeout
 
     @on_message(DistributedSearchRequest.Request)
     async def _on_distributed_search_request(
-            self, message: DistributedSearchRequest.Request, connection: PeerConnection):
+        self,
+        message: DistributedSearchRequest.Request,
+        connection: PeerConnection,
+    ):
 
         await self._query_shares_and_reply(message.ticket, message.username, message.query)
 
     @on_message(DistributedServerSearchRequest.Request)
     async def _on_distributed_server_search_request(
-            self, message: DistributedServerSearchRequest.Request, connection: PeerConnection):
+        self,
+        message: DistributedServerSearchRequest.Request,
+        connection: PeerConnection,
+    ):
 
         if message.distributed_code != DistributedSearchRequest.Request.MESSAGE_ID:
             logger.warning("no handling for server search request with code %d", message.distributed_code)
@@ -353,7 +325,12 @@ class SearchManager(BaseManager):
         await self._query_shares_and_reply(message.ticket, message.username, message.query)
 
     @on_message(ServerSearchRequest.Response)
-    async def _on_server_search_request(self, message: ServerSearchRequest.Response, connection: ServerConnection):
+    async def _on_server_search_request(
+        self,
+        message: ServerSearchRequest.Response,
+        connection: ServerConnection,
+    ):
+
         if self._session is None:
             return
 
@@ -361,11 +338,14 @@ class SearchManager(BaseManager):
         if message.username == username:
             return
 
-        await self._query_shares_and_reply(
-            message.ticket, message.username, message.query)
+        await self._query_shares_and_reply(message.ticket, message.username, message.query)
 
     @on_message(FileSearch.Response)
-    async def _on_file_search(self, message: FileSearch.Response, connection: ServerConnection):
+    async def _on_file_search(
+        self,
+        message: FileSearch.Response,
+        connection: ServerConnection,
+    ):
         """Received when user performs a user or room search"""
         if self._session is None:
             return
@@ -373,11 +353,15 @@ class SearchManager(BaseManager):
         if message.username == self._session.user.name:
             return
 
-        await self._query_shares_and_reply(
-            message.ticket, message.username, message.query)
+        await self._query_shares_and_reply(message.ticket, message.username, message.query)
 
     @on_message(PeerSearchReply.Request)
-    async def _on_peer_search_reply(self, message: PeerSearchReply.Request, connection: PeerConnection):
+    async def _on_peer_search_reply(
+        self,
+        message: PeerSearchReply.Request,
+        connection: PeerConnection,
+    ):
+
         search_result = SearchResult(
             ticket=message.ticket,
             username=message.username,
@@ -385,7 +369,7 @@ class SearchManager(BaseManager):
             avg_speed=message.avg_speed,
             queue_size=message.queue_size,
             shared_items=message.results,
-            locked_results=message.locked_results or []
+            locked_results=message.locked_results or [],
         )
         try:
             query = self.requests[message.ticket]
@@ -402,7 +386,12 @@ class SearchManager(BaseManager):
         await connection.disconnect(reason=CloseReason.REQUESTED)
 
     @on_message(WishlistInterval.Response)
-    async def _on_wish_list_interval(self, message: WishlistInterval.Response, connection: ServerConnection):
+    async def _on_wish_list_interval(
+        self,
+        message: WishlistInterval.Response,
+        connection: ServerConnection,
+    ):
+
         self.wishlist_interval = message.interval
 
         if task := self._wishlist_task.cancel():
@@ -412,7 +401,12 @@ class SearchManager(BaseManager):
         self._wishlist_task.start()
 
     @on_message(ExcludedSearchPhrases.Response)
-    async def _on_excluded_search_phrases(self, message: ExcludedSearchPhrases.Response, connection: ServerConnection):
+    async def _on_excluded_search_phrases(
+        self,
+        message: ExcludedSearchPhrases.Response,
+        connection: ServerConnection,
+    ):
+
         self.excluded_search_phrases = message.phrases
 
     async def _on_state_changed(self, event: ConnectionStateChangedEvent):

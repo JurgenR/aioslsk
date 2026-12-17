@@ -49,10 +49,13 @@ class SoulSeekClient:
     """
 
     def __init__(
-            self, settings: Settings,
-            shares_cache: Optional[SharesCache] = None, transfer_cache: Optional[TransferCache] = None,
-            executor_factory: Optional[ExecutorFactory] = None,
-            event_bus: Optional[EventBus] = None):
+        self,
+        settings: Settings,
+        shares_cache: Optional[SharesCache] = None,
+        transfer_cache: Optional[TransferCache] = None,
+        executor_factory: Optional[ExecutorFactory] = None,
+        event_bus: Optional[EventBus] = None,
+    ):
 
         self.settings: Settings = settings
 
@@ -71,12 +74,9 @@ class SoulSeekClient:
         self.interests: InterestManager = self.create_interest_manager()
 
         self.shares: SharesManager = self.create_shares_manager(
-            shares_cache or SharesNullCache(),
-            executor_factory=executor_factory
+            shares_cache or SharesNullCache(), executor_factory=executor_factory
         )
-        self.transfers: TransferManager = self.create_transfer_manager(
-            transfer_cache or TransferNullCache()
-        )
+        self.transfers: TransferManager = self.create_transfer_manager(transfer_cache or TransferNullCache())
         self.peers: PeerManager = self.create_peer_manager()
         self.searches: SearchManager = self.create_search_manager()
         self.server_manager: ServerManager = self.create_server_manager()
@@ -89,7 +89,7 @@ class SoulSeekClient:
             self.transfers,
             self.peers,
             self.searches,
-            self.server_manager
+            self.server_manager,
         ]
 
         self._MESSAGE_MAP = build_message_map(self)
@@ -99,10 +99,8 @@ class SoulSeekClient:
         return asyncio.get_running_loop()
 
     def register_listeners(self):
-        self.events.register(
-            ConnectionStateChangedEvent, self._on_connection_state_changed)
-        self.events.register(
-            ServerReconnectedEvent, self._on_server_reconnected)
+        self.events.register(ConnectionStateChangedEvent, self._on_connection_state_changed)
+        self.events.register(ServerReconnectedEvent, self._on_server_reconnected)
 
     async def start(self, connect: bool = True):
         """Performs a start up of the client consisting of:
@@ -182,19 +180,17 @@ class SoulSeekClient:
                 password=password,
                 client_version=CLIENT_VERSION,
                 md5hash=calc_md5(username + password),
-                minor_version=minor_version
+                minor_version=minor_version,
             )
         )
 
         response = await self.network.server_connection.receive_message_object()
         if not isinstance(response, Login.Response):
-            raise AioSlskException(
-                f"expected login response from server but got : {response}")
+            raise AioSlskException(f"expected login response from server but got : {response}")
 
         if not response.success:
             raise AuthenticationError(
-                response.reason if response.reason else '',
-                f"authentication failed for user : {username}"
+                response.reason if response.reason else '', f"authentication failed for user : {username}"
             )
 
         # Notify all listeners that the session has been initialized
@@ -203,14 +199,9 @@ class SoulSeekClient:
             ip_address=response.ip if response.ip is not None else '',
             greeting=response.greeting if response.greeting is not None else '',
             client_version=CLIENT_VERSION,
-            minor_version=MINOR_VERSION
+            minor_version=MINOR_VERSION,
         )
-        await self.events.emit(
-            SessionInitializedEvent(
-                session=self.session,
-                raw_message=response
-            )
-        )
+        await self.events.emit(SessionInitializedEvent(session=self.session, raw_message=response))
 
         # Finally start up the reader loop for the server
         self.network.server_connection.start_reader_task()
@@ -227,14 +218,20 @@ class SoulSeekClient:
         await self.stop()
 
     async def __call__(
-            self, command: BaseCommand[RC, Optional[RT]], response: bool = False,
-            timeout: float = DEFAULT_COMMAND_TIMEOUT) -> Optional[RT]:
+        self,
+        command: BaseCommand[RC, Optional[RT]],
+        response: bool = False,
+        timeout: float = DEFAULT_COMMAND_TIMEOUT,
+    ) -> Optional[RT]:
 
         return await self.execute(command, response=response, timeout=timeout)
 
     async def execute(
-            self, command: BaseCommand[RC, Optional[RT]], response: bool = False,
-            timeout: float = DEFAULT_COMMAND_TIMEOUT) -> Optional[RT]:
+        self,
+        command: BaseCommand[RC, Optional[RT]],
+        response: bool = False,
+        timeout: float = DEFAULT_COMMAND_TIMEOUT,
+    ) -> Optional[RT]:
         """Execute a :class:`BaseCommand`, see the :mod:`aioslsk.commands`
         module for a list of possible commands.
 
@@ -294,84 +291,42 @@ class SoulSeekClient:
         return Network(self.settings, self.events)
 
     def create_user_manager(self) -> UserManager:
-        return UserManager(
-            self.settings,
-            self.events,
-            self.network
-        )
+        return UserManager(self.settings, self.events, self.network)
 
     def create_room_manager(self) -> RoomManager:
-        return RoomManager(
-            self.settings,
-            self.events,
-            self.users,
-            self.network
-        )
+        return RoomManager(self.settings, self.events, self.users, self.network)
 
     def create_interest_manager(self) -> InterestManager:
-        return InterestManager(
-            self.settings,
-            self.events,
-            self.users,
-            self.network
-        )
+        return InterestManager(self.settings, self.events, self.users, self.network)
 
     def create_shares_manager(
-            self, cache: SharesCache,
-            executor_factory: Optional[ExecutorFactory] = None) -> SharesManager:
+        self,
+        cache: SharesCache,
+        executor_factory: Optional[ExecutorFactory] = None,
+    ) -> SharesManager:
 
-        return SharesManager(
-            self.settings,
-            self.events,
-            self.network,
-            cache=cache,
-            executor_factory=executor_factory
-        )
+        return SharesManager(self.settings, self.events, self.network, cache=cache, executor_factory=executor_factory)
 
     def create_transfer_manager(self, cache: TransferCache) -> TransferManager:
-        return TransferManager(
-            self.settings,
-            self.events,
-            self.users,
-            self.shares,
-            self.network,
-            cache=cache
-        )
+        return TransferManager(self.settings, self.events, self.users, self.shares, self.network, cache=cache)
 
     def create_search_manager(self) -> SearchManager:
-        return SearchManager(
-            self.settings,
-            self.events,
-            self.shares,
-            self.transfers,
-            self.network
-        )
+        return SearchManager(self.settings, self.events, self.shares, self.transfers, self.network)
 
     def create_server_manager(self) -> ServerManager:
-        return ServerManager(
-            self.settings,
-            self.events,
-            self.network
-        )
+        return ServerManager(self.settings, self.events, self.network)
 
     def create_peer_manager(self) -> PeerManager:
-        return PeerManager(
-            self.settings,
-            self.events,
-            self.users,
-            self.shares,
-            self.transfers,
-            self.network
-        )
+        return PeerManager(self.settings, self.events, self.users, self.shares, self.transfers, self.network)
 
     def create_distributed_network(self) -> DistributedNetwork:
-        return DistributedNetwork(
-            self.settings,
-            self.events,
-            self.network
-        )
+        return DistributedNetwork(self.settings, self.events, self.network)
 
-    async def _on_connection_state_changed(self, event: ConnectionStateChangedEvent):
+    async def _on_connection_state_changed(
+        self,
+        event: ConnectionStateChangedEvent,
+    ):
+
         if isinstance(event.connection, ServerConnection):
             if event.state == ConnectionState.CLOSED:
                 if session := self.session:
@@ -380,6 +335,6 @@ class SoulSeekClient:
                     await self.events.emit(session_event)
 
     async def _on_server_reconnected(self, event: ServerReconnectedEvent):
-        """Automatically logs the user back on in case the server was """
+        """Automatically logs the user back on in case the server was"""
         if self.settings.network.server.reconnect.auto:
             await self.login()

@@ -20,42 +20,41 @@ def unlimited_limiter() -> UnlimitedRateLimiter:
 
 
 class TestRateLimiter:
+    @pytest.mark.parametrize("limit_kbps, expected_type", [(0, UnlimitedRateLimiter), (1, LimitedRateLimiter)])
+    def test_whenCreateLimiter_shouldReturnCorrectInstance(
+        self,
+        limit_kbps,
+        expected_type,
+    ):
 
-    @pytest.mark.parametrize(
-        "limit_kbps, expected_type",
-        [
-            (0, UnlimitedRateLimiter),
-            (1, LimitedRateLimiter)
-        ]
-    )
-    def test_whenCreateLimiter_shouldReturnCorrectInstance(self, limit_kbps, expected_type):
         limiter = RateLimiter.create_limiter(limit_kbps)
         assert type(limiter) == expected_type
 
 
 class TestLimitedRateLimiter:
-
     @pytest.mark.parametrize(
         "bucket_value",
-        [0, LimitedRateLimiter.MIN_BUCKET_SIZE - 1, ]
+        [
+            0,
+            LimitedRateLimiter.MIN_BUCKET_SIZE - 1,
+        ],
     )
     def test_whenBucketBelowThreshold_isEmptyReturnsTrue(
         self,
         limited_limiter: LimitedRateLimiter,
-        bucket_value: int
+        bucket_value: int,
     ):
 
         limited_limiter.bucket = bucket_value
         assert limited_limiter.is_empty() is True
 
     @pytest.mark.parametrize(
-        "bucket_value",
-        [LimitedRateLimiter.MIN_BUCKET_SIZE, LimitedRateLimiter.MIN_BUCKET_SIZE + 1]
+        "bucket_value", [LimitedRateLimiter.MIN_BUCKET_SIZE, LimitedRateLimiter.MIN_BUCKET_SIZE + 1]
     )
     def test_whenBucketAboveThreshold_isEmptyReturnsFalse(
         self,
         limited_limiter: LimitedRateLimiter,
-        bucket_value
+        bucket_value,
     ):
 
         limited_limiter.bucket = bucket_value
@@ -63,7 +62,7 @@ class TestLimitedRateLimiter:
 
     def test_whenAddTokensAndBucketFull_shouldNotAddToBucket(
         self,
-        limited_limiter: LimitedRateLimiter
+        limited_limiter: LimitedRateLimiter,
     ):
 
         limited_limiter.bucket = limited_limiter.limit_bps
@@ -72,7 +71,7 @@ class TestLimitedRateLimiter:
 
     def test_whenAddTokensAndBucketNotFull_shouldAddToBucket(
         self,
-        limited_limiter: LimitedRateLimiter
+        limited_limiter: LimitedRateLimiter,
     ):
 
         limited_limiter.bucket = limited_limiter.limit_bps - 49
@@ -81,17 +80,13 @@ class TestLimitedRateLimiter:
 
     @pytest.mark.parametrize(
         "time_diff,expected_bucket",
-        [
-            (0.5, (DEFAULT_LIMIT * 1024) / 2),
-            (1.0, DEFAULT_LIMIT * 1024),
-            (1.5, DEFAULT_LIMIT * 1024)
-        ]
+        [(0.5, (DEFAULT_LIMIT * 1024) / 2), (1.0, DEFAULT_LIMIT * 1024), (1.5, DEFAULT_LIMIT * 1024)],
     )
     def test_whenRefillBucket_shouldRefill(
         self,
         limited_limiter: LimitedRateLimiter,
         time_diff: float,
-        expected_bucket: int
+        expected_bucket: int,
     ):
 
         limited_limiter.bucket = 0
@@ -105,7 +100,7 @@ class TestLimitedRateLimiter:
 
     def test_whenRefillBucket_andBucketFull_shouldNotRefill(
         self,
-        limited_limiter: LimitedRateLimiter
+        limited_limiter: LimitedRateLimiter,
     ):
 
         limited_limiter.bucket = limited_limiter.limit_bps
@@ -119,7 +114,7 @@ class TestLimitedRateLimiter:
     async def test_whenTakeTokens_andBucketEmpty_shouldWaitForTokens(
         self,
         limited_limiter: LimitedRateLimiter,
-        bucket_offset: Optional[int]
+        bucket_offset: Optional[int],
     ):
 
         if bucket_offset is None:
@@ -137,7 +132,16 @@ class TestLimitedRateLimiter:
             # 4. time.monotonic returns 0.0 the first time to verify the wait
             #    sleep is executed when take_tokens is called. And a value to
             #    verify tokens are returned when the bucket is refilled
-            with patch('time.monotonic', side_effect=[0.0, 1.0, ]), patch('asyncio.sleep') as sleep_func:
+            with (
+                patch(
+                    'time.monotonic',
+                    side_effect=[
+                        0.0,
+                        1.0,
+                    ],
+                ),
+                patch('asyncio.sleep') as sleep_func,
+            ):
                 assert await limited_limiter.take_tokens() > 0
                 assert wrapped_refill.call_count == 2
                 assert sleep_func.call_count == 1
@@ -147,7 +151,7 @@ class TestLimitedRateLimiter:
     async def test_whenTakeTokens_andBucketNotEmpty_shouldReturnTokens(
         self,
         limited_limiter: LimitedRateLimiter,
-        bucket_offset: int
+        bucket_offset: int,
     ):
 
         bucket_size = limited_limiter.min_chunk_size + bucket_offset
@@ -159,7 +163,7 @@ class TestLimitedRateLimiter:
     @pytest.mark.asyncio
     async def test_whenTakeTokens_andBelowMinChunk_shouldKeepWaitingUntilMinChunk(
         self,
-        limited_limiter: LimitedRateLimiter
+        limited_limiter: LimitedRateLimiter,
     ):
 
         limited_limiter.bucket = 0
@@ -178,7 +182,7 @@ class TestLimitedRateLimiter:
     @pytest.mark.asyncio
     async def test_whenTakeTokens_andBucketAboveMaxChunk_shouldReturnMaxChunk(
         self,
-        limited_limiter: LimitedRateLimiter
+        limited_limiter: LimitedRateLimiter,
     ):
 
         limited_limiter.bucket = limited_limiter.max_chunk_size + 10
@@ -189,28 +193,16 @@ class TestLimitedRateLimiter:
     @pytest.mark.parametrize(
         "limit_kbps,expected_min_chunk_size,expected_max_chunk_size",
         [
-            (
-                1,
-                LimitedRateLimiter.MIN_BUCKET_SIZE,
-                LimitedRateLimiter.MIN_BUCKET_SIZE
-            ),
-            (
-                50,
-                int(50 * 1024 * INTERVAL),
-                int(50 * 1024 * LimitedRateLimiter.MAX_CHUNK_DURATION)
-            ),
-            (
-                100_000,
-                LimitedRateLimiter.MAX_CHUNK_SIZE,
-                LimitedRateLimiter.MAX_CHUNK_SIZE
-            ),
-        ]
+            (1, LimitedRateLimiter.MIN_BUCKET_SIZE, LimitedRateLimiter.MIN_BUCKET_SIZE),
+            (50, int(50 * 1024 * INTERVAL), int(50 * 1024 * LimitedRateLimiter.MAX_CHUNK_DURATION)),
+            (100_000, LimitedRateLimiter.MAX_CHUNK_SIZE, LimitedRateLimiter.MAX_CHUNK_SIZE),
+        ],
     )
     def test_chunkSizes_shouldScaleWithLimit(
         self,
         limit_kbps: int,
         expected_min_chunk_size: int,
-        expected_max_chunk_size: int
+        expected_max_chunk_size: int,
     ):
 
         limiter = LimitedRateLimiter(limit_kbps)
@@ -220,7 +212,7 @@ class TestLimitedRateLimiter:
     @pytest.mark.asyncio
     async def test_whenTakeTokens_andOthersWaiting_shouldQueueBehindWaiters(
         self,
-        limited_limiter: LimitedRateLimiter
+        limited_limiter: LimitedRateLimiter,
     ):
 
         # Two transfers start waiting on an empty bucket
@@ -262,9 +254,8 @@ class TestLimitedRateLimiterConcurrency:
         transfer_count: int,
         stagger: float = 0.1,
         warmup: float = 0.4,
-        duration: float = 0.8
+        duration: float = 0.8,
     ) -> tuple[list[int], float]:
-
         """Runs ``transfer_count`` transfers sharing the ``limiter``, returns
         the amount of bytes each transfer sent during the measuring window and
         how long that window actually took
@@ -273,7 +264,11 @@ class TestLimitedRateLimiterConcurrency:
         sent = [0] * transfer_count
         running = True
 
-        async def discard(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        async def discard(
+            reader: asyncio.StreamReader,
+            writer: asyncio.StreamWriter,
+        ):
+
             while await reader.read(65536):
                 pass
             writer.close()
@@ -303,10 +298,7 @@ class TestLimitedRateLimiterConcurrency:
 
             start_values, start_time = list(sent), time.monotonic()
             await asyncio.sleep(duration)
-            measured = [
-                total - start_value
-                for total, start_value in zip(sent, start_values)
-            ]
+            measured = [total - start_value for total, start_value in zip(sent, start_values)]
             elapsed = time.monotonic() - start_time
 
         finally:
@@ -324,13 +316,13 @@ class TestLimitedRateLimiterConcurrency:
         [
             (20, 4),
             (200, 8),
-        ]
+        ],
     )
     @pytest.mark.asyncio
     async def test_whenMultipleTransfers_shouldNotStarveTransfers(
         self,
         limit_kbps: int,
-        transfer_count: int
+        transfer_count: int,
     ):
 
         limiter = LimitedRateLimiter(limit_kbps)
@@ -357,15 +349,26 @@ class TestLimitedRateLimiterConcurrency:
 
 
 class TestUnlimitedRateLimiter:
+    def test_whenRefill_shouldReturnFalse(
+        self,
+        unlimited_limiter: UnlimitedRateLimiter,
+    ):
 
-    def test_whenRefill_shouldReturnFalse(self, unlimited_limiter: UnlimitedRateLimiter):
         assert unlimited_limiter.refill() is False
         assert unlimited_limiter.last_refill == 0.0
 
-    def test_whenIsEmpty_shouldReturnFalse(self, unlimited_limiter: UnlimitedRateLimiter):
+    def test_whenIsEmpty_shouldReturnFalse(
+        self,
+        unlimited_limiter: UnlimitedRateLimiter,
+    ):
+
         assert unlimited_limiter.is_empty() is False
 
-    def test_whenAddTokens_shouldNotAdd(self, unlimited_limiter: UnlimitedRateLimiter):
+    def test_whenAddTokens_shouldNotAdd(
+        self,
+        unlimited_limiter: UnlimitedRateLimiter,
+    ):
+
         unlimited_limiter.add_tokens(1)
         assert unlimited_limiter.bucket == 0
         assert unlimited_limiter.last_refill == 0.0
@@ -373,7 +376,7 @@ class TestUnlimitedRateLimiter:
     @pytest.mark.asyncio
     async def test_whenTakeTokens_shouldReturnMinBucketSize(
         self,
-        unlimited_limiter: UnlimitedRateLimiter
+        unlimited_limiter: UnlimitedRateLimiter,
     ):
 
         assert await unlimited_limiter.take_tokens() == UnlimitedRateLimiter.MIN_BUCKET_SIZE

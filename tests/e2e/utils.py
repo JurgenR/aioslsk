@@ -9,7 +9,11 @@ from aioslsk.search.model import SearchRequest
 from .mock.server import MockServer
 
 
-async def wait_for_clients_connected(mock_server: MockServer, amount: int = 2, timeout: float = 10):
+async def wait_for_clients_connected(
+    mock_server: MockServer,
+    amount: int = 2,
+    timeout: float = 10,
+):
     """Waits until the ``amount`` of peers are registered on the server"""
     start_time = time.time()
 
@@ -23,7 +27,11 @@ async def wait_for_clients_connected(mock_server: MockServer, amount: int = 2, t
 
 
 async def wait_for_peer_connection(
-        client: SoulSeekClient, username: str, typ: str, timeout: float = 10) -> PeerConnection:
+    client: SoulSeekClient,
+    username: str,
+    typ: str,
+    timeout: float = 10,
+) -> PeerConnection:
     """Waits until there is an active peer connection from given username and
     type and returns the first
     """
@@ -39,7 +47,10 @@ async def wait_for_peer_connection(
 
 
 async def wait_for_peer_connection_state(
-        connection: PeerConnection, state: PeerConnectionState, timeout: float = 10):
+    connection: PeerConnection,
+    state: PeerConnectionState,
+    timeout: float = 10,
+):
 
     start_time = time.time()
     while time.time() < start_time + timeout:
@@ -51,7 +62,11 @@ async def wait_for_peer_connection_state(
         raise Exception(f"timeout waiting for peer connection state ({connection=}, {state=})")
 
 
-async def wait_until_client_has_parent(client: SoulSeekClient, timeout: float = 10):
+async def wait_until_client_has_parent(
+    client: SoulSeekClient,
+    timeout: float = 10,
+):
+
     start_time = time.time()
     while time.time() < start_time + timeout:
         if client.distributed_network.parent:
@@ -62,7 +77,11 @@ async def wait_until_client_has_parent(client: SoulSeekClient, timeout: float = 
         raise Exception("timeout waiting for client to have parent")
 
 
-async def wait_until_client_has_no_parent(client: SoulSeekClient, timeout: float = 10):
+async def wait_until_client_has_no_parent(
+    client: SoulSeekClient,
+    timeout: float = 10,
+):
+
     start_time = time.time()
     while time.time() < start_time + timeout:
         if not client.distributed_network.parent:
@@ -74,10 +93,13 @@ async def wait_until_client_has_no_parent(client: SoulSeekClient, timeout: float
 
 
 async def wait_until_peer_has_parent(
-        mock_server: MockServer, username: str, level: int, root: str,
-        timeout: float = 10):
-    """Waits until the peer with given ``username`` has reported its parent values
-    """
+    mock_server: MockServer,
+    username: str,
+    level: int,
+    root: str,
+    timeout: float = 10,
+):
+    """Waits until the peer with given ``username`` has reported its parent values"""
     peer = mock_server.find_peer_by_name(username)
 
     expected = (level, root, False)
@@ -87,7 +109,7 @@ async def wait_until_peer_has_parent(
         actual = (
             mock_server.distributed_tree[username].root,
             mock_server.distributed_tree[username].level,
-            peer.user.enable_parent_search
+            peer.user.enable_parent_search,
         )
 
         if actual != expected:
@@ -99,8 +121,11 @@ async def wait_until_peer_has_parent(
 
 
 async def wait_for_room_owner(
-        mock_server: MockServer, room_name: str, owner: Optional[str] = None,
-        timeout: float = 10):
+    mock_server: MockServer,
+    room_name: str,
+    owner: Optional[str] = None,
+    timeout: float = 10,
+):
 
     room = mock_server.find_room_by_name(room_name)
     if not room:
@@ -114,7 +139,10 @@ async def wait_for_room_owner(
     raise Exception(f'timeout waiting for server room {room_name!r} to have owner {owner}')
 
 
-async def wait_until_clients_initialized(mock_server: MockServer, amount: int = 2):
+async def wait_until_clients_initialized(
+    mock_server: MockServer,
+    amount: int = 2,
+):
     """Waits until the `amount` of peers is reached and the peers are all
     set with branch values on the server
     """
@@ -133,17 +161,18 @@ async def wait_for_listener_awaited(listener: AsyncMock, timeout: float = 10):
         raise Exception(f"timeout reached of {timeout}s waiting for listener to be awaited")
 
 
-async def wait_for_listener_awaited_events(listener: AsyncMock, amount: int = 1, timeout: float = 10):
+async def wait_for_listener_awaited_events(
+    listener: AsyncMock,
+    amount: int = 1,
+    timeout: float = 10,
+):
     """Waits for multiple events to be triggered and returns events"""
     start = time.time()
     while time.time() < start + timeout:
         if listener.await_count != amount:
             await asyncio.sleep(0.05)
         else:
-            return [
-                await_arg.args[0]
-                for await_arg in listener.await_args_list
-            ]
+            return [await_arg.args[0] for await_arg in listener.await_args_list]
     else:
         raise Exception(f"timeout reached of {timeout}s waiting for listener to be awaited")
 
@@ -168,7 +197,10 @@ async def wait_for_search_results(request: SearchRequest, timeout: float = 5):
 
 
 async def wait_for_transfer_added(
-        client: SoulSeekClient, initial_amount: Optional[int] = None, timeout: float = 3) -> Transfer:
+    client: SoulSeekClient,
+    initial_amount: Optional[int] = None,
+    timeout: float = 3,
+) -> Transfer:
 
     start = time.time()
     if initial_amount is None:
@@ -182,13 +214,17 @@ async def wait_for_transfer_added(
     else:
         raise Exception(
             f"transfer {client} did not have a transfer added in {timeout}s "
-            f"(initial={initial_amount}, current={len(client.transfers.transfers)})")
+            f"(initial={initial_amount}, current={len(client.transfers.transfers)})"
+        )
 
 
 async def wait_for_transfer_state(
-        transfer: Transfer, state: TransferState.State,
-        reason: Optional[str] = None, abort_reason: Optional[str] = None,
-        timeout: int = 15):
+    transfer: Transfer,
+    state: TransferState.State,
+    reason: Optional[str] = None,
+    abort_reason: Optional[str] = None,
+    timeout: int = 15,
+):
 
     start = time.time()
 
@@ -203,7 +239,8 @@ async def wait_for_transfer_state(
     else:
         raise Exception(
             f"transfer {transfer} did not go to expected state in {timeout}s"
-            f"(current={current_state}, expected={expected_state})")
+            f"(current={current_state}, expected={expected_state})"
+        )
 
 
 async def wait_for_transfer_to_finish(transfer: Transfer, timeout: int = 60):
@@ -229,7 +266,10 @@ async def wait_for_transfer_to_transfer(transfer: Transfer, timeout: int = 10):
 
 
 async def wait_for_remotely_queued_state(
-        transfer: Transfer, state: bool = True, timeout: int = 10):
+    transfer: Transfer,
+    state: bool = True,
+    timeout: int = 10,
+):
 
     start = time.time()
     while time.time() < start + timeout:
@@ -240,4 +280,5 @@ async def wait_for_remotely_queued_state(
     else:
         raise Exception(
             f"transfer {transfer} did not have remotely_queued flag set to {state} in {timeout}s "
-            f"(state={transfer.state.VALUE.name})")
+            f"(state={transfer.state.VALUE.name})"
+        )

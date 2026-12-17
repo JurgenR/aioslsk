@@ -9,36 +9,18 @@ from aioslsk.settings import Settings
 
 
 DEFAULT_SETTINGS = {
-    'credentials': {
-        'username': 'user0',
-        'password': 'pw'
-    },
+    'credentials': {'username': 'user0', 'password': 'pw'},
     'network': {
-        'server': {
-            'hostname': 'server.slsk.org',
-            'port': 2234
-        },
-        'listening': {
-            'error_mode': 'all',
-            'port': 10000,
-            'obfuscated_port': 10001
-        },
-        'peer': {
-            'obfuscate': False
-        },
-        'limits': {
-            'upload_speed_kbps': 0,
-            'download_speed_kbps': 0
-        }
+        'server': {'hostname': 'server.slsk.org', 'port': 2234},
+        'listening': {'error_mode': 'all', 'port': 10000, 'obfuscated_port': 10001},
+        'peer': {'obfuscate': False},
+        'limits': {'upload_speed_kbps': 0, 'download_speed_kbps': 0},
     },
-    'debug': {
-        'ip_overrides': {}
-    }
+    'debug': {'ip_overrides': {}},
 }
 
 
 class TestNetworkManager:
-
     def _create_network(self, settings: Optional[Settings] = None) -> Network:
         sett = settings or Settings(**DEFAULT_SETTINGS)
         network = Network(sett, EventBus())
@@ -56,9 +38,16 @@ class TestNetworkManager:
             (0, 2, True, (2, True)),
             (1, 2, False, (1, False)),
             (1, 2, True, (2, True)),
-        ]
+        ],
     )
-    def test_selectPort(self, clear_port: int, obfuscated_port: int, prefer_obfuscated: bool, expected: tuple[int, bool]):
+    def test_selectPort(
+        self,
+        clear_port: int,
+        obfuscated_port: int,
+        prefer_obfuscated: bool,
+        expected: tuple[int, bool],
+    ):
+
         network = self._create_network()
         network._settings.network.peer.obfuscate = prefer_obfuscated
         actual = network.select_port(clear_port, obfuscated_port)

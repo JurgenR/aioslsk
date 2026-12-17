@@ -12,26 +12,35 @@ import asyncio
 import pytest
 
 
-async def set_upload_speed_for_client(mock_server: MockServer, client: SoulSeekClient, value: int = 10000):
+async def set_upload_speed_for_client(
+    mock_server: MockServer,
+    client: SoulSeekClient,
+    value: int = 10000,
+):
+
     username = client.settings.credentials.username
     await mock_server.set_upload_speed(username, uploads=10, speed=value)
 
 
-async def set_upload_speed_for_clients(mock_server: MockServer, clients: list[SoulSeekClient], value: int = 10000):
+async def set_upload_speed_for_clients(
+    mock_server: MockServer,
+    clients: list[SoulSeekClient],
+    value: int = 10000,
+):
     """Sets a dummy upload speed on the mock server for all clients. This is
     necessary in order for the clients to accept children
     """
-    await asyncio.gather(*[
-        set_upload_speed_for_client(mock_server, client, value=value)
-        for client in clients
-    ])
+    await asyncio.gather(*[set_upload_speed_for_client(mock_server, client, value=value) for client in clients])
 
 
 class TestE2EDistributed:
-
     @pytest.mark.asyncio
     @pytest.mark.parametrize("clients", [2], indirect=True)
-    async def test_level1_user(self, mock_server: MockServer, clients: list[SoulSeekClient]):
+    async def test_level1_user(
+        self,
+        mock_server: MockServer,
+        clients: list[SoulSeekClient],
+    ):
 
         await set_upload_speed_for_clients(mock_server, clients)
         await wait_until_clients_initialized(mock_server, amount=len(clients))
@@ -59,7 +68,11 @@ class TestE2EDistributed:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("clients", [3], indirect=True)
-    async def test_level2_user(self, mock_server: MockServer, clients: list[SoulSeekClient]):
+    async def test_level2_user(
+        self,
+        mock_server: MockServer,
+        clients: list[SoulSeekClient],
+    ):
 
         await set_upload_speed_for_clients(mock_server, clients)
         await wait_until_clients_initialized(mock_server, amount=len(clients))
@@ -109,7 +122,11 @@ class TestE2EDistributed:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("clients", [3], indirect=True)
-    async def test_level2_sendSearchRequest(self, mock_server: MockServer, clients: list[SoulSeekClient]):
+    async def test_level2_sendSearchRequest(
+        self,
+        mock_server: MockServer,
+        clients: list[SoulSeekClient],
+    ):
         """Tests if clients on multiple levels in the network receive a search
         request
         """
@@ -133,12 +150,7 @@ class TestE2EDistributed:
         await wait_until_peer_has_parent(mock_server, client3_user, 2, client1_user)
 
         # Perform search
-        await mock_server.send_search_request(
-            username=client1_user,
-            sender=searching_user,
-            query='bogus',
-            ticket=1
-        )
+        await mock_server.send_search_request(username=client1_user, sender=searching_user, query='bogus', ticket=1)
 
         await wait_for_search_request(client1)
         await wait_for_search_request(client2)
@@ -151,7 +163,11 @@ class TestE2EDistributed:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("clients", [2], indirect=True)
-    async def test_parent_disconnect(self, mock_server: MockServer, clients: list[SoulSeekClient]):
+    async def test_parent_disconnect(
+        self,
+        mock_server: MockServer,
+        clients: list[SoulSeekClient],
+    ):
 
         await set_upload_speed_for_clients(mock_server, clients)
         await wait_until_clients_initialized(mock_server, amount=len(clients))
@@ -178,7 +194,11 @@ class TestE2EDistributed:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("clients", [2], indirect=True)
-    async def test_child_disconnect(self, mock_server: MockServer, clients: list[SoulSeekClient]):
+    async def test_child_disconnect(
+        self,
+        mock_server: MockServer,
+        clients: list[SoulSeekClient],
+    ):
 
         await set_upload_speed_for_clients(mock_server, clients)
         await wait_until_clients_initialized(mock_server, amount=len(clients))

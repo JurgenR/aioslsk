@@ -63,6 +63,7 @@ logger = logging.getLogger(__name__)
 @dataclass(slots=True)
 class DistributedPeer:
     """Represents a distributed peer and its values in the distributed network"""
+
     username: str
     connection: PeerConnection
     """Distributed connection (type=D) associated with the peer"""
@@ -73,7 +74,13 @@ class DistributedPeer:
 class DistributedNetwork(BaseManager):
     """Class responsible for handling the distributed network"""
 
-    def __init__(self, settings: Settings, event_bus: EventBus, network: Network):
+    def __init__(
+        self,
+        settings: Settings,
+        event_bus: EventBus,
+        network: Network,
+    ):
+
         self._settings: Settings = settings
         self._event_bus: EventBus = event_bus
         self._network: Network = network
@@ -86,8 +93,7 @@ class DistributedNetwork(BaseManager):
         parent
         """
         self.children: list[DistributedPeer] = []
-        self.potential_parents: deque[str] = deque(
-            maxlen=POTENTIAL_PARENTS_CACHE_SIZE)
+        self.potential_parents: deque[str] = deque(maxlen=POTENTIAL_PARENTS_CACHE_SIZE)
         self.distributed_peers: list[DistributedPeer] = []
 
         # State parameters sent by the server
@@ -106,16 +112,11 @@ class DistributedNetwork(BaseManager):
         self._potential_parent_tasks: list[asyncio.Task] = []
 
     def register_listeners(self):
-        self._event_bus.register(
-            PeerInitializedEvent, self._on_peer_connection_initialized)
-        self._event_bus.register(
-            ConnectionStateChangedEvent, self._on_state_changed)
-        self._event_bus.register(
-            MessageReceivedEvent, self._on_message_received)
-        self._event_bus.register(
-            SessionInitializedEvent, self._on_session_initialized)
-        self._event_bus.register(
-            SessionDestroyedEvent, self._on_session_destroyed)
+        self._event_bus.register(PeerInitializedEvent, self._on_peer_connection_initialized)
+        self._event_bus.register(ConnectionStateChangedEvent, self._on_state_changed)
+        self._event_bus.register(MessageReceivedEvent, self._on_message_received)
+        self._event_bus.register(SessionInitializedEvent, self._on_session_initialized)
+        self._event_bus.register(SessionDestroyedEvent, self._on_session_destroyed)
 
     def _get_advertised_branch_values(self) -> tuple[str, int]:
         """Returns the advertised branch values. These values are to be sent to
@@ -147,7 +148,10 @@ class DistributedNetwork(BaseManager):
 
         return username, 0
 
-    def get_distributed_peer(self, connection: PeerConnection) -> Optional[DistributedPeer]:
+    def get_distributed_peer(
+        self,
+        connection: PeerConnection,
+    ) -> Optional[DistributedPeer]:
         """Get the distributed peer object related to the given connection.
 
         This method will return `None` if the connection was not properly
@@ -183,24 +187,20 @@ class DistributedNetwork(BaseManager):
         logger.info("set parent : %s", peer)
         self.parent = peer
 
-        await asyncio.gather(
-            *self._cancel_potential_parent_tasks(), return_exceptions=True)
+        await asyncio.gather(*self._cancel_potential_parent_tasks(), return_exceptions=True)
         # Cancel all tasks related to potential parents and disconnect all other
         # distributed connections except for children and the parent connection
         # Other distributed connection from the parent that we have should also
         # be disconnected
         distributed_connections = [
-            dpeer.connection for dpeer in self.distributed_peers
-            if dpeer in [self.parent, *self.children]
+            dpeer.connection for dpeer in self.distributed_peers if dpeer in [self.parent, *self.children]
         ]
 
         disconnect_tasks = []
         for peer_connection in self._network.peer_connections:
             if peer_connection.connection_type == PeerConnectionType.DISTRIBUTED:
                 if peer_connection not in distributed_connections:
-                    disconnect_tasks.append(
-                        peer_connection.disconnect(reason=CloseReason.REQUESTED)
-                    )
+                    disconnect_tasks.append(peer_connection.disconnect(reason=CloseReason.REQUESTED))
         await asyncio.gather(*disconnect_tasks, return_exceptions=True)
 
         await self._notify_server_of_parent()
@@ -219,10 +219,7 @@ class DistributedNetwork(BaseManager):
                 await peer.connection.disconnect(reason=CloseReason.REQUESTED)
 
     async def _disconnect_children(self):
-        await asyncio.gather(
-            *[self._disconnect_child(child) for child in self.children],
-            return_exceptions=True
-        )
+        await asyncio.gather(*[self._disconnect_child(child) for child in self.children], return_exceptions=True)
 
     async def _disconnect_child(self, peer: DistributedPeer):
         await peer.connection.disconnect(CloseReason.REQUESTED)
@@ -245,10 +242,7 @@ class DistributedNetwork(BaseManager):
 
         # TODO: What happens to the children when we lose our parent is still
         # unclear
-        await self.send_messages_to_children(
-            DistributedBranchLevel.Request(0),
-            DistributedBranchRoot.Request(username)
-        )
+        await self.send_messages_to_children(DistributedBranchLevel.Request(0), DistributedBranchRoot.Request(username))
 
     async def _notify_server_of_parent(self):
         """Notifies the server of our parent or if we don't have any, notify the
@@ -266,11 +260,9 @@ class DistributedNetwork(BaseManager):
         if not self._settings.debug.search_for_parent:
             search_for_parent = False
 
-        await self._network.send_server_messages(*[
-            BranchLevel.Request(level),
-            BranchRoot.Request(root),
-            ToggleParentSearch.Request(search_for_parent)
-        ])
+        await self._network.send_server_messages(
+            *[BranchLevel.Request(level), BranchRoot.Request(root), ToggleParentSearch.Request(search_for_parent)]
+        )
 
     async def _notify_children_of_branch_values(self):
         if not self._session:
@@ -278,14 +270,10 @@ class DistributedNetwork(BaseManager):
             return
 
         root, level = self._get_advertised_branch_values()
-        await self.send_messages_to_children(
-            DistributedBranchLevel.Request(level),
-            DistributedBranchRoot.Request(root)
-        )
+        await self.send_messages_to_children(DistributedBranchLevel.Request(level), DistributedBranchRoot.Request(root))
 
     async def _check_if_new_child(self, peer: DistributedPeer):
-        """Potentially adds a distributed connection to our list of children.
-        """
+        """Potentially adds a distributed connection to our list of children."""
         if peer.username in self.potential_parents:
             return
 
@@ -297,7 +285,9 @@ class DistributedNetwork(BaseManager):
         if len(self.children) >= self._max_children:
             logger.debug(
                 "maximum amount of children reached (%d / %d), rejecting peer as child : %s",
-                len(self.children), self._max_children, peer
+                len(self.children),
+                self._max_children,
+                peer,
             )
             await peer.connection.disconnect(CloseReason.REQUESTED)
             return
@@ -318,7 +308,9 @@ class DistributedNetwork(BaseManager):
 
         logger.debug(
             "added distributed connection as child (%d / %d children) : %s",
-            len(self.children), self._max_children, peer
+            len(self.children),
+            self._max_children,
+            peer,
         )
 
     def _remove_child(self, peer: DistributedPeer):
@@ -327,10 +319,16 @@ class DistributedNetwork(BaseManager):
 
         logger.debug(
             "removed distributed connection as child (%d / %d children) : %s",
-            len(self.children), self._max_children, peer
+            len(self.children),
+            self._max_children,
+            peer,
         )
 
-    def _potential_parent_task_callback(self, username: str, task: asyncio.Task):
+    def _potential_parent_task_callback(
+        self,
+        username: str,
+        task: asyncio.Task,
+    ):
         """Callback for potential parent handling task. This callback simply
         logs the results and removes the task from the list
         """
@@ -350,62 +348,81 @@ class DistributedNetwork(BaseManager):
 
     @on_message(ParentMinSpeed.Response)
     async def _on_parent_min_speed(
-            self, message: ParentMinSpeed.Response, connection: ServerConnection):
+        self,
+        message: ParentMinSpeed.Response,
+        connection: ServerConnection,
+    ):
+
         self.parent_min_speed = message.speed
         await self._request_user_stats()
 
     @on_message(ParentSpeedRatio.Response)
     async def _on_parent_speed_ratio(
-            self, message: ParentSpeedRatio.Response, connection: ServerConnection):
+        self,
+        message: ParentSpeedRatio.Response,
+        connection: ServerConnection,
+    ):
+
         self.parent_speed_ratio = message.ratio
         await self._request_user_stats()
 
     @on_message(MinParentsInCache.Response)
     async def _on_min_parents_in_cache(
-            self, message: MinParentsInCache.Response, connection: ServerConnection):
+        self,
+        message: MinParentsInCache.Response,
+        connection: ServerConnection,
+    ):
 
         self.min_parents_in_cache = message.amount
 
     @on_message(DistributedAliveInterval.Response)
     async def _on_ditributed_alive_interval(
-            self, message: DistributedAliveInterval.Response, connection: ServerConnection):
+        self,
+        message: DistributedAliveInterval.Response,
+        connection: ServerConnection,
+    ):
 
         self.distributed_alive_interval = message.interval
 
     @on_message(ParentInactivityTimeout.Response)
     async def _on_parent_inactivity_timeout(
-            self, message: ParentInactivityTimeout.Response, connection: ServerConnection):
+        self,
+        message: ParentInactivityTimeout.Response,
+        connection: ServerConnection,
+    ):
 
         self.parent_inactivity_timeout = message.timeout
 
     @on_message(PotentialParents.Response)
     async def _on_potential_parents(
-            self, message: PotentialParents.Response, connection: ServerConnection):
+        self,
+        message: PotentialParents.Response,
+        connection: ServerConnection,
+    ):
+
         if not self._settings.debug.search_for_parent:
             logger.debug("ignoring PotentialParents message : searching for parent is disabled")
             return
 
-        self.potential_parents.extend(
-            entry.username for entry in message.entries
-        )
+        self.potential_parents.extend(entry.username for entry in message.entries)
 
         for entry in message.entries:
             task = asyncio.create_task(
                 self._network.create_peer_connection(
-                    entry.username,
-                    PeerConnectionType.DISTRIBUTED,
-                    ip=entry.ip,
-                    port=entry.port
+                    entry.username, PeerConnectionType.DISTRIBUTED, ip=entry.ip, port=entry.port
                 ),
-                name=f'potential-parent-{task_counter()}'
+                name=f'potential-parent-{task_counter()}',
             )
-            task.add_done_callback(
-                partial(self._potential_parent_task_callback, entry.username)
-            )
+            task.add_done_callback(partial(self._potential_parent_task_callback, entry.username))
             self._potential_parent_tasks.append(task)
 
     @on_message(ServerSearchRequest.Response)
-    async def _on_server_search_request(self, message: ServerSearchRequest.Response, connection):
+    async def _on_server_search_request(
+        self,
+        message: ServerSearchRequest.Response,
+        connection,
+    ):
+
         if not self._session:
             logger.warning("got server search request without a valid session")
 
@@ -416,22 +433,28 @@ class DistributedNetwork(BaseManager):
 
         await self.send_messages_to_children(
             DistributedSearchRequest.Request(
-                unknown=message.unknown,
-                username=message.username,
-                ticket=message.ticket,
-                query=message.query
+                unknown=message.unknown, username=message.username, ticket=message.ticket, query=message.query
             )
         )
 
     @on_message(ResetDistributed.Response)
-    async def _on_reset_distributed(self, message: ResetDistributed.Response, connection: ServerConnection):
+    async def _on_reset_distributed(
+        self,
+        message: ResetDistributed.Response,
+        connection: ServerConnection,
+    ):
+
         await self.reset()
 
     # Distributed messages
 
     @on_message(DistributedBranchLevel.Request)
     async def _on_distributed_branch_level(
-            self, message: DistributedBranchLevel.Request, connection: PeerConnection):
+        self,
+        message: DistributedBranchLevel.Request,
+        connection: PeerConnection,
+    ):
+
         logger.info("branch level %r : %r", message.level, connection)
 
         peer = self.get_distributed_peer(connection)
@@ -454,7 +477,10 @@ class DistributedNetwork(BaseManager):
 
     @on_message(DistributedBranchRoot.Request)
     async def _on_distributed_branch_root(
-            self, message: DistributedBranchRoot.Request, connection: PeerConnection):
+        self,
+        message: DistributedBranchRoot.Request,
+        connection: PeerConnection,
+    ):
 
         logger.info(f"branch root {message.username!r}: {connection!r}")
 
@@ -478,7 +504,10 @@ class DistributedNetwork(BaseManager):
 
     @on_message(DistributedChildDepth.Request)
     async def _on_distributed_child_depth(
-            self, message: DistributedChildDepth.Request, connection: PeerConnection):
+        self,
+        message: DistributedChildDepth.Request,
+        connection: PeerConnection,
+    ):
 
         peer = self.get_distributed_peer(connection)
         if not peer:
@@ -487,38 +516,42 @@ class DistributedNetwork(BaseManager):
 
         # Not essential but might be needed for backward compatibility
         if self.parent and self.parent.connection:
-            await self.parent.connection.send_message(
-                DistributedChildDepth.Request(message.depth + 1)
-            )
+            await self.parent.connection.send_message(DistributedChildDepth.Request(message.depth + 1))
         else:
-            await self._network.send_server_messages(
-                ChildDepth.Request(message.depth + 1)
-            )
+            await self._network.send_server_messages(ChildDepth.Request(message.depth + 1))
 
     @on_message(DistributedSearchRequest.Request)
     async def _on_distributed_search_request(
-            self, message: DistributedSearchRequest.Request, connection: PeerConnection):
+        self,
+        message: DistributedSearchRequest.Request,
+        connection: PeerConnection,
+    ):
 
         await self.send_messages_to_children(message)
 
     @on_message(DistributedServerSearchRequest.Request)
     async def _on_distributed_server_search_request(
-            self, message: DistributedServerSearchRequest.Request, connection: PeerConnection):
+        self,
+        message: DistributedServerSearchRequest.Request,
+        connection: PeerConnection,
+    ):
 
         if message.distributed_code != DistributedSearchRequest.Request.MESSAGE_ID:
             logger.warning("no handling for server search request with code : %d", message.distributed_code)
             return
 
         dmessage = DistributedSearchRequest.Request(
-            unknown=0x31,
-            username=message.username,
-            ticket=message.ticket,
-            query=message.query
+            unknown=0x31, username=message.username, ticket=message.ticket, query=message.query
         )
         await self.send_messages_to_children(dmessage)
 
     @on_message(GetUserStats.Response)
-    async def _on_get_user_stats(self, message: GetUserStats.Response, connection: ServerConnection):
+    async def _on_get_user_stats(
+        self,
+        message: GetUserStats.Response,
+        connection: ServerConnection,
+    ):
+
         if self._session and message.username == self._session.user.name:
             speed = message.user_stats.avg_speed
 
@@ -544,11 +577,10 @@ class DistributedNetwork(BaseManager):
 
             logger.debug(
                 "adjusting distributed child values: accept=%d, max_children=%d",
-                self._accept_children, self._max_children
+                self._accept_children,
+                self._max_children,
             )
-            await self._network.send_server_messages(
-                AcceptChildren.Request(self._accept_children)
-            )
+            await self._network.send_server_messages(AcceptChildren.Request(self._accept_children))
 
     def _has_parent_speed_values(self) -> bool:
         """Returns ``True`` if :class:`.ParentMinSpeed` and
@@ -564,18 +596,24 @@ class DistributedNetwork(BaseManager):
             return
 
         if self._has_parent_speed_values():
-            await self._network.send_server_messages(
-                GetUserStats.Request(self._session.user.name)
-            )
+            await self._network.send_server_messages(GetUserStats.Request(self._session.user.name))
 
-    def _calculate_max_children(self, upload_speed: int, parent_speed_ratio: int) -> int:
+    def _calculate_max_children(
+        self,
+        upload_speed: int,
+        parent_speed_ratio: int,
+    ) -> int:
         """Calculates the maximum number of children based on the given upload
         speed
         """
         divider = (parent_speed_ratio / 10) * 1024
         return int(upload_speed / divider)
 
-    async def _on_peer_connection_initialized(self, event: PeerInitializedEvent):
+    async def _on_peer_connection_initialized(
+        self,
+        event: PeerInitializedEvent,
+    ):
+
         if event.connection.connection_type == PeerConnectionType.DISTRIBUTED:
             peer = DistributedPeer(event.connection.username, event.connection)  # type: ignore
             self.distributed_peers.append(peer)
@@ -611,8 +649,7 @@ class DistributedNetwork(BaseManager):
                 # connection fails before this completion this situation could
                 # occur
                 if not peer:
-                    logger.warning(
-                        "connection was not registered with the distributed network : %r", connection)
+                    logger.warning("connection was not registered with the distributed network : %r", connection)
                     return
 
                 # Check if it was the parent or child that was disconnected
@@ -626,10 +663,13 @@ class DistributedNetwork(BaseManager):
                 self.distributed_peers.remove(peer)
 
         elif isinstance(connection, ServerConnection):
-
             self._reset_server_values()
 
-    async def send_messages_to_children(self, *messages: MessageDataclass | bytes):
+    async def send_messages_to_children(
+        self,
+        *messages: MessageDataclass | bytes,
+    ):
+
         for child in self.children:
             child.connection.queue_messages(*messages)
 

@@ -88,9 +88,14 @@ class TransferManager(BaseManager):
     """
 
     def __init__(
-            self, settings: Settings, event_bus: EventBus,
-            user_manager: UserManager, shares_manager: SharesManager,
-            network: Network, cache: Optional[TransferCache] = None):
+        self,
+        settings: Settings,
+        event_bus: EventBus,
+        user_manager: UserManager,
+        shares_manager: SharesManager,
+        network: Network,
+        cache: Optional[TransferCache] = None,
+    ):
 
         self.cache: TransferCache = cache if cache else TransferNullCache()
         self._settings: Settings = settings
@@ -106,14 +111,12 @@ class TransferManager(BaseManager):
         self._progress_reporting_task: BackgroundTask = BackgroundTask(
             interval=self._settings.transfers.report_interval,
             task_coro=self._progress_reporting_job,
-            name='transfer-progress-task'
+            name='transfer-progress-task',
         )
 
         self._management_queue: asyncio.Queue = asyncio.Queue(maxsize=1)
         self._management_task: BackgroundTask = BackgroundTask(
-            interval=MIN_TRANSFER_MGMT_INTERVAL,
-            task_coro=self._management_job,
-            name='transfer-management-task'
+            interval=MIN_TRANSFER_MGMT_INTERVAL, task_coro=self._management_job, name='transfer-management-task'
         )
         self._management_lock: asyncio.Lock = asyncio.Lock()
         self._management_flags: _RequestFlag = _RequestFlag(0)
@@ -127,21 +130,14 @@ class TransferManager(BaseManager):
         return self._transfers
 
     def register_listeners(self):
-        self._event_bus.register(
-            MessageReceivedEvent, self._on_message_received)
-        self._event_bus.register(
-            PeerInitializedEvent, self._on_peer_initialized)
-        self._event_bus.register(
-            SessionInitializedEvent, self._on_session_initialized)
+        self._event_bus.register(MessageReceivedEvent, self._on_message_received)
+        self._event_bus.register(PeerInitializedEvent, self._on_peer_initialized)
+        self._event_bus.register(SessionInitializedEvent, self._on_session_initialized)
 
-        self._event_bus.register(
-            BlockListChangedEvent, self._request_shares_cycle)
-        self._event_bus.register(
-            FriendListChangedEvent, self._request_shares_cycle)
-        self._event_bus.register(
-            SharedDirectoryChangeEvent, self._request_shares_cycle)
-        self._event_bus.register(
-            ScanCompleteEvent, self._request_shares_cycle)
+        self._event_bus.register(BlockListChangedEvent, self._request_shares_cycle)
+        self._event_bus.register(FriendListChangedEvent, self._request_shares_cycle)
+        self._event_bus.register(SharedDirectoryChangeEvent, self._request_shares_cycle)
+        self._event_bus.register(ScanCompleteEvent, self._request_shares_cycle)
 
     async def read_cache(self):
         """Reads the transfers from the caches and corrects the state of those
@@ -222,7 +218,12 @@ class TransferManager(BaseManager):
         if updates:
             await self._event_bus.emit(TransferProgressEvent(updates))
 
-    async def download(self, username: str, filename: str, paused: bool = False) -> Transfer:
+    async def download(
+        self,
+        username: str,
+        filename: str,
+        paused: bool = False,
+    ) -> Transfer:
         """Requests to start a downloading the file from the given user
 
         :param username: User from which to download the file
@@ -233,13 +234,7 @@ class TransferManager(BaseManager):
             transfer can be requested. If the transfer already exists in the
             client then this transfer will be returned
         """
-        transfer = await self.add(
-            Transfer(
-                username,
-                filename,
-                TransferDirection.DOWNLOAD
-            )
-        )
+        transfer = await self.add(Transfer(username, filename, TransferDirection.DOWNLOAD))
         if paused:
             await transfer.state.pause()
         else:
@@ -258,15 +253,14 @@ class TransferManager(BaseManager):
             transitioned to aborted
         """
         if transfer not in self.transfers:
-            raise TransferNotFoundError(
-                "cannot queue transfer: transfer was not added to the manager")
+            raise TransferNotFoundError("cannot queue transfer: transfer was not added to the manager")
 
         if not await transfer.state.abort(reason=AbortReason.REQUESTED):
             raise InvalidStateTransition(
                 transfer,
                 transfer.state.VALUE,
                 TransferState.State.ABORTED,
-                "Could not make the desired state transition"
+                "Could not make the desired state transition",
             )
 
     async def queue(self, transfer: Transfer):
@@ -289,8 +283,7 @@ class TransferManager(BaseManager):
             transitioned to queued
         """
         if transfer not in self.transfers:
-            raise TransferNotFoundError(
-                "cannot queue transfer: transfer was not added to the manager")
+            raise TransferNotFoundError("cannot queue transfer: transfer was not added to the manager")
 
         has_transitioned = await transfer.state.queue()
         if not has_transitioned:
@@ -298,13 +291,12 @@ class TransferManager(BaseManager):
                 transfer,
                 transfer.state.VALUE,
                 TransferState.State.QUEUED,
-                "Could not make the desired state transition"
+                "Could not make the desired state transition",
             )
 
     async def pause(self, transfer: Transfer):
         if transfer not in self.transfers:
-            raise TransferNotFoundError(
-                "cannot pause transfer: transfer was not added to the manager")
+            raise TransferNotFoundError("cannot pause transfer: transfer was not added to the manager")
 
         has_transitioned = await transfer.state.pause()
         if not has_transitioned:
@@ -312,7 +304,7 @@ class TransferManager(BaseManager):
                 transfer,
                 transfer.state.VALUE,
                 TransferState.State.PAUSED,
-                "Could not make the desired state transition"
+                "Could not make the desired state transition",
             )
 
     async def add(self, transfer: Transfer) -> Transfer:
@@ -352,8 +344,7 @@ class TransferManager(BaseManager):
             the manager
         """
         if transfer not in self.transfers:
-            raise TransferNotFoundError(
-                "cannot remove transfer: transfer was not added to the manager")
+            raise TransferNotFoundError("cannot remove transfer: transfer was not added to the manager")
 
         try:
             await self.abort(transfer)
@@ -387,46 +378,37 @@ class TransferManager(BaseManager):
 
     def get_queue_size(self) -> int:
         """Returns the amount of queued uploads"""
-        return len([
-            transfer for transfer in self._transfers
-            if transfer.is_upload() and transfer.state == TransferState.QUEUED
-        ])
+        return len(
+            [
+                transfer
+                for transfer in self._transfers
+                if transfer.is_upload() and transfer.state == TransferState.QUEUED
+            ]
+        )
 
     def get_downloading(self) -> list[Transfer]:
         """Returns all transfers that are currently downloading or an attempt is
         is made to start downloading
         """
-        return [
-            transfer for transfer in self._transfers
-            if transfer.is_download() and transfer.is_processing()
-        ]
+        return [transfer for transfer in self._transfers if transfer.is_download() and transfer.is_processing()]
 
     def get_uploading(self) -> list[Transfer]:
         """Returns all transfers that are currently uploading or an attempt is
         is made to start uploading
         """
-        return [
-            transfer for transfer in self._transfers
-            if transfer.is_upload() and transfer.is_processing()
-        ]
+        return [transfer for transfer in self._transfers if transfer.is_upload() and transfer.is_processing()]
 
     def get_finished_transfers(self) -> list[Transfer]:
         """Returns a complete list of transfers that are in a finalized state
         (COMPLETE, ABORTED, FAILED)
         """
-        return [
-            transfer for transfer in self._transfers
-            if transfer.is_finalized()
-        ]
+        return [transfer for transfer in self._transfers if transfer.is_finalized()]
 
     def get_unfinished_transfers(self) -> list[Transfer]:
         """Returns a complete list of transfers that are not in a finalized
         state (COMPLETE, ABORTED, FAILED)
         """
-        return [
-            transfer for transfer in self._transfers
-            if not transfer.is_finalized()
-        ]
+        return [transfer for transfer in self._transfers if not transfer.is_finalized()]
 
     def get_download_speed(self) -> float:
         """Return current download speed (in bytes/second)"""
@@ -439,7 +421,8 @@ class TransferManager(BaseManager):
     def get_average_upload_speed(self) -> float:
         """Returns average upload speed (in bytes/second)"""
         upload_speeds = [
-            transfer.get_speed() for transfer in self._transfers
+            transfer.get_speed()
+            for transfer in self._transfers
             if transfer.state.VALUE == TransferState.COMPLETE and transfer.is_upload()
         ]
         if len(upload_speeds) == 0:
@@ -458,7 +441,12 @@ class TransferManager(BaseManager):
         except ValueError:
             return 0
 
-    def get_transfer(self, username: str, remote_path: str, direction: TransferDirection) -> Transfer:
+    def get_transfer(
+        self,
+        username: str,
+        remote_path: str,
+        direction: TransferDirection,
+    ) -> Transfer:
         """Lookup transfer by ``username``, ``remote_path`` and ``transfer``
         direction. This method will raise an exception in case the transfer is
         not found
@@ -475,9 +463,15 @@ class TransferManager(BaseManager):
                 return transfer
 
         raise ValueError(
-            f"transfer for user {username} and remote_path {remote_path} (direction={direction}) not found")
+            f"transfer for user {username} and remote_path {remote_path} (direction={direction}) not found"
+        )
 
-    def find_transfer(self, username: str, remote_path: str, direction: TransferDirection) -> Optional[Transfer]:
+    def find_transfer(
+        self,
+        username: str,
+        remote_path: str,
+        direction: TransferDirection,
+    ) -> Optional[Transfer]:
         """Lookup transfer by ``username``, ``remote_path`` and ``transfer``
         direction. This method will return ``None`` if the transfer is not found
 
@@ -499,14 +493,8 @@ class TransferManager(BaseManager):
         transfers and start/keep tracking users for which there are unfinished
         transfers
         """
-        unfinished_users = set(
-            transfer.username
-            for transfer in self.get_unfinished_transfers()
-        )
-        finished_users = set(
-            transfer.username
-            for transfer in self.get_finished_transfers()
-        )
+        unfinished_users = set(transfer.username for transfer in self.get_unfinished_transfers())
+        finished_users = set(transfer.username for transfer in self.get_finished_transfers())
 
         for username in unfinished_users:
             await self._user_manager.track_user(username, TrackingFlag.TRANSFER)
@@ -548,37 +536,29 @@ class TransferManager(BaseManager):
         # Downloads will just get remotely queued
         for download in downloads:
             download._remotely_queue_task = asyncio.create_task(
-                self._queue_remotely(download),
-                name=f'queue-remotely-{task_counter()}'
+                self._queue_remotely(download), name=f'queue-remotely-{task_counter()}'
             )
-            download._remotely_queue_task.add_done_callback(
-                download._remotely_queue_task_complete
-            )
+            download._remotely_queue_task.add_done_callback(download._remotely_queue_task_complete)
 
         # Uploads should be initialized and uploaded if possible
         for upload in uploads[:free_upload_slots]:
             upload._transfer_task = asyncio.create_task(
-                self._initialize_upload(upload),
-                name=f'initialize-upload-{task_counter()}'
+                self._initialize_upload(upload), name=f'initialize-upload-{task_counter()}'
             )
-            upload._transfer_task.add_done_callback(
-                upload._transfer_task_complete
-            )
+            upload._transfer_task.add_done_callback(upload._transfer_task_complete)
 
     async def manage_shares_changed(self):
         logger.debug("processing shares or block list changes")
 
         uploads = filter(
             lambda transfer: (
-                transfer.is_upload()
-                and transfer.state.VALUE not in (TransferState.COMPLETE, TransferState.FAILED)
+                transfer.is_upload() and transfer.state.VALUE not in (TransferState.COMPLETE, TransferState.FAILED)
             ),
-            self.transfers
+            self.transfers,
         )
 
         tasks = []
         for upload in uploads:
-
             should_change, abort_reason = self._evaluate_aborted_state(upload)
 
             if should_change:
@@ -599,8 +579,7 @@ class TransferManager(BaseManager):
             uploads
         """
         uploading_users: set[str] = {
-            transfer.username for transfer in self._transfers
-            if transfer.is_upload() and transfer.is_processing()
+            transfer.username for transfer in self._transfers if transfer.is_upload() and transfer.is_processing()
         }
         users_with_queued_upload: set[str] = set()
 
@@ -711,10 +690,7 @@ class TransferManager(BaseManager):
         """
         logger.debug("attempting to queue transfer remotely : %s", transfer)
         try:
-            await self._network.send_peer_messages(
-                transfer.username,
-                PeerTransferQueue.Request(transfer.remote_path)
-            )
+            await self._network.send_peer_messages(transfer.username, PeerTransferQueue.Request(transfer.remote_path))
 
         except (ConnectionWriteError, PeerConnectionError) as exc:
             logger.debug("failed to queue transfer remotely : %s : %r", transfer, exc)
@@ -736,8 +712,7 @@ class TransferManager(BaseManager):
         """
         try:
             await self._network.send_peer_messages(
-                transfer.username,
-                PeerPlaceInQueueRequest.Request(transfer.remote_path)
+                transfer.username, PeerPlaceInQueueRequest.Request(transfer.remote_path)
             )
         except ConnectionWriteError as exc:
             logger.info("failed to request place in queue of transfer : %s", transfer)
@@ -748,13 +723,10 @@ class TransferManager(BaseManager):
                 _, response = await self._network.create_peer_response_future(
                     peer=transfer.username,
                     message_class=PeerPlaceInQueueReply.Request,
-                    fields={
-                        'filename': transfer.remote_path
-                    }
+                    fields={'filename': transfer.remote_path},
                 )
         except asyncio.TimeoutError as exc:
-            logger.warning(
-                "timeout receiving response to place in queue for transfer : %s", transfer)
+            logger.warning("timeout receiving response to place in queue for transfer : %s", transfer)
             raise RequestPlaceFailedError("failed to request place in queue") from exc
 
         else:
@@ -762,8 +734,11 @@ class TransferManager(BaseManager):
             return response.place
 
     async def _initialize_download(
-            self, transfer: Transfer, peer_connection: PeerConnection,
-            request: PeerTransferRequest.Request):
+        self,
+        transfer: Transfer,
+        peer_connection: PeerConnection,
+        request: PeerTransferRequest.Request,
+    ):
         """Initializes a download and starts downloading. This method should be
         called after a :class:`.PeerTransferRequest` has been received
 
@@ -798,15 +773,9 @@ class TransferManager(BaseManager):
         transfer.filesize = request.filesize
 
         try:
-            await peer_connection.send_message(
-                PeerTransferReply.Request(
-                    ticket=request.ticket,
-                    allowed=True
-                )
-            )
+            await peer_connection.send_message(PeerTransferReply.Request(ticket=request.ticket, allowed=True))
         except ConnectionWriteError:
-            logger.warning(
-                "failed to send transfer reply for ticket %d and transfer : %s", request.ticket, transfer)
+            logger.warning("failed to send transfer reply for ticket %d and transfer : %s", request.ticket, transfer)
             await transfer.state.queue()
             return
 
@@ -891,11 +860,8 @@ class TransferManager(BaseManager):
             await self._network.send_peer_messages(
                 transfer.username,
                 PeerTransferRequest.Request(
-                    TransferDirection.DOWNLOAD.value,
-                    ticket,
-                    transfer.remote_path,
-                    filesize=transfer.filesize
-                )
+                    TransferDirection.DOWNLOAD.value, ticket, transfer.remote_path, filesize=transfer.filesize
+                ),
             )
 
         except (ConnectionWriteError, PeerConnectionError) as exc:
@@ -906,11 +872,7 @@ class TransferManager(BaseManager):
         try:
             async with asyncio.timeout(TRANSFER_REPLY_TIMEOUT):
                 connection, response = await self._network.create_peer_response_future(
-                    transfer.username,
-                    PeerTransferReply.Request,
-                    fields={
-                        'ticket': ticket
-                    }
+                    transfer.username, PeerTransferReply.Request, fields={'ticket': ticket}
                 )
 
         except asyncio.TimeoutError:
@@ -924,10 +886,7 @@ class TransferManager(BaseManager):
 
         # Create a file connection
         try:
-            connection = await self._network.create_peer_connection(
-                transfer.username,
-                PeerConnectionType.FILE
-            )
+            connection = await self._network.create_peer_connection(transfer.username, PeerConnectionType.FILE)
 
         except PeerConnectionError:
             logger.info("failed to create peer connection for transfer : %s", transfer)
@@ -957,11 +916,13 @@ class TransferManager(BaseManager):
 
         # Send transfer speed
         if transfer.state.VALUE == TransferState.COMPLETE:
-            self._network.queue_server_messages(
-                SendUploadSpeed.Request(int(transfer.get_speed()))
-            )
+            self._network.queue_server_messages(SendUploadSpeed.Request(int(transfer.get_speed())))
 
-    async def _upload_file(self, transfer: Transfer, connection: PeerConnection):
+    async def _upload_file(
+        self,
+        transfer: Transfer,
+        connection: PeerConnection,
+    ):
         """Uploads the transfer over the connection. This method will set the
         appropriate states on the passed ``transfer`` and ``connection`` objects
 
@@ -1009,14 +970,12 @@ class TransferManager(BaseManager):
         try:
             if not transfer.local_path:
                 raise AioSlskException(
-                    f"attempted to upload a transfer that doesn't have a local path set : {transfer}")
+                    f"attempted to upload a transfer that doesn't have a local path set : {transfer}"
+                )
 
             async with aiofiles.open(transfer.local_path, mode='rb') as handle:
                 await handle.seek(transfer.bytes_transfered)
-                await connection.send_file(
-                    handle,
-                    transfer._transfer_progress_callback
-                )
+                await connection.send_file(handle, transfer._transfer_progress_callback)
 
         except OSError:
             logger.exception("error opening local file : %s", transfer.local_path)
@@ -1032,8 +991,7 @@ class TransferManager(BaseManager):
             # for nothing (sending the peer message could time out)
             try:
                 await self._network.send_peer_messages(
-                    transfer.username,
-                    PeerUploadFailed.Request(transfer.remote_path)
+                    transfer.username, PeerUploadFailed.Request(transfer.remote_path)
                 )
 
             except PeerConnectionError:
@@ -1052,8 +1010,7 @@ class TransferManager(BaseManager):
 
             try:
                 await self._network.send_peer_messages(
-                    transfer.username,
-                    PeerUploadFailed.Request(transfer.remote_path)
+                    transfer.username, PeerUploadFailed.Request(transfer.remote_path)
                 )
 
             except PeerConnectionError:
@@ -1066,7 +1023,11 @@ class TransferManager(BaseManager):
             else:
                 await transfer.state.fail()
 
-    async def _download_file(self, transfer: Transfer, connection: PeerConnection):
+    async def _download_file(
+        self,
+        transfer: Transfer,
+        connection: PeerConnection,
+    ):
         """Downloads the transfer over the connection. This method will set the
         appropriate states on the passed ``transfer`` and ``connection`` objects.
 
@@ -1103,19 +1064,15 @@ class TransferManager(BaseManager):
         await transfer.state.start_transferring()
 
         if transfer.local_path is None:  # pragma: no cover
-            raise AioSlskException(
-                f"attempted to start download for which local_path was not set : {transfer}")
+            raise AioSlskException(f"attempted to start download for which local_path was not set : {transfer}")
 
         if transfer.filesize is None:  # pragma: no cover
-            raise AioSlskException(
-                f"attempted to start download for which filesize was not set : {transfer}")
+            raise AioSlskException(f"attempted to start download for which filesize was not set : {transfer}")
 
         try:
             async with aiofiles.open(transfer.local_path, mode='ab') as handle:
                 await connection.receive_file(
-                    handle,
-                    transfer.filesize - transfer.bytes_transfered,
-                    transfer._transfer_progress_callback
+                    handle, transfer.filesize - transfer.bytes_transfered, transfer._transfer_progress_callback
                 )
 
         except OSError:
@@ -1143,7 +1100,11 @@ class TransferManager(BaseManager):
                 await transfer.state.fail(reason=FailReason.CANCELLED)
 
     async def on_transfer_state_changed(
-            self, transfer: Transfer, old: TransferState.State, new: TransferState.State):
+        self,
+        transfer: Transfer,
+        old: TransferState.State,
+        new: TransferState.State,
+    ):
 
         self.request_management_cycle(_RequestFlag.TRANSFER_CHANGE)
 
@@ -1153,18 +1114,32 @@ class TransferManager(BaseManager):
             await self._MESSAGE_MAP[message.__class__](message, event.connection)
 
     @on_message(AddUser.Response)
-    async def _on_add_user(self, message: AddUser.Response, connection: PeerConnection):
+    async def _on_add_user(
+        self,
+        message: AddUser.Response,
+        connection: PeerConnection,
+    ):
+
         self.request_management_cycle(_RequestFlag.TRANSFER_CHANGE)
 
     @on_message(GetUserStatus.Response)
-    async def _on_get_user_status(self, message: GetUserStatus.Response, connection: PeerConnection):
+    async def _on_get_user_status(
+        self,
+        message: GetUserStatus.Response,
+        connection: PeerConnection,
+    ):
+
         if message.status == UserStatus.OFFLINE.value:
             self._reset_remotely_queued_flags(message.username)
 
         self.request_management_cycle(_RequestFlag.TRANSFER_CHANGE)
 
     @on_message(PeerTransferQueue.Request)
-    async def _on_peer_transfer_queue(self, message: PeerTransferQueue.Request, connection: PeerConnection):
+    async def _on_peer_transfer_queue(
+        self,
+        message: PeerTransferQueue.Request,
+        connection: PeerConnection,
+    ):
         """The peer is requesting to transfer a file to them or at least put it
         in the queue. This is usually the first message in the transfer process.
 
@@ -1173,8 +1148,7 @@ class TransferManager(BaseManager):
         queue.
         """
         if not connection.username:
-            logger.warning(
-                "got PeerTransferQueue for a connection that wasn't properly initialized")
+            logger.warning("got PeerTransferQueue for a connection that wasn't properly initialized")
             return
 
         username = connection.username
@@ -1183,10 +1157,7 @@ class TransferManager(BaseManager):
 
         if self._settings.users.is_blocked(username, BlockingFlag.UPLOADS):
             connection.queue_message(
-                PeerTransferQueueFailed.Request(
-                    filename=filename,
-                    reason=FailReason.FILE_NOT_SHARED
-                )
+                PeerTransferQueueFailed.Request(filename=filename, reason=FailReason.FILE_NOT_SHARED)
             )
             return
 
@@ -1204,10 +1175,7 @@ class TransferManager(BaseManager):
                 await transfer.state.queue()
 
         else:
-            shared_item = await self._shares_manager.find_shared_item(
-                filename,
-                username
-            )
+            shared_item = await self._shares_manager.find_shared_item(filename, username)
             if not shared_item:
                 await transfer.state.fail(FailReason.FILE_NOT_SHARED)
                 fail_reason = FailReason.FILE_NOT_SHARED
@@ -1228,12 +1196,7 @@ class TransferManager(BaseManager):
                     await transfer.state.queue()
 
         if fail_reason:
-            connection.queue_message(
-                PeerTransferQueueFailed.Request(
-                    filename=filename,
-                    reason=fail_reason
-                )
-            )
+            connection.queue_message(PeerTransferQueueFailed.Request(filename=filename, reason=fail_reason))
 
     async def _on_peer_initialized(self, event: PeerInitializedEvent):
         # Only create a task for file connections that we did not try to create
@@ -1254,8 +1217,9 @@ class TransferManager(BaseManager):
                 # Connection should automatically be closed
                 logger.warning(
                     "failed to receive transfer ticket on file connection : %s:%d",
-                    connection.hostname, connection.port,
-                    exc_info=exc
+                    connection.hostname,
+                    connection.port,
+                    exc_info=exc,
                 )
                 return
 
@@ -1274,7 +1238,11 @@ class TransferManager(BaseManager):
         self.request_management_cycle(_RequestFlag.TRANSFER_CHANGE)
 
     @on_message(PeerTransferRequest.Request)
-    async def _on_peer_transfer_request(self, message: PeerTransferRequest.Request, connection: PeerConnection):
+    async def _on_peer_transfer_request(
+        self,
+        message: PeerTransferRequest.Request,
+        connection: PeerConnection,
+    ):
         """The PeerTransferRequest message is sent when the peer is ready to
         transfer the file. The message contains more information about the
         transfer.
@@ -1283,8 +1251,7 @@ class TransferManager(BaseManager):
         without sending PeerTransferQueue first
         """
         if not connection.username:
-            logger.warning(
-                "got PeerTransferRequest for a connection that wasn't properly initialized")
+            logger.warning("got PeerTransferRequest for a connection that wasn't properly initialized")
             return
 
         ticket = message.ticket
@@ -1294,11 +1261,7 @@ class TransferManager(BaseManager):
 
         if self._settings.users.is_blocked(username, BlockingFlag.UPLOADS) and direction == TransferDirection.UPLOAD:
             connection.queue_message(
-                PeerTransferReply.Request(
-                    ticket=message.ticket,
-                    allowed=False,
-                    reason=FailReason.FILE_NOT_SHARED
-                )
+                PeerTransferReply.Request(ticket=message.ticket, allowed=False, reason=FailReason.FILE_NOT_SHARED)
             )
             return
 
@@ -1315,11 +1278,7 @@ class TransferManager(BaseManager):
 
                 except (FileNotFoundError, FileNotSharedError):
                     await connection.send_message(
-                        PeerTransferReply.Request(
-                            ticket=ticket,
-                            allowed=False,
-                            reason=FailReason.FILE_NOT_SHARED
-                        )
+                        PeerTransferReply.Request(ticket=ticket, allowed=False, reason=FailReason.FILE_NOT_SHARED)
                     )
 
                 else:
@@ -1327,11 +1286,7 @@ class TransferManager(BaseManager):
                     # manager to re-asses the tranfers and possibly immediatly start
                     # the upload
                     connection.queue_message(
-                        PeerTransferReply.Request(
-                            ticket=ticket,
-                            allowed=False,
-                            reason=FailReason.QUEUED
-                        )
+                        PeerTransferReply.Request(ticket=ticket, allowed=False, reason=FailReason.QUEUED)
                     )
                     await transfer.state.queue()
 
@@ -1339,18 +1294,11 @@ class TransferManager(BaseManager):
                 # The peer is asking us to upload a file already in our list:
                 # this always leads to a refusal of the the request as it is up
                 # to us to let the downloader know when we are ready to upload
-                shared_item = await self._shares_manager.find_shared_item(
-                    filename,
-                    username
-                )
+                shared_item = await self._shares_manager.find_shared_item(filename, username)
                 if not shared_item:
                     await transfer.state.fail(FailReason.FILE_NOT_SHARED)
                     await connection.send_message(
-                        PeerTransferReply.Request(
-                            ticket=ticket,
-                            allowed=False,
-                            reason=FailReason.FILE_NOT_SHARED
-                        )
+                        PeerTransferReply.Request(ticket=ticket, allowed=False, reason=FailReason.FILE_NOT_SHARED)
                     )
                     return
 
@@ -1366,18 +1314,14 @@ class TransferManager(BaseManager):
                     TransferState.PAUSED: FailReason.CANCELLED,
                     TransferState.ABORTED: FailReason.CANCELLED,
                     TransferState.COMPLETE: FailReason.COMPLETE,
-                    TransferState.QUEUED: FailReason.QUEUED
+                    TransferState.QUEUED: FailReason.QUEUED,
                 }
 
                 reason = fail_reason_map.get(transfer.state.VALUE, None)
 
                 if reason:
                     await connection.send_message(
-                        PeerTransferReply.Request(
-                            ticket=ticket,
-                            allowed=False,
-                            reason=reason
-                        )
+                        PeerTransferReply.Request(ticket=ticket, allowed=False, reason=reason)
                     )
 
         else:
@@ -1418,28 +1362,22 @@ class TransferManager(BaseManager):
 
                     transfer._transfer_task = asyncio.create_task(
                         self._initialize_download(transfer, connection, message),
-                        name=f'initialize-download-{task_counter()}'
+                        name=f'initialize-download-{task_counter()}',
                     )
-                    transfer._transfer_task.add_done_callback(
-                        transfer._transfer_task_complete
-                    )
+                    transfer._transfer_task.add_done_callback(transfer._transfer_task_complete)
                     return
 
-            await connection.send_message(
-                PeerTransferReply.Request(
-                    ticket=ticket,
-                    allowed=False,
-                    reason=reason
-                )
-            )
+            await connection.send_message(PeerTransferReply.Request(ticket=ticket, allowed=False, reason=reason))
 
     @on_message(PeerPlaceInQueueRequest.Request)
     async def _on_peer_place_in_queue_request(
-            self, message: PeerPlaceInQueueRequest.Request, connection: PeerConnection):
+        self,
+        message: PeerPlaceInQueueRequest.Request,
+        connection: PeerConnection,
+    ):
 
         if not connection.username:
-            logger.warning(
-                "got PeerPlaceInQueueRequest for a connection that wasn't properly initialized")
+            logger.warning("got PeerPlaceInQueueRequest for a connection that wasn't properly initialized")
             return
 
         filename = message.filename
@@ -1447,23 +1385,24 @@ class TransferManager(BaseManager):
         if transfer := self.find_transfer(username, filename, TransferDirection.UPLOAD):
             place = self.get_place_in_queue(transfer)
             if place:
-                connection.queue_message(
-                    PeerPlaceInQueueReply.Request(filename, place))
+                connection.queue_message(PeerPlaceInQueueReply.Request(filename, place))
 
         else:
             logger.warning(
                 "PeerPlaceInQueueRequest : could not find transfer (upload) for %s from %s",
                 filename,
-                connection.username
+                connection.username,
             )
 
     @on_message(PeerPlaceInQueueReply.Request)
     async def _on_peer_place_in_queue_reply(
-            self, message: PeerPlaceInQueueReply.Request, connection: PeerConnection):
+        self,
+        message: PeerPlaceInQueueReply.Request,
+        connection: PeerConnection,
+    ):
 
         if not connection.username:
-            logger.warning(
-                "got PeerPlaceInQueueReply for a connection that wasn't properly initialized")
+            logger.warning("got PeerPlaceInQueueReply for a connection that wasn't properly initialized")
             return
 
         filename = message.filename
@@ -1475,18 +1414,21 @@ class TransferManager(BaseManager):
             logger.warning(
                 "PeerPlaceInQueueReply : could not find transfer (download) for %s from %s",
                 message.filename,
-                connection.username
+                connection.username,
             )
 
     @on_message(PeerUploadFailed.Request)
-    async def _on_peer_upload_failed(self, message: PeerUploadFailed.Request, connection: PeerConnection):
+    async def _on_peer_upload_failed(
+        self,
+        message: PeerUploadFailed.Request,
+        connection: PeerConnection,
+    ):
         """Called when there is a problem on their end uploading the file. This
         is actually a common message that happens for example when we close the
         connection before the upload is finished
         """
         if not connection.username:
-            logger.warning(
-                "got PeerUploadFailed for a connection that wasn't properly initialized")
+            logger.warning("got PeerUploadFailed for a connection that wasn't properly initialized")
             return
 
         filename = message.filename
@@ -1499,16 +1441,18 @@ class TransferManager(BaseManager):
             logger.warning(
                 "PeerUploadFailed : could not find transfer (download) for %s from %s",
                 message.filename,
-                connection.username
+                connection.username,
             )
 
     @on_message(PeerTransferQueueFailed.Request)
     async def _on_peer_transfer_queue_failed(
-            self, message: PeerTransferQueueFailed.Request, connection: PeerConnection):
+        self,
+        message: PeerTransferQueueFailed.Request,
+        connection: PeerConnection,
+    ):
 
         if not connection.username:
-            logger.warning(
-                "got PeerTransferQueueFailed for a connection that wasn't properly initialized")
+            logger.warning("got PeerTransferQueueFailed for a connection that wasn't properly initialized")
             return
 
         username = connection.username
@@ -1518,15 +1462,13 @@ class TransferManager(BaseManager):
 
         else:
             logger.warning(
-                "PeerTransferQueueFailed : could not find transfer for %s from %s",
-                filename, connection.username
+                "PeerTransferQueueFailed : could not find transfer for %s from %s", filename, connection.username
             )
 
     async def _add_upload(self, username: str, remote_path: str) -> Transfer:
         """Adds a new upload if the desired shared item exists"""
 
-        shared_item = await self._shares_manager.get_shared_item(
-            remote_path, username)
+        shared_item = await self._shares_manager.get_shared_item(remote_path, username)
 
         transfer = Transfer(username, remote_path, direction=TransferDirection.UPLOAD)
         transfer.local_path = shared_item.get_absolute_path()
@@ -1538,7 +1480,10 @@ class TransferManager(BaseManager):
     def _request_shares_cycle(self, event):
         self.request_management_cycle(_RequestFlag.SHARES_CHANGE)
 
-    def _evaluate_aborted_state(self, upload: Transfer) -> tuple[bool, Optional[str]]:
+    def _evaluate_aborted_state(
+        self,
+        upload: Transfer,
+    ) -> tuple[bool, Optional[str]]:
         """Evaluates the aborted state of an upload to determine whether it:
 
         1. Should be requeued
@@ -1557,14 +1502,12 @@ class TransferManager(BaseManager):
             return self._settings.users.is_blocked(transfer.username, BlockingFlag.UPLOADS)
 
         def _is_not_shared(transfer: Transfer) -> bool:
-            return not bool(self._shares_manager.find_shared_item_cache(
-                transfer.remote_path, transfer.username
-            ))
+            return not bool(self._shares_manager.find_shared_item_cache(transfer.remote_path, transfer.username))
 
         conditions = (
             (_is_abort_requested, AbortReason.REQUESTED),
             (_is_blocked, AbortReason.BLOCKED),
-            (_is_not_shared, AbortReason.FILE_NOT_SHARED)
+            (_is_not_shared, AbortReason.FILE_NOT_SHARED),
         )
         abort_reason = None
         for condition, reason in conditions:

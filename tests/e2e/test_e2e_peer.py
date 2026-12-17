@@ -16,16 +16,20 @@ from unittest.mock import AsyncMock
 
 
 class TestE2EPeer:
-
     @pytest.mark.asyncio
-    async def test_get_shares(self, mock_server: MockServer, client_1: SoulSeekClient, client_2: SoulSeekClient):
+    async def test_get_shares(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+    ):
+
         listener = AsyncMock()
         client_1.events.register(UserSharesReplyEvent, listener)
         await wait_until_clients_initialized(mock_server, amount=2)
 
         directories, locked_directories = await client_1.execute(
-            PeerGetSharesCommand(client_2.settings.credentials.username),
-            response=True
+            PeerGetSharesCommand(client_2.settings.credentials.username), response=True
         )
 
         assert len(directories) > 0
@@ -37,7 +41,13 @@ class TestE2EPeer:
         assert len(event.directories) > 0
 
     @pytest.mark.asyncio
-    async def test_get_user_info(self, mock_server: MockServer, client_1: SoulSeekClient, client_2: SoulSeekClient):
+    async def test_get_user_info(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+    ):
+
         description = 'I am client 2'
         picture = bytes.fromhex('AABBCCDDEE')
         upload_slots = 5
@@ -50,8 +60,7 @@ class TestE2EPeer:
         await wait_until_clients_initialized(mock_server, amount=2)
 
         user_info = await client_1.execute(
-            PeerGetUserInfoCommand(client_2.settings.credentials.username),
-            response=True
+            PeerGetUserInfoCommand(client_2.settings.credentials.username), response=True
         )
         assert user_info.description == description
         assert user_info.picture == picture
@@ -73,7 +82,7 @@ class TestE2EPeer:
         self,
         mock_server: MockServer,
         client_1: SoulSeekClient,
-        client_2: SoulSeekClient
+        client_2: SoulSeekClient,
     ):
 
         listener = AsyncMock()
@@ -84,15 +93,9 @@ class TestE2EPeer:
 
         # Get the remote path of the directory from the shares listing
         shares, _ = await client_1.execute(PeerGetSharesCommand(username), response=True)
-        directory_name = next(
-            directory.name for directory in shares
-            if directory.name.endswith('Cool_Test_Album')
-        )
+        directory_name = next(directory.name for directory in shares if directory.name.endswith('Cool_Test_Album'))
 
-        directories = await client_1.execute(
-            PeerGetDirectoryContentCommand(username, directory_name),
-            response=True
-        )
+        directories = await client_1.execute(PeerGetDirectoryContentCommand(username, directory_name), response=True)
 
         assert len(directories) == 1
         assert directories[0].name == directory_name

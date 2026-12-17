@@ -32,29 +32,25 @@ SETTINGS_WITH_INFO = {
     'credentials': {
         'username': DEFAULT_USERNAME,
         'password': 'Test1234',
-        'info': {
-            'description': USER_DESCRIPTION,
-            'picture': USER_PICTURE
-        }
+        'info': {'description': USER_DESCRIPTION, 'picture': USER_PICTURE},
     },
-    'transfers': {
-        'limits': {
-            'upload_slots': UPLOAD_SLOTS
-        }
-    }
+    'transfers': {'limits': {'upload_slots': UPLOAD_SLOTS}},
 }
 
 
 class TestPeer:
-
     def _create_user_manager(self, settings: Settings) -> UserManager:
         return UserManager(
             settings,
-            Mock(), # Event bus
-            AsyncMock() # Network
+            Mock(),  # Event bus
+            AsyncMock(),  # Network
         )
 
-    def _create_peer_manager(self, settings: dict = DEFAULT_SETTINGS) -> PeerManager:
+    def _create_peer_manager(
+        self,
+        settings: dict = DEFAULT_SETTINGS,
+    ) -> PeerManager:
+
         settings_obj = Settings(**settings)
         user_manager = self._create_user_manager(settings_obj)
 
@@ -65,14 +61,7 @@ class TestPeer:
         network = AsyncMock()
         network.server = AsyncMock()
 
-        manager = PeerManager(
-            settings_obj,
-            event_bus,
-            user_manager,
-            shares_manager,
-            transfer_manager,
-            network
-        )
+        manager = PeerManager(settings_obj, event_bus, user_manager, shares_manager, transfer_manager, network)
 
         return manager
 
@@ -94,8 +83,9 @@ class TestPeer:
                 picture=USER_PICTURE,
                 upload_slots=UPLOAD_SLOTS,
                 queue_size=QUEUE_SIZE,
-                has_slots_free=HAS_SLOTS_FREE
-            ))
+                has_slots_free=HAS_SLOTS_FREE,
+            )
+        )
 
     @pytest.mark.asyncio
     async def test_onPeerInfoRequest_withoutInfo_shouldSendPeerInfoReply(self):
@@ -115,7 +105,7 @@ class TestPeer:
                 picture=None,
                 upload_slots=UPLOAD_SLOTS,
                 queue_size=QUEUE_SIZE,
-                has_slots_free=HAS_SLOTS_FREE
+                has_slots_free=HAS_SLOTS_FREE,
             )
         )
 
@@ -189,6 +179,4 @@ class TestPeer:
         raw_message = PeerDirectoryContentsReply.Request(1234, DIRECTORY, DIRECTORIES)
         await manager._on_peer_directory_contents_reply(raw_message, connection)
 
-        manager._event_bus.emit.assert_awaited_once_with(
-            UserDirectoryEvent(user, DIRECTORY, DIRECTORIES, raw_message)
-        )
+        manager._event_bus.emit.assert_awaited_once_with(UserDirectoryEvent(user, DIRECTORY, DIRECTORIES, raw_message))

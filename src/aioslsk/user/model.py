@@ -10,6 +10,7 @@ class UserStatus(Enum):
     """User status values, everything except the UNKNOWN status are used by the
     server
     """
+
     UNKNOWN = -1
     OFFLINE = 0
     AWAY = 1
@@ -18,6 +19,7 @@ class UserStatus(Enum):
 
 class UploadPermissions(Enum):
     """Upload permissions returned / sent by PeerUserInfoReply message"""
+
     UNKNOWN = -1
     NOONE = 0
     """Don't allow uploads from anyone"""
@@ -31,6 +33,7 @@ class UploadPermissions(Enum):
 
 class TrackingFlag(Flag):
     """Tracking flags hold information how the user is being tracked"""
+
     REQUESTED = auto()
     """Tracking was explicitly requested by the user"""
     TRANSFER = auto()
@@ -109,8 +112,12 @@ class User:
         self.clear(info=True, interests=True, stats=True, upload_info=True)
 
     def clear(
-            self, info: bool = False, interests: bool = False,
-            stats: bool = False, upload_info: bool = False):
+        self,
+        info: bool = False,
+        interests: bool = False,
+        stats: bool = False,
+        upload_info: bool = False,
+    ):
         """Resets selected fields"""
 
         if info:
@@ -139,6 +146,7 @@ class User:
 @dataclass(slots=True, weakref_slot=True)
 class ChatMessage:
     """Represents a private chat message"""
+
     id: int
     timestamp: int
     user: User

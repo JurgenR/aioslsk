@@ -7,15 +7,12 @@ from .model import SharedDirectory
 class SharesCache(Protocol):
     """Abstract base class for storing shares"""
 
-    def read(self) -> list[SharedDirectory]:
-        ...
+    def read(self) -> list[SharedDirectory]: ...
 
-    def write(self, shared_directories: list[SharedDirectory]):
-        ...
+    def write(self, shared_directories: list[SharedDirectory]): ...
 
 
 class SharesNullCache:
-
     def read(self) -> list[SharedDirectory]:  # pragma: no cover
         return []
 
@@ -25,6 +22,7 @@ class SharesNullCache:
 
 class SharesShelveCache:
     """Shares cache that uses the Python built-in `shelve` module"""
+
     DEFAULT_FILENAME = 'shares_index'
 
     def __init__(self, data_directory: str, filename: str = DEFAULT_FILENAME):

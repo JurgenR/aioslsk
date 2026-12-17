@@ -19,7 +19,6 @@ async def async_listener(event: KickedEvent):
 
 
 class DummyClass:
-
     def on_event(self, event: KickedEvent):
         pass
 
@@ -33,7 +32,6 @@ class DummyClass:
 
 
 class TestFunctions:
-
     def test_decoratorOnMessage_shouldRegisterMessageClass(self):
         def my_test_func():
             pass
@@ -45,14 +43,10 @@ class TestFunctions:
     def test_buildMessageMap(self):
         dummy_obj = DummyClass()
         msg_map = build_message_map(dummy_obj)
-        assert msg_map == {
-            Login.Response: dummy_obj.login,
-            AddUser.Response: dummy_obj.add_user
-        }
+        assert msg_map == {Login.Response: dummy_obj.login, AddUser.Response: dummy_obj.add_user}
 
 
 class TestEventBus:
-
     def test_whenRegisterNonExistingEvent_shouldAddListener(self):
         bus = EventBus()
 
