@@ -57,6 +57,7 @@ class SoulSeekClient:
         self.settings: Settings = settings
 
         self._stop_event: Optional[asyncio.Event] = None
+        self._scan_task: Optional[asyncio.Task] = None
 
         self.ticket_generator = ticket_generator()
         self.events: EventBus = event_bus or EventBus()
@@ -123,7 +124,7 @@ class SoulSeekClient:
         await asyncio.gather(*[svc.start() for svc in self.services])
 
         if self.settings.shares.scan_on_start:
-            asyncio.create_task(self.shares.scan())
+            self._scan_task = asyncio.create_task(self.shares.scan())
 
         if connect:
             await self.connect()
@@ -148,6 +149,11 @@ class SoulSeekClient:
         await self.network.disconnect()
 
         cancelled_tasks = []
+        if self._scan_task and not self._scan_task.done():
+            self._scan_task.cancel()
+            cancelled_tasks.append(self._scan_task)
+        self._scan_task = None
+
         for service in self.services:
             cancelled_tasks.extend(await service.stop())
 
