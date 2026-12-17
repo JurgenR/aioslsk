@@ -21,6 +21,7 @@ from .events import (
     SessionDestroyedEvent,
     SessionInitializedEvent,
 )
+from .exceptions import InvalidSessionError
 from .protocol.messages import (
     AcceptChildren,
     BranchLevel,
@@ -133,7 +134,10 @@ class DistributedNetwork(BaseManager):
             * level = level parent advertised + 1
             * root = whatever our parent sent us initially
         """
-        username = self._session.user.name  # type: ignore[union-attr]
+        if self._session is None:
+            raise InvalidSessionError("user is not logged in")
+
+        username = self._session.user.name
         if self.parent:
             # We are the branch root
             if self.parent.branch_root == username:
@@ -187,7 +191,7 @@ class DistributedNetwork(BaseManager):
         # be disconnected
         distributed_connections = [
             dpeer.connection for dpeer in self.distributed_peers
-            if dpeer in [self.parent, ] + self.children
+            if dpeer in [self.parent, *self.children]
         ]
 
         disconnect_tasks = []

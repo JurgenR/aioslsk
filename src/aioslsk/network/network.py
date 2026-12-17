@@ -486,7 +486,7 @@ class Network:
                         lease_expirations.append(lease_duration.total_seconds())
 
         next_check = min(
-            lease_expirations + [self._settings.network.upnp.check_interval]
+            [*lease_expirations, self._settings.network.upnp.check_interval]
         )
 
         logger.info("UPnP: rechecking port mapping in %d seconds", next_check)
@@ -596,7 +596,7 @@ class Network:
             except NetworkError as exc:
                 logger.debug("indirect connection to peer failed : %s : %r", username, exc)
                 raise PeerConnectionError(
-                    f"failed to connect to peer {username} ({typ=}, {ticket=})")
+                    f"failed to connect to peer {username} ({typ=}, {ticket=})") from exc
 
         return connection
 
@@ -1031,14 +1031,14 @@ class Network:
                 PeerPierceFirewall.Request(message.ticket)
             )
 
-        except NetworkError:
+        except NetworkError as exc:
             await self.server_connection.send_message(
                 CannotConnect.Request(
                     ticket=message.ticket,
                     username=message.username
                 )
             )
-            raise PeerConnectionError("failed connect on user request")
+            raise PeerConnectionError("failed connect on user request") from exc
 
         self._finalize_peer_connection(peer_connection)
 
@@ -1081,7 +1081,7 @@ class Network:
             return_exceptions=not raise_on_error
         )
         if not raise_on_error:
-            return list(zip(messages, results))
+            return list(zip(messages, results, strict=True))
 
     def queue_server_messages(self, *messages: bytes | MessageDataclass) -> list[asyncio.Task]:
         """Queues server messages
@@ -1111,7 +1111,7 @@ class Network:
             return_exceptions=not raise_on_error
         )
         if not raise_on_error:
-            return list(zip(messages, results))
+            return list(zip(messages, results, strict=True))
 
     # Connection state changes
     async def on_state_changed(

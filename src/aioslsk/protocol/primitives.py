@@ -49,7 +49,13 @@ import zlib
 logger = logging.getLogger(__name__)
 
 
-T = TypeVar('T', bound='Serializable')
+T = TypeVar('T', bound='Deserializable')
+
+
+class Deserializable(Protocol):
+    @classmethod
+    def deserialize(cls, pos: int, data: bytes, /) -> tuple[int, Self]:
+        ...
 
 
 class Serializable(Protocol):
@@ -230,19 +236,20 @@ class boolean(int):
 
 class array(list):
 
-    def serialize(self, element_type: type[Serializable]) -> bytes:
+    def serialize(self, element_type: 'type[Serializable] | type[ProtocolDataclass]') -> bytes:
         buffer = bytearray()
         self.serialize_into(buffer, element_type)
         return bytes(buffer)
 
-    def serialize_into(self, buffer: bytearray, element_type: type[Serializable]):
+    def serialize_into(self, buffer: bytearray, element_type: 'type[Serializable] | type[ProtocolDataclass]'):
         uint32(len(self)).serialize_into(buffer)
         if is_dataclass(element_type):
             for value in self:
                 value.serialize_into(buffer)
         else:
             for value in self:
-                element_type(value).serialize_into(buffer)
+                # Only reached for primitives, which take the value to wrap
+                element_type(value).serialize_into(buffer)  # ty: ignore[too-many-positional-arguments]
 
     @classmethod
     def deserialize(cls, pos: int, data: bytes, element_type: type[T]) -> tuple[int, list[T]]:
@@ -286,7 +293,7 @@ class ProtocolDataclass:
             # be inherited from by a class that is a dataclass. A check could
             # impact performance and letting this class be a dataclass would
             # cause too many issues
-            self.__class__._CACHED_FIELDS = fields(self)  # type: ignore[arg-type]
+            self.__class__._CACHED_FIELDS = fields(self)  # ty: ignore[invalid-argument-type]
 
         for obj_field in self.__class__._CACHED_FIELDS:
             value = self._get_value_for_field(self, obj_field)
@@ -297,7 +304,7 @@ class ProtocolDataclass:
             try:
                 proto_type: type[Serializable] = obj_field.metadata['type']
             except KeyError:
-                raise Exception(f"no 'type' for field {obj_field.name!r} defined")
+                raise Exception(f"no 'type' for field {obj_field.name!r} defined") from None
 
             if is_dataclass(proto_type):
                 value.serialize_into(buffer)
@@ -313,7 +320,7 @@ class ProtocolDataclass:
             # be inherited from by a class that is a dataclass. A check could
             # impact performance and letting this class be a dataclass would
             # cause too many issues
-            cls._CACHED_FIELDS = fields(cls)  # type: ignore[arg-type]
+            cls._CACHED_FIELDS = fields(cls)  # ty: ignore[invalid-argument-type]
 
         field_map: dict[str, Any] = {}
         for obj_field in cls._CACHED_FIELDS:
@@ -323,13 +330,13 @@ class ProtocolDataclass:
             try:
                 proto_type: Serializable = obj_field.metadata['type']
             except KeyError:
-                raise Exception(f"no 'type' for field {obj_field.name!r} defined")
+                raise Exception(f"no 'type' for field {obj_field.name!r} defined") from None
 
             if isinstance(proto_type, ProtocolDataclass):
                 pos, value = proto_type.deserialize(pos, message)
             elif 'subtype' in obj_field.metadata:
                 pos, value = proto_type.deserialize(
-                    pos, message, obj_field.metadata['subtype'])  # type: ignore[call-arg]
+                    pos, message, obj_field.metadata['subtype'])  # ty: ignore[too-many-positional-arguments]
             else:
                 pos, value = proto_type.deserialize(pos, message)
 

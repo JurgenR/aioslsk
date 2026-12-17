@@ -18,7 +18,7 @@ This file contains 2 types of messages:
 """
 from dataclasses import dataclass, field
 import logging
-from typing import ClassVar, Optional
+from typing import Optional
 
 from ..exceptions import UnknownMessageError
 from .primitives import (
@@ -139,7 +139,7 @@ class Login(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x01)
+        MESSAGE_ID = uint32(0x01)
         username: str = field(metadata={'type': string})
         password: str = field(metadata={'type': string})
         client_version: int = field(metadata={'type': uint32})
@@ -148,7 +148,7 @@ class Login(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x01)
+        MESSAGE_ID = uint32(0x01)
         success: bool = field(metadata={'type': boolean})
         greeting: Optional[str] = field(default=None, metadata={'type': string, 'if_true': 'success'})
         ip: Optional[str] = field(default=None, metadata={'type': ipaddr, 'if_true': 'success'})
@@ -168,7 +168,7 @@ class SetListenPort(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x02)
+        MESSAGE_ID = uint32(0x02)
         port: int = field(metadata={'type': uint32})
         obfuscated_port_amount: Optional[int] = field(default=None, metadata={'type': uint32, 'optional': True})
         obfuscated_port: Optional[int] = field(default=None, metadata={'type': uint32, 'optional': True})
@@ -187,12 +187,12 @@ class GetPeerAddress(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x03)
+        MESSAGE_ID = uint32(0x03)
         username: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x03)
+        MESSAGE_ID = uint32(0x03)
         username: str = field(metadata={'type': string})
         ip: str = field(metadata={'type': ipaddr})
         port: int = field(metadata={'type': uint32})
@@ -217,12 +217,12 @@ class AddUser(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x05)
+        MESSAGE_ID = uint32(0x05)
         username: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x05)
+        MESSAGE_ID = uint32(0x05)
         username: str = field(metadata={'type': string})
         exists: bool = field(metadata={'type': boolean})
         status: Optional[int] = field(default=None, metadata={'type': uint32, 'if_true': 'exists'})
@@ -245,7 +245,7 @@ class RemoveUser(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x06)
+        MESSAGE_ID = uint32(0x06)
         username: str = field(metadata={'type': string})
 
 
@@ -258,12 +258,12 @@ class GetUserStatus(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x07)
+        MESSAGE_ID = uint32(0x07)
         username: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x07)
+        MESSAGE_ID = uint32(0x07)
         username: str = field(metadata={'type': string})
         status: int = field(metadata={'type': uint32})
         privileged: bool = field(metadata={'type': boolean})
@@ -277,12 +277,12 @@ class IgnoreUser(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x0B)
+        MESSAGE_ID = uint32(0x0B)
         username: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x0B)
+        MESSAGE_ID = uint32(0x0B)
         username: str = field(metadata={'type': string})
 
 
@@ -295,12 +295,12 @@ class UnignoreUser(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x0C)
+        MESSAGE_ID = uint32(0x0C)
         username: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x0C)
+        MESSAGE_ID = uint32(0x0C)
         username: str = field(metadata={'type': string})
 
 
@@ -313,13 +313,13 @@ class RoomChatMessage(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x0D)
+        MESSAGE_ID = uint32(0x0D)
         room: str = field(metadata={'type': string})
         message: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x0D)
+        MESSAGE_ID = uint32(0x0D)
         room: str = field(metadata={'type': string})
         username: str = field(metadata={'type': string})
         message: str = field(metadata={'type': string})
@@ -335,13 +335,13 @@ class JoinRoom(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x0E)
+        MESSAGE_ID = uint32(0x0E)
         room: str = field(metadata={'type': string})
         is_private: bool = field(default=False, metadata={'type': uint32, 'optional': True})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x0E)
+        MESSAGE_ID = uint32(0x0E)
         room: str = field(metadata={'type': string})
         users: list[str] = field(metadata={'type': array, 'subtype': string})
         users_status: list[int] = field(metadata={'type': array, 'subtype': uint32})
@@ -367,12 +367,12 @@ class LeaveRoom(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x0F)
+        MESSAGE_ID = uint32(0x0F)
         room: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x0F)
+        MESSAGE_ID = uint32(0x0F)
         room: str = field(metadata={'type': string})
 
 
@@ -384,7 +384,7 @@ class UserJoinedRoom(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x10)
+        MESSAGE_ID = uint32(0x10)
         room: str = field(metadata={'type': string})
         username: str = field(metadata={'type': string})
         status: int = field(metadata={'type': uint32})
@@ -401,7 +401,7 @@ class UserLeftRoom(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x11)
+        MESSAGE_ID = uint32(0x11)
         room: str = field(metadata={'type': string})
         username: str = field(metadata={'type': string})
 
@@ -424,14 +424,14 @@ class ConnectToPeer(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x12)
+        MESSAGE_ID = uint32(0x12)
         ticket: int = field(metadata={'type': uint32})
         username: str = field(metadata={'type': string})
         typ: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x12)
+        MESSAGE_ID = uint32(0x12)
         username: str = field(metadata={'type': string})
         typ: str = field(metadata={'type': string})
         ip: str = field(metadata={'type': ipaddr})
@@ -456,13 +456,13 @@ class PrivateChatMessage(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x16)
+        MESSAGE_ID = uint32(0x16)
         username: str = field(metadata={'type': string})
         message: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x16)
+        MESSAGE_ID = uint32(0x16)
         chat_id: int = field(metadata={'type': uint32})
         timestamp: int = field(metadata={'type': uint32})
         username: str = field(metadata={'type': string})
@@ -494,7 +494,7 @@ class PrivateChatMessageAck(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x17)
+        MESSAGE_ID = uint32(0x17)
         chat_id: int = field(metadata={'type': uint32})
 
 
@@ -506,7 +506,7 @@ class FileSearchRoom(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x19)
+        MESSAGE_ID = uint32(0x19)
         ticket: int = field(metadata={'type': uint32})
         room_id: int = field(metadata={'type': uint32})
         query: str = field(metadata={'type': string})
@@ -522,13 +522,13 @@ class FileSearch(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x1A)
+        MESSAGE_ID = uint32(0x1A)
         ticket: int = field(metadata={'type': uint32})
         query: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x1A)
+        MESSAGE_ID = uint32(0x1A)
         username: str = field(metadata={'type': string})
         ticket: int = field(metadata={'type': uint32})
         query: str = field(metadata={'type': string})
@@ -543,7 +543,7 @@ class SetStatus(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x1C)
+        MESSAGE_ID = uint32(0x1C)
         status: int = field(metadata={'type': uint32})
 
 
@@ -558,11 +558,11 @@ class Ping(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x20)
+        MESSAGE_ID = uint32(0x20)
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x20)
+        MESSAGE_ID = uint32(0x20)
 
 
 class SendConnectTicket(ServerMessage):
@@ -578,13 +578,13 @@ class SendConnectTicket(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x21)
+        MESSAGE_ID = uint32(0x21)
         username: str = field(metadata={'type': string})
         ticket: int = field(metadata={'type': uint32})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x21)
+        MESSAGE_ID = uint32(0x21)
         username: str = field(metadata={'type': string})
         ticket: int = field(metadata={'type': uint32})
 
@@ -598,7 +598,7 @@ class SendDownloadSpeed(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x22)
+        MESSAGE_ID = uint32(0x22)
         username: str = field(metadata={'type': string})
         speed: int = field(metadata={'type': uint32})
 
@@ -613,7 +613,7 @@ class SharedFoldersFiles(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x23)
+        MESSAGE_ID = uint32(0x23)
         shared_folder_count: int = field(metadata={'type': uint32})
         shared_file_count: int = field(metadata={'type': uint32})
 
@@ -627,12 +627,12 @@ class GetUserStats(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x24)
+        MESSAGE_ID = uint32(0x24)
         username: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x24)
+        MESSAGE_ID = uint32(0x24)
         username: str = field(metadata={'type': string})
         user_stats: UserStats = field(metadata={'type': UserStats})
 
@@ -646,7 +646,7 @@ class Kicked(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x29)
+        MESSAGE_ID = uint32(0x29)
 
 
 class UserSearch(ServerMessage):
@@ -658,7 +658,7 @@ class UserSearch(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x2A)
+        MESSAGE_ID = uint32(0x2A)
         username: str = field(metadata={'type': string})
         ticket: int = field(metadata={'type': uint32})
         query: str = field(metadata={'type': string})
@@ -672,12 +672,12 @@ class DeprecatedGetItemRecommendations(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x32)
+        MESSAGE_ID = uint32(0x32)
         item: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x32)
+        MESSAGE_ID = uint32(0x32)
         item: str = field(metadata={'type': string})
         recommendations: list[str] = field(metadata={'type': array, 'subtype': string})
 
@@ -691,7 +691,7 @@ class AddInterest(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x33)
+        MESSAGE_ID = uint32(0x33)
         interest: str = field(metadata={'type': string})
 
 
@@ -703,7 +703,7 @@ class RemoveInterest(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x34)
+        MESSAGE_ID = uint32(0x34)
         interest: str = field(metadata={'type': string})
 
 
@@ -717,11 +717,11 @@ class GetRecommendations(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x36)
+        MESSAGE_ID = uint32(0x36)
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x36)
+        MESSAGE_ID = uint32(0x36)
         recommendations: list[Recommendation] = field(
             metadata={'type': array, 'subtype': Recommendation}
         )
@@ -744,11 +744,11 @@ class GetInterests(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x37)
+        MESSAGE_ID = uint32(0x37)
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x37)
+        MESSAGE_ID = uint32(0x37)
         interests: list[str] = field(metadata={'type': array, 'subtype': string})
 
 
@@ -762,11 +762,11 @@ class GetGlobalRecommendations(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x38)
+        MESSAGE_ID = uint32(0x38)
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x38)
+        MESSAGE_ID = uint32(0x38)
         recommendations: list[Recommendation] = field(
             metadata={'type': array, 'subtype': Recommendation}
         )
@@ -783,12 +783,12 @@ class GetUserInterests(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x39)
+        MESSAGE_ID = uint32(0x39)
         username: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x39)
+        MESSAGE_ID = uint32(0x39)
         username: str = field(metadata={'type': string})
         interests: list[str] = field(metadata={'type': array, 'subtype': string})
         hated_interests: list[str] = field(metadata={'type': array, 'subtype': string})
@@ -812,7 +812,7 @@ class ExecuteCommand(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x3A)
+        MESSAGE_ID = uint32(0x3A)
         command_type: str = field(metadata={'type': string})
         arguments: list[str] = field(metadata={'type': array, 'subtype': string})
 
@@ -834,11 +834,11 @@ class RoomList(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x40)
+        MESSAGE_ID = uint32(0x40)
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x40)
+        MESSAGE_ID = uint32(0x40)
         rooms: list[str] = field(metadata={'type': array, 'subtype': string})
         rooms_user_count: list[int] = field(metadata={'type': array, 'subtype': uint32})
         rooms_private_owned: list[str] = field(metadata={'type': array, 'subtype': string})
@@ -863,7 +863,7 @@ class ExactFileSearch(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x41)
+        MESSAGE_ID = uint32(0x41)
         ticket: int = field(metadata={'type': uint32})
         filename: str = field(metadata={'type': string})
         pathname: str = field(metadata={'type': string})
@@ -873,7 +873,7 @@ class ExactFileSearch(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x41)
+        MESSAGE_ID = uint32(0x41)
         username: str = field(metadata={'type': string})
         ticket: int = field(metadata={'type': uint32})
         filename: str = field(metadata={'type': string})
@@ -890,7 +890,7 @@ class AdminMessage(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x42)
+        MESSAGE_ID = uint32(0x42)
         message: str = field(metadata={'type': string})
 
 
@@ -902,11 +902,11 @@ class GetUserList(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x43)
+        MESSAGE_ID = uint32(0x43)
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x43)
+        MESSAGE_ID = uint32(0x43)
         users: list[str] = field(metadata={'type': array, 'subtype': string})
         users_status: list[int] = field(metadata={'type': array, 'subtype': uint32})
         users_stats: list[UserStats] = field(metadata={'type': array, 'subtype': UserStats})
@@ -922,7 +922,7 @@ class TunneledMessage(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x44)
+        MESSAGE_ID = uint32(0x44)
         username: str = field(metadata={'type': string})
         ticket: int = field(metadata={'type': uint32})
         code: int = field(metadata={'type': uint32})
@@ -930,7 +930,7 @@ class TunneledMessage(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x44)
+        MESSAGE_ID = uint32(0x44)
         username: str = field(metadata={'type': string})
         ticket: int = field(metadata={'type': uint32})
         code: int = field(metadata={'type': uint32})
@@ -947,7 +947,7 @@ class PrivilegedUsers(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x45)
+        MESSAGE_ID = uint32(0x45)
         users: list[str] = field(metadata={'type': array, 'subtype': string})
 
 
@@ -961,7 +961,7 @@ class ToggleParentSearch(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x47)
+        MESSAGE_ID = uint32(0x47)
         enable: bool = field(metadata={'type': boolean})
 
 
@@ -973,7 +973,7 @@ class ParentIP(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x49)
+        MESSAGE_ID = uint32(0x49)
         ip: str = field(metadata={'type': ipaddr})
 
 
@@ -996,7 +996,7 @@ class Unknown80(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x50)
+        MESSAGE_ID = uint32(0x50)
 
 
 class ParentMinSpeed(ServerMessage):
@@ -1010,7 +1010,7 @@ class ParentMinSpeed(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x53)
+        MESSAGE_ID = uint32(0x53)
         speed: int = field(metadata={'type': uint32})
 
 
@@ -1023,7 +1023,7 @@ class ParentSpeedRatio(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x54)
+        MESSAGE_ID = uint32(0x54)
         ratio: int = field(metadata={'type': uint32})
 
 
@@ -1035,7 +1035,7 @@ class ParentInactivityTimeout(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x56)
+        MESSAGE_ID = uint32(0x56)
         timeout: int = field(metadata={'type': uint32})
 
 
@@ -1049,7 +1049,7 @@ class SearchInactivityTimeout(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x57)
+        MESSAGE_ID = uint32(0x57)
         timeout: int = field(metadata={'type': uint32})
 
 
@@ -1062,7 +1062,7 @@ class MinParentsInCache(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x58)
+        MESSAGE_ID = uint32(0x58)
         amount: int = field(metadata={'type': uint32})
 
 
@@ -1074,7 +1074,7 @@ class DistributedDistributeInterval(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x59)
+        MESSAGE_ID = uint32(0x59)
         interval: int = field(metadata={'type': uint32})
 
 
@@ -1087,7 +1087,7 @@ class DistributedAliveInterval(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x5A)
+        MESSAGE_ID = uint32(0x5A)
         interval: int = field(metadata={'type': uint32})
 
 
@@ -1099,7 +1099,7 @@ class AddPrivilegedUser(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x5B)
+        MESSAGE_ID = uint32(0x5B)
         username: str = field(metadata={'type': string})
 
 
@@ -1112,11 +1112,11 @@ class CheckPrivileges(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x5C)
+        MESSAGE_ID = uint32(0x5C)
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x5C)
+        MESSAGE_ID = uint32(0x5C)
         time_left: int = field(metadata={'type': uint32})
 
 
@@ -1129,7 +1129,7 @@ class ServerSearchRequest(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x5D)
+        MESSAGE_ID = uint32(0x5D)
         distributed_code: int = field(metadata={'type': uint8})
         unknown: int = field(metadata={'type': uint32})
         username: str = field(metadata={'type': string})
@@ -1147,7 +1147,7 @@ class AcceptChildren(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x64)
+        MESSAGE_ID = uint32(0x64)
         accept: bool = field(metadata={'type': boolean})
 
 
@@ -1159,7 +1159,7 @@ class PotentialParents(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x66)
+        MESSAGE_ID = uint32(0x66)
         entries: list[PotentialParent] = field(metadata={'type': array, 'subtype': PotentialParent})
 
 
@@ -1172,7 +1172,7 @@ class WishlistSearch(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x67)
+        MESSAGE_ID = uint32(0x67)
         ticket: int = field(metadata={'type': uint32})
         query: str = field(metadata={'type': string})
 
@@ -1186,7 +1186,7 @@ class WishlistInterval(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x68)
+        MESSAGE_ID = uint32(0x68)
         interval: int = field(metadata={'type': uint32})
 
 
@@ -1198,11 +1198,11 @@ class GetSimilarUsers(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x6E)
+        MESSAGE_ID = uint32(0x6E)
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x6E)
+        MESSAGE_ID = uint32(0x6E)
         users: list[SimilarUser] = field(metadata={'type': array, 'subtype': SimilarUser})
 
 
@@ -1214,12 +1214,12 @@ class GetItemRecommendations(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x6F)
+        MESSAGE_ID = uint32(0x6F)
         item: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x6F)
+        MESSAGE_ID = uint32(0x6F)
         item: str = field(metadata={'type': string})
         recommendations: list[Recommendation] = field(metadata={'type': array, 'subtype': Recommendation})
 
@@ -1232,12 +1232,12 @@ class GetItemSimilarUsers(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x70)
+        MESSAGE_ID = uint32(0x70)
         item: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x70)
+        MESSAGE_ID = uint32(0x70)
         item: str = field(metadata={'type': string})
         usernames: list[str] = field(metadata={'type': array, 'subtype': string})
 
@@ -1250,7 +1250,7 @@ class RoomTickers(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x71)
+        MESSAGE_ID = uint32(0x71)
         room: str = field(metadata={'type': string})
         tickers: list[RoomTicker] = field(metadata={'type': array, 'subtype': RoomTicker})
 
@@ -1263,7 +1263,7 @@ class RoomTickerAdded(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x72)
+        MESSAGE_ID = uint32(0x72)
         room: str = field(metadata={'type': string})
         username: str = field(metadata={'type': string})
         ticker: str = field(metadata={'type': string})
@@ -1277,7 +1277,7 @@ class RoomTickerRemoved(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x73)
+        MESSAGE_ID = uint32(0x73)
         room: str = field(metadata={'type': string})
         username: str = field(metadata={'type': string})
 
@@ -1295,7 +1295,7 @@ class SetRoomTicker(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x74)
+        MESSAGE_ID = uint32(0x74)
         room: str = field(metadata={'type': string})
         ticker: str = field(metadata={'type': string})
 
@@ -1309,7 +1309,7 @@ class AddHatedInterest(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x75)
+        MESSAGE_ID = uint32(0x75)
         hated_interest: str = field(metadata={'type': string})
 
 
@@ -1322,7 +1322,7 @@ class RemoveHatedInterest(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x76)
+        MESSAGE_ID = uint32(0x76)
         hated_interest: str = field(metadata={'type': string})
 
 
@@ -1336,7 +1336,7 @@ class RoomSearch(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x78)
+        MESSAGE_ID = uint32(0x78)
         room: str = field(metadata={'type': string})
         ticket: int = field(metadata={'type': uint32})
         query: str = field(metadata={'type': string})
@@ -1358,7 +1358,7 @@ class SendUploadSpeed(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x79)
+        MESSAGE_ID = uint32(0x79)
         speed: int = field(metadata={'type': uint32})
 
 
@@ -1370,12 +1370,12 @@ class GetUserPrivileges(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x7A)
+        MESSAGE_ID = uint32(0x7A)
         username: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x7A)
+        MESSAGE_ID = uint32(0x7A)
         username: str = field(metadata={'type': string})
         privileged: bool = field(metadata={'type': boolean})
 
@@ -1390,7 +1390,7 @@ class GiveUserPrivileges(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x7B)
+        MESSAGE_ID = uint32(0x7B)
         username: str = field(metadata={'type': string})
         days: int = field(metadata={'type': uint32})
 
@@ -1399,7 +1399,7 @@ class PrivilegesNotification(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x7C)
+        MESSAGE_ID = uint32(0x7C)
         notification_id: int = field(metadata={'type': uint32})
         username: str = field(metadata={'type': string})
 
@@ -1408,7 +1408,7 @@ class PrivilegesNotificationAck(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x7D)
+        MESSAGE_ID = uint32(0x7D)
         notification_id: int = field(metadata={'type': uint32})
 
 
@@ -1420,7 +1420,7 @@ class BranchLevel(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x7E)
+        MESSAGE_ID = uint32(0x7E)
         level: int = field(metadata={'type': uint32})
 
 
@@ -1432,7 +1432,7 @@ class BranchRoot(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x7F)
+        MESSAGE_ID = uint32(0x7F)
         username: str = field(metadata={'type': string})
 
 
@@ -1448,7 +1448,7 @@ class ChildDepth(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x81)
+        MESSAGE_ID = uint32(0x81)
         depth: int = field(metadata={'type': uint32})
 
 
@@ -1460,7 +1460,7 @@ class ResetDistributed(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x82)
+        MESSAGE_ID = uint32(0x82)
 
 
 class PrivateRoomMembers(ServerMessage):
@@ -1471,7 +1471,7 @@ class PrivateRoomMembers(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x85)
+        MESSAGE_ID = uint32(0x85)
         room: str = field(metadata={'type': string})
         usernames: list[str] = field(metadata={'type': array, 'subtype': string})
 
@@ -1487,13 +1487,13 @@ class PrivateRoomGrantMembership(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x86)
+        MESSAGE_ID = uint32(0x86)
         room: str = field(metadata={'type': string})
         username: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x86)
+        MESSAGE_ID = uint32(0x86)
         room: str = field(metadata={'type': string})
         username: str = field(metadata={'type': string})
 
@@ -1510,13 +1510,13 @@ class PrivateRoomRevokeMembership(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x87)
+        MESSAGE_ID = uint32(0x87)
         room: str = field(metadata={'type': string})
         username: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x87)
+        MESSAGE_ID = uint32(0x87)
         room: str = field(metadata={'type': string})
         username: str = field(metadata={'type': string})
 
@@ -1530,7 +1530,7 @@ class PrivateRoomDropMembership(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x88)
+        MESSAGE_ID = uint32(0x88)
         room: str = field(metadata={'type': string})
 
 
@@ -1542,7 +1542,7 @@ class PrivateRoomDropOwnership(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x89)
+        MESSAGE_ID = uint32(0x89)
         room: str = field(metadata={'type': string})
 
 
@@ -1555,7 +1555,7 @@ class PrivateRoomMembershipGranted(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x8B)
+        MESSAGE_ID = uint32(0x8B)
         room: str = field(metadata={'type': string})
 
 
@@ -1568,7 +1568,7 @@ class PrivateRoomMembershipRevoked(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x8C)
+        MESSAGE_ID = uint32(0x8C)
         room: str = field(metadata={'type': string})
 
 
@@ -1581,12 +1581,12 @@ class TogglePrivateRoomInvites(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x8D)
+        MESSAGE_ID = uint32(0x8D)
         enable: bool = field(metadata={'type': boolean})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x8D)
+        MESSAGE_ID = uint32(0x8D)
         enabled: bool = field(metadata={'type': boolean})
 
 
@@ -1597,7 +1597,7 @@ class NewPassword(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x8E)
+        MESSAGE_ID = uint32(0x8E)
         password: str = field(metadata={'type': string})
 
 
@@ -1611,13 +1611,13 @@ class PrivateRoomGrantOperator(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x8F)
+        MESSAGE_ID = uint32(0x8F)
         room: str = field(metadata={'type': string})
         username: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x8F)
+        MESSAGE_ID = uint32(0x8F)
         room: str = field(metadata={'type': string})
         username: str = field(metadata={'type': string})
 
@@ -1632,13 +1632,13 @@ class PrivateRoomRevokeOperator(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x90)
+        MESSAGE_ID = uint32(0x90)
         room: str = field(metadata={'type': string})
         username: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x90)
+        MESSAGE_ID = uint32(0x90)
         room: str = field(metadata={'type': string})
         username: str = field(metadata={'type': string})
 
@@ -1651,7 +1651,7 @@ class PrivateRoomOperatorGranted(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x91)
+        MESSAGE_ID = uint32(0x91)
         room: str = field(metadata={'type': string})
 
 
@@ -1663,7 +1663,7 @@ class PrivateRoomOperatorRevoked(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x92)
+        MESSAGE_ID = uint32(0x92)
         room: str = field(metadata={'type': string})
 
 
@@ -1675,7 +1675,7 @@ class PrivateRoomOperators(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x94)
+        MESSAGE_ID = uint32(0x94)
         room: str = field(metadata={'type': string})
         usernames: list[str] = field(metadata={'type': array, 'subtype': string})
 
@@ -1689,7 +1689,7 @@ class PrivateChatMessageUsers(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x95)
+        MESSAGE_ID = uint32(0x95)
         usernames: list[str] = field(metadata={'type': array, 'subtype': string})
         message: str = field(metadata={'type': string})
 
@@ -1702,7 +1702,7 @@ class EnablePublicChat(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x96)
+        MESSAGE_ID = uint32(0x96)
 
 
 class DisablePublicChat(ServerMessage):
@@ -1713,7 +1713,7 @@ class DisablePublicChat(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x97)
+        MESSAGE_ID = uint32(0x97)
 
 
 class PublicChatMessage(ServerMessage):
@@ -1726,7 +1726,7 @@ class PublicChatMessage(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x98)
+        MESSAGE_ID = uint32(0x98)
         room: str = field(metadata={'type': string})
         username: str = field(metadata={'type': string})
         message: str = field(metadata={'type': string})
@@ -1742,12 +1742,12 @@ class GetRelatedSearches(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x99)
+        MESSAGE_ID = uint32(0x99)
         query: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x99)
+        MESSAGE_ID = uint32(0x99)
         query: str = field(metadata={'type': string})
         related_searches: list[str] = field(metadata={'type': array, 'subtype': string})
 
@@ -1765,7 +1765,7 @@ class ExcludedSearchPhrases(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0xA0)
+        MESSAGE_ID = uint32(0xA0)
         phrases: list[str] = field(metadata={'type': array, 'subtype': string})
 
 
@@ -1783,13 +1783,13 @@ class CannotConnect(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x03E9)
+        MESSAGE_ID = uint32(0x03E9)
         ticket: int = field(metadata={'type': uint32})
         username: Optional[str] = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x03E9)
+        MESSAGE_ID = uint32(0x03E9)
         ticket: int = field(metadata={'type': uint32})
 
 
@@ -1802,7 +1802,7 @@ class CannotCreateRoom(ServerMessage):
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x03EB)
+        MESSAGE_ID = uint32(0x03EB)
         room: str = field(metadata={'type': string})
 
 
@@ -1818,7 +1818,7 @@ class PeerPierceFirewall(PeerInitializationMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint8] = uint8(0x00)
+        MESSAGE_ID = uint8(0x00)
         ticket: int = field(metadata={'type': uint32})
 
 
@@ -1846,7 +1846,7 @@ class PeerInit(PeerInitializationMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint8] = uint8(0x01)
+        MESSAGE_ID = uint8(0x01)
         username: str = field(metadata={'type': string})
         typ: str = field(metadata={'type': string})
         ticket: int = field(metadata={'type': _PeerInitTicket})
@@ -1862,7 +1862,7 @@ class PeerSharesRequest(PeerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x04)
+        MESSAGE_ID = uint32(0x04)
         # Museek docs: PeerSharesReply has an unknown uint32. The assumption is
         # that this is actually a ticket number that was supposed to be passed
         # with this message. The Windows clients appear to accept this ticket
@@ -1898,7 +1898,7 @@ class PeerSharesReply(PeerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x05)
+        MESSAGE_ID = uint32(0x05)
         directories: list[DirectoryData] = field(
             metadata={'type': array, 'subtype': DirectoryData}
         )
@@ -1943,7 +1943,7 @@ class PeerSearchReply(PeerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x09)
+        MESSAGE_ID = uint32(0x09)
         username: str = field(metadata={'type': string})
         ticket: int = field(metadata={'type': uint32})
         results: list[FileData] = field(metadata={'type': array, 'subtype': FileData})
@@ -1976,7 +1976,7 @@ class PeerUserInfoRequest(PeerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x0F)
+        MESSAGE_ID = uint32(0x0F)
 
 
 class PeerUserInfoReply(PeerMessage):
@@ -1988,7 +1988,7 @@ class PeerUserInfoReply(PeerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x10)
+        MESSAGE_ID = uint32(0x10)
         description: str = field(metadata={'type': string})
         has_picture: bool = field(metadata={'type': boolean})
         picture: Optional[bytes] = field(default=None, metadata={'type': bytearr, 'if_true': 'has_picture'})
@@ -2020,7 +2020,7 @@ class PeerDirectoryContentsRequest(PeerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x24)
+        MESSAGE_ID = uint32(0x24)
         ticket: int = field(metadata={'type': uint32})
         directory: str = field(metadata={'type': string})
 
@@ -2036,7 +2036,7 @@ class PeerDirectoryContentsReply(PeerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x25)
+        MESSAGE_ID = uint32(0x25)
         ticket: int = field(metadata={'type': uint32})
         directory: str = field(metadata={'type': string})
         directories: list[DirectoryData] = field(metadata={'type': array, 'subtype': DirectoryData})
@@ -2058,7 +2058,7 @@ class PeerTransferRequest(PeerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x28)
+        MESSAGE_ID = uint32(0x28)
         direction: int = field(metadata={'type': uint32})
         ticket: int = field(metadata={'type': uint32})
         filename: str = field(metadata={'type': string})
@@ -2073,7 +2073,7 @@ class PeerTransferReply(PeerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x29)
+        MESSAGE_ID = uint32(0x29)
         ticket: int = field(metadata={'type': uint32})
         allowed: bool = field(metadata={'type': boolean})
         filesize: Optional[int] = field(default=None, metadata={'type': uint64, 'optional': True, 'if_true': 'allowed'})
@@ -2088,7 +2088,7 @@ class PeerTransferQueue(PeerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x2B)
+        MESSAGE_ID = uint32(0x2B)
         filename: str = field(metadata={'type': string})
 
 
@@ -2100,7 +2100,7 @@ class PeerPlaceInQueueReply(PeerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x2C)
+        MESSAGE_ID = uint32(0x2C)
         filename: str = field(metadata={'type': string})
         place: int = field(metadata={'type': uint32})
 
@@ -2113,7 +2113,7 @@ class PeerUploadFailed(PeerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x2E)
+        MESSAGE_ID = uint32(0x2E)
         filename: str = field(metadata={'type': string})
 
 
@@ -2125,7 +2125,7 @@ class PeerTransferQueueFailed(PeerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x32)
+        MESSAGE_ID = uint32(0x32)
         filename: str = field(metadata={'type': string})
         reason: str = field(metadata={'type': string})
 
@@ -2138,7 +2138,7 @@ class PeerPlaceInQueueRequest(PeerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x33)
+        MESSAGE_ID = uint32(0x33)
         filename: str = field(metadata={'type': string})
 
 
@@ -2150,7 +2150,7 @@ class PeerUploadQueueNotification(PeerMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x34)
+        MESSAGE_ID = uint32(0x34)
 
 
 # Distributed messages
@@ -2163,7 +2163,7 @@ class DistributedPing(DistributedMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint8] = uint8(0x00)
+        MESSAGE_ID = uint8(0x00)
 
 
 class DistributedInit(DistributedMessage):
@@ -2174,7 +2174,7 @@ class DistributedInit(DistributedMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint8] = uint8(0x01)
+        MESSAGE_ID = uint8(0x01)
         unknown1: int = field(metadata={'type': uint32})
         unknown2: int = field(metadata={'type': uint32})
         unknown3: str = field(metadata={'type': uint8})
@@ -2189,7 +2189,7 @@ class DistributedSearchRequest(DistributedMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint8] = uint8(0x03)
+        MESSAGE_ID = uint8(0x03)
         # Should always be 0x31
         unknown: int = field(metadata={'type': uint32})
         username: str = field(metadata={'type': string})
@@ -2205,7 +2205,7 @@ class DistributedBranchLevel(DistributedMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint8] = uint8(0x04)
+        MESSAGE_ID = uint8(0x04)
         level: int = field(metadata={'type': uint32})
 
 
@@ -2217,7 +2217,7 @@ class DistributedBranchRoot(DistributedMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint8] = uint8(0x05)
+        MESSAGE_ID = uint8(0x05)
         username: str = field(metadata={'type': string})
 
 
@@ -2234,7 +2234,7 @@ class DistributedChildDepth(DistributedMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint8] = uint8(0x07)
+        MESSAGE_ID = uint8(0x07)
         depth: int = field(metadata={'type': uint32})
 
 
@@ -2250,7 +2250,7 @@ class DistributedServerSearchRequest(DistributedMessage):
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
-        MESSAGE_ID: ClassVar[uint32] = uint32(0x5D)
+        MESSAGE_ID = uint32(0x5D)
         distributed_code: int = field(metadata={'type': uint8})
         unknown: int = field(metadata={'type': uint32})
         username: str = field(metadata={'type': string})

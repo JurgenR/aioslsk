@@ -71,8 +71,7 @@ class SearchManager(BaseManager):
         self._ticket_generator = ticket_generator()
         self._session: Optional[Session] = None
 
-        self.received_searches: deque[ReceivedSearch] = deque(
-            list(), maxlen=self._settings.searches.receive.store_amount)
+        self.received_searches: deque[ReceivedSearch] = deque(maxlen=self._settings.searches.receive.store_amount)
         self.requests: dict[int, SearchRequest] = {}
 
         # Server variables

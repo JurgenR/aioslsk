@@ -32,6 +32,7 @@ from .model import DirectoryShareMode, SharedDirectory, SharedItem
 from ..naming import (
     chain_strategies,
     DefaultNamingStrategy,
+    NamingStrategy,
     NumberDuplicateStrategy,
 )
 from ..network.network import Network
@@ -162,7 +163,7 @@ class SharesManager(BaseManager):
         self.executor: Optional[Executor] = None
         self.executor_factory: Optional[ExecutorFactory] = executor_factory
 
-        self.naming_strategies = [
+        self.naming_strategies: list[NamingStrategy] = [
             DefaultNamingStrategy(),
             NumberDuplicateStrategy()
         ]
