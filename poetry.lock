@@ -329,18 +329,18 @@ files = [
 
 [[package]]
 name = "async-upnp-client"
-version = "0.49.1"
+version = "0.49.2"
 description = "Async UPnP Client"
 optional = false
 python-versions = ">=3.11"
 groups = ["main"]
 files = [
-    {file = "async_upnp_client-0.49.1-py3-none-any.whl", hash = "sha256:18fcd92eac552d2a0a587ad1c367f89ef19467b9d4989b4352116daa61d090bb"},
-    {file = "async_upnp_client-0.49.1.tar.gz", hash = "sha256:a87577b4db7d1e8058972c94e2403ba7020cc714333b7c985c14598634b8c882"},
+    {file = "async_upnp_client-0.49.2-py3-none-any.whl", hash = "sha256:3493d91a34c2dba546f7412098bc6635cffc56732f1ff05ea13c698a95a6f1cf"},
+    {file = "async_upnp_client-0.49.2.tar.gz", hash = "sha256:cfbf926e7a43393f15fb597a7268de7c1e224893efffdf9bade4c5cc8da6c36f"},
 ]
 
 [package.dependencies]
-aiohttp = ">3.9.0,<4.0"
+aiohttp = ">=3.12.14,<4.0"
 defusedxml = ">=0.6.0"
 python-didl-lite = ">=1.5.0,<1.6.0"
 voluptuous = ">=0.15.2"
