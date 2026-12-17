@@ -66,6 +66,7 @@ select = ["E", "F", "W", "B", "RUF", "ASYNC"]
 ignore = [
     "E226", "E24",  # on flake8's default ignore list
     "ASYNC109",     # `timeout` parameters on async functions: part of the public API, keep them
+    "W391",         # extra blank lines at the end of a file
 ]
 
 [tool.ruff.lint.per-file-ignores]
