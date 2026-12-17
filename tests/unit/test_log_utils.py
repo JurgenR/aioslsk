@@ -19,7 +19,6 @@ def connection() -> ServerConnection:
 
 
 class TestFunctions:
-
     def test_resolve(self):
         assert resolve('Ping.Request') == Ping.Request
 
@@ -30,7 +29,6 @@ class TestFunctions:
 
 
 class TestMessageFilter:
-
     @pytest.mark.asyncio
     async def test_init_stringList_shouldResolve(self):
         message_filter = MessageFilter(['Ping.Request'])
@@ -38,7 +36,10 @@ class TestMessageFilter:
 
     @pytest.mark.asyncio
     async def test_whenSendMatches_shouldFilterMessage(
-            self, connection: ServerConnection, caplog: pytest.LogCaptureFixture):
+        self,
+        connection: ServerConnection,
+        caplog: pytest.LogCaptureFixture,
+    ):
 
         with caplog.filtering(MessageFilter([JoinRoom.Request])):
             await connection.send_message(JoinRoom.Request('test'))
@@ -48,7 +49,10 @@ class TestMessageFilter:
 
     @pytest.mark.asyncio
     async def test_whenSendMismatches_shouldNotFilterMessage(
-            self, connection: ServerConnection, caplog: pytest.LogCaptureFixture):
+        self,
+        connection: ServerConnection,
+        caplog: pytest.LogCaptureFixture,
+    ):
 
         message = Ping.Request()
         with caplog.filtering(MessageFilter([JoinRoom.Request])):
@@ -58,10 +62,12 @@ class TestMessageFilter:
         assert message.__class__.__name__ in caplog.records[-1].getMessage()
         connection._writer.write.assert_called_once()
 
-
     @pytest.mark.asyncio
     async def test_whenReceiveMatches_shouldFilterMessage(
-            self, connection: ServerConnection, caplog: pytest.LogCaptureFixture):
+        self,
+        connection: ServerConnection,
+        caplog: pytest.LogCaptureFixture,
+    ):
 
         message = Ping.Response()
         connection.receive_message = AsyncMock(return_value=message.serialize())
@@ -74,7 +80,10 @@ class TestMessageFilter:
 
     @pytest.mark.asyncio
     async def test_whenReceiveMismatches_shouldNotFilterMessage(
-            self, connection: ServerConnection, caplog: pytest.LogCaptureFixture):
+        self,
+        connection: ServerConnection,
+        caplog: pytest.LogCaptureFixture,
+    ):
 
         message = Ping.Response()
         connection.receive_message = AsyncMock(return_value=message.serialize())
@@ -88,7 +97,10 @@ class TestMessageFilter:
 
     @pytest.mark.asyncio
     async def test_whenLogNonFilteredMessage_shouldNotFilterMessage(
-            self, connection: ServerConnection, caplog: pytest.LogCaptureFixture):
+        self,
+        connection: ServerConnection,
+        caplog: pytest.LogCaptureFixture,
+    ):
 
         # `send_message` logs a warning when attempting to send a message while
         # the connection is closed. This test verifies if non-message logs are
@@ -103,7 +115,6 @@ class TestMessageFilter:
 
 
 class TestConnectionLoggerAdapter:
-
     def test_process_noExtraFields(self, caplog: pytest.LogCaptureFixture):
         log_message = 'test'
         adapter = ConnectionLoggerAdapter(caplog, {})
@@ -111,35 +122,27 @@ class TestConnectionLoggerAdapter:
 
         assert log_message in msg
 
-    def test_process_minimalFields_shouldLogFields(self, caplog: pytest.LogCaptureFixture):
+    def test_process_minimalFields_shouldLogFields(
+        self,
+        caplog: pytest.LogCaptureFixture,
+    ):
+
         log_message = 'test'
         adapter = ConnectionLoggerAdapter(caplog, {})
-        msg, _ = adapter.process(
-            log_message,
-            {
-                'extra': {
-                    'hostname': '1.1.1.1',
-                    'port': 1234
-                }
-            }
-        )
+        msg, _ = adapter.process(log_message, {'extra': {'hostname': '1.1.1.1', 'port': 1234}})
 
         assert log_message in msg
         assert '[1.1.1.1:1234]' in msg
 
-    def test_process_allFields_shouldLogFields(self, caplog: pytest.LogCaptureFixture):
+    def test_process_allFields_shouldLogFields(
+        self,
+        caplog: pytest.LogCaptureFixture,
+    ):
+
         log_message = 'test'
         adapter = ConnectionLoggerAdapter(caplog, {})
         msg, _ = adapter.process(
-            log_message,
-            {
-                'extra': {
-                    'hostname': '1.1.1.1',
-                    'port': 1234,
-                    'connection_type': 'F',
-                    'username': 'user1'
-                }
-            }
+            log_message, {'extra': {'hostname': '1.1.1.1', 'port': 1234, 'connection_type': 'F', 'username': 'user1'}}
         )
 
         assert log_message in msg

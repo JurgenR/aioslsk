@@ -12,11 +12,9 @@ def resolve(message_class: str) -> type[MessageDataclass]:
         if req_resp_message := getattr(root_message, req_resp, None):
             return req_resp_message
         else:
-            raise AioSlskException(
-                f"could not resolve message with name : {req_resp} : {message_class}")
+            raise AioSlskException(f"could not resolve message with name : {req_resp} : {message_class}")
     else:
-        raise AioSlskException(
-            f"could not resolve message with name : {message_root} : {message_class}")
+        raise AioSlskException(f"could not resolve message with name : {message_root} : {message_class}")
 
 
 class MessageFilter(logging.Filter):
@@ -42,8 +40,7 @@ class MessageFilter(logging.Filter):
 
 
 class DistributedSearchMessageFilter(MessageFilter):
-    """Logging filter that filters out any distributed search request messages
-    """
+    """Logging filter that filters out any distributed search request messages"""
 
     TYPES = (
         messages.ServerSearchRequest.Response,
@@ -56,13 +53,10 @@ class DistributedSearchMessageFilter(MessageFilter):
 
 
 class ConnectionLoggerAdapter(logging.LoggerAdapter):
-
     def process(self, msg, kwargs):
         if 'extra' in kwargs:
             extra = kwargs['extra']
-            infos = [
-                f"{extra['hostname']}:{extra['port']}"
-            ]
+            infos = [f"{extra['hostname']}:{extra['port']}"]
 
             if 'connection_type' in extra:
                 infos.append(extra['connection_type'])

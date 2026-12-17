@@ -19,18 +19,22 @@ logger = logging.getLogger(__name__)
 
 
 class UPNP:
-
     def __init__(self):
         self._factory: UpnpFactory = UpnpFactory(AiohttpRequester())
 
-    async def search_igd_devices(self, source_ip: str, timeout: int = UPNP_DEFAULT_SEARCH_TIMEOUT) -> list[IgdDevice]:
+    async def search_igd_devices(
+        self,
+        source_ip: str,
+        timeout: int = UPNP_DEFAULT_SEARCH_TIMEOUT,
+    ) -> list[IgdDevice]:
+
         devices: list[IgdDevice] = []
         logger.info("starting search for IGD devices")
         await async_search(
             partial(self._search_callback, devices),
             source=(source_ip, 0),
             target=(SSDP_IP_V4, SSDP_PORT),
-            timeout=timeout
+            timeout=timeout,
         )
         logger.info("found %d IGD devices", len(devices))
         return devices
@@ -44,7 +48,11 @@ class UPNP:
 
         devices.append(IgdDevice(device, None))
 
-    async def get_mapped_ports(self, device: IgdDevice) -> list[PortMappingEntry]:
+    async def get_mapped_ports(
+        self,
+        device: IgdDevice,
+    ) -> list[PortMappingEntry]:
+
         entry_count = await device.async_get_port_mapping_number_of_entries()
 
         if entry_count:
@@ -54,7 +62,12 @@ class UPNP:
         else:
             return await self._get_mapped_ports_unknown(device)
 
-    async def _get_mapped_ports_known(self, device: IgdDevice, count: int) -> list[PortMappingEntry]:
+    async def _get_mapped_ports_known(
+        self,
+        device: IgdDevice,
+        count: int,
+    ) -> list[PortMappingEntry]:
+
         entries = []
         for idx in range(count):
             logger.debug("getting port map with index %d on device %r", idx, device.name)
@@ -71,7 +84,10 @@ class UPNP:
 
         return entries
 
-    async def _get_mapped_ports_unknown(self, device: IgdDevice) -> list[PortMappingEntry]:
+    async def _get_mapped_ports_unknown(
+        self,
+        device: IgdDevice,
+    ) -> list[PortMappingEntry]:
         """Gets all mapped port entries for the given device when the length of
         the total amount of ports is not known.
         """
@@ -103,8 +119,12 @@ class UPNP:
         return entries
 
     async def map_port(
-            self, device: IgdDevice, internal_ip: str, port: int,
-            lease_duration: int = UPNP_DEFAULT_LEASE_DURATION):
+        self,
+        device: IgdDevice,
+        internal_ip: str,
+        port: int,
+        lease_duration: int = UPNP_DEFAULT_LEASE_DURATION,
+    ):
 
         action = device._any_action(UPNP_MAPPING_SERVICES, "AddPortMapping")
         if not action:
@@ -118,7 +138,7 @@ class UPNP:
             NewInternalClient=IPv4Address(internal_ip).exploded,
             NewEnabled=True,
             NewPortMappingDescription='AioSlsk',
-            NewLeaseDuration=lease_duration
+            NewLeaseDuration=lease_duration,
         )
 
     async def unmap_port(self, device: IgdDevice, port: int):
@@ -126,18 +146,13 @@ class UPNP:
         if not action:
             raise ValueError(f"device {device.name} has no 'DeletePortMapping' service")
 
-        await action.async_call(
-            NewRemoteHost='',
-            NewExternalPort=port,
-            NewProtocol='TCP'
-        )
+        await action.async_call(NewRemoteHost='', NewExternalPort=port, NewProtocol='TCP')
 
 
 async def _main(args):
     upnp = UPNP()
     if args.subcommand == 'list':
-        devices = await upnp.search_igd_devices(
-            args.internal_ip, timeout=args.search_timeout)
+        devices = await upnp.search_igd_devices(args.internal_ip, timeout=args.search_timeout)
         if not devices:
             print("No devices found")
 
@@ -148,8 +163,7 @@ async def _main(args):
                 print(mapped_port)
 
     if args.subcommand == 'map':
-        devices = await upnp.search_igd_devices(
-            args.internal_ip, timeout=args.search_timeout)
+        devices = await upnp.search_igd_devices(args.internal_ip, timeout=args.search_timeout)
         if not devices:
             print("No devices found")
 
@@ -157,8 +171,7 @@ async def _main(args):
             await upnp.map_port(device, args.internal_ip, args.port)
 
     elif args.subcommand == 'unmap':
-        devices = await upnp.search_igd_devices(
-            args.internal_ip, timeout=args.search_timeout)
+        devices = await upnp.search_igd_devices(args.internal_ip, timeout=args.search_timeout)
         if not devices:
             print("No devices found")
 
@@ -178,29 +191,17 @@ if __name__ == '__main__':
 
     list_parser = subparsers.add_parser('list', help="List port mappings")
     list_parser.add_argument('internal_ip')
-    list_parser.add_argument(
-        '-st', '--search-timeout',
-        type=int, default=5,
-        help="UPnP Device search timeout"
-    )
+    list_parser.add_argument('-st', '--search-timeout', type=int, default=5, help="UPnP Device search timeout")
 
     map_parser = subparsers.add_parser('map', help="Add port mapping")
     map_parser.add_argument('internal_ip')
     map_parser.add_argument('port', type=int)
-    map_parser.add_argument(
-        '-st', '--search-timeout',
-        type=int, default=5,
-        help="UPnP Device search timeout"
-    )
+    map_parser.add_argument('-st', '--search-timeout', type=int, default=5, help="UPnP Device search timeout")
 
     unmap_parser = subparsers.add_parser('unmap', help="Remove port mapping")
     unmap_parser.add_argument('internal_ip')
     unmap_parser.add_argument('port', type=int)
-    unmap_parser.add_argument(
-        '-st', '--search-timeout',
-        type=int, default=5,
-        help="UPnP Device search timeout"
-    )
+    unmap_parser.add_argument('-st', '--search-timeout', type=int, default=5, help="UPnP Device search timeout")
 
     args = parser.parse_args()
     asyncio.run(_main(args))

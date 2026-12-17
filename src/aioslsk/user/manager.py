@@ -105,12 +105,17 @@ class UserManagementContext:
 class UserManager(BaseManager):
     """Class responsible for handling user messages and storing users"""
 
-    def __init__(self, settings: Settings, event_bus: EventBus, network: Network):
+    def __init__(
+        self,
+        settings: Settings,
+        event_bus: EventBus,
+        network: Network,
+    ):
+
         self._settings: Settings = settings
         self._event_bus: EventBus = event_bus
         self._network: Network = network
-        self._tracking_manager: UserTrackingManager = UserTrackingManager(
-            settings, event_bus, network)
+        self._tracking_manager: UserTrackingManager = UserTrackingManager(settings, event_bus, network)
 
         self._session: Optional[Session] = None
 
@@ -124,24 +129,18 @@ class UserManager(BaseManager):
             task_coro=self._management_job,
             name='user-management-task',
             context=UserManagementContext(
-                friends=self._settings.users.friends.copy(),
-                blocked=self._settings.users.blocked.copy()
-            )
+                friends=self._settings.users.friends.copy(), blocked=self._settings.users.blocked.copy()
+            ),
         )
 
         self.register_listeners()
 
     def register_listeners(self):
-        self._event_bus.register(
-            MessageReceivedEvent, self._on_message_received)
-        self._event_bus.register(
-            ConnectionStateChangedEvent, self._on_state_changed)
-        self._event_bus.register(
-            SessionInitializedEvent, self._on_session_initialized)
-        self._event_bus.register(
-            SessionDestroyedEvent, self._on_session_destroyed)
-        self._event_bus.register(
-            FriendListChangedEvent, self._on_friend_list_changed)
+        self._event_bus.register(MessageReceivedEvent, self._on_message_received)
+        self._event_bus.register(ConnectionStateChangedEvent, self._on_state_changed)
+        self._event_bus.register(SessionInitializedEvent, self._on_session_initialized)
+        self._event_bus.register(SessionDestroyedEvent, self._on_session_destroyed)
+        self._event_bus.register(FriendListChangedEvent, self._on_friend_list_changed)
 
     @property
     def users(self) -> dict[str, User]:
@@ -185,10 +184,7 @@ class UserManager(BaseManager):
             # Don't simplify this by assigning it directly to the dict; a strong
             # reference needs to be kept otherwise the object would be
             # immediatly removed
-            user = User(
-                name=username,
-                privileged=username in self._privileged_users
-            )
+            user = User(name=username, privileged=username in self._privileged_users)
             self._users[username] = user
             return user
 
@@ -206,7 +202,11 @@ class UserManager(BaseManager):
         self._users = WeakValueDictionary()
         self._privileged_users = set()
 
-    async def track_user(self, username: str, flag: TrackingFlag = TrackingFlag.REQUESTED):
+    async def track_user(
+        self,
+        username: str,
+        flag: TrackingFlag = TrackingFlag.REQUESTED,
+    ):
         """Requests to start tracking a user. Tracking of a user will be handled
         in the background
 
@@ -216,7 +216,11 @@ class UserManager(BaseManager):
         user = self.get_user_object(username)
         self._tracking_manager.track_user(user, flag=flag)
 
-    async def untrack_user(self, username: str, flag: TrackingFlag = TrackingFlag.REQUESTED):
+    async def untrack_user(
+        self,
+        username: str,
+        flag: TrackingFlag = TrackingFlag.REQUESTED,
+    ):
         """Requests to stop tracking a user. Tracking of a user will be handled
         in the background.
 
@@ -236,10 +240,7 @@ class UserManager(BaseManager):
 
     async def track_friends(self):
         """Starts tracking the users defined in the friends list"""
-        tasks = [
-            self.track_friend(friend)
-            for friend in self._settings.users.friends
-        ]
+        tasks = [self.track_friend(friend) for friend in self._settings.users.friends]
 
         await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -268,7 +269,7 @@ class UserManager(BaseManager):
             events.append(
                 FriendListChangedEvent(
                     added=self._settings.users.friends - context.friends,
-                    removed=context.friends - self._settings.users.friends
+                    removed=context.friends - self._settings.users.friends,
                 )
             )
 
@@ -295,24 +296,31 @@ class UserManager(BaseManager):
             await self._event_bus.emit(event)
 
     @on_message(AdminMessage.Response)
-    async def _on_admin_message(self, message: AdminMessage.Response, connection: ServerConnection):
-        await self._event_bus.emit(
-            AdminMessageEvent(
-                message.message,
-                raw_message=message
-            )
-        )
+    async def _on_admin_message(
+        self,
+        message: AdminMessage.Response,
+        connection: ServerConnection,
+    ):
+
+        await self._event_bus.emit(AdminMessageEvent(message.message, raw_message=message))
 
     @on_message(Kicked.Response)
-    async def _on_kicked(self, message: Kicked.Response, connection: ServerConnection):
+    async def _on_kicked(
+        self,
+        message: Kicked.Response,
+        connection: ServerConnection,
+    ):
+
         await self._event_bus.emit(KickedEvent(raw_message=message))
 
     @on_message(PrivateChatMessage.Response)
-    async def _on_private_message(self, message: PrivateChatMessage.Response, connection: ServerConnection):
+    async def _on_private_message(
+        self,
+        message: PrivateChatMessage.Response,
+        connection: ServerConnection,
+    ):
 
-        await self._network.send_server_messages(
-            PrivateChatMessageAck.Request(message.chat_id)
-        )
+        await self._network.send_server_messages(PrivateChatMessageAck.Request(message.chat_id))
 
         # For blocked users, ack the message but don't emit an event
         if self._settings.users.is_blocked(message.username, BlockingFlag.PRIVATE_MESSAGES):
@@ -324,34 +332,33 @@ class UserManager(BaseManager):
             timestamp=message.timestamp,
             user=user,
             message=message.message,
-            is_direct=bool(message.is_direct)
+            is_direct=bool(message.is_direct),
         )
 
-        await self._event_bus.emit(
-            PrivateMessageEvent(
-                message=chat_message,
-                raw_message=message
-            )
-        )
+        await self._event_bus.emit(PrivateMessageEvent(message=chat_message, raw_message=message))
 
     # State related messages
     @on_message(CheckPrivileges.Response)
-    async def _on_check_privileges(self, message: CheckPrivileges.Response, connection: ServerConnection):
+    async def _on_check_privileges(
+        self,
+        message: CheckPrivileges.Response,
+        connection: ServerConnection,
+    ):
+
         if not self._session:  # pragma: no cover
             raise InvalidSessionError("user is not logged in")
 
         self.privileges_time_left = message.time_left
         self._session.privileges_time_left = message.time_left
 
-        await self._event_bus.emit(
-            PrivilegesUpdateEvent(
-                time_left=message.time_left,
-                raw_message=message
-            )
-        )
+        await self._event_bus.emit(PrivilegesUpdateEvent(time_left=message.time_left, raw_message=message))
 
     @on_message(PrivilegedUsers.Response)
-    async def _on_privileged_users(self, message: PrivilegedUsers.Response, connection: ServerConnection):
+    async def _on_privileged_users(
+        self,
+        message: PrivilegedUsers.Response,
+        connection: ServerConnection,
+    ):
 
         for user in self._users.values():
             user.privileged = user.name in message.users
@@ -359,21 +366,28 @@ class UserManager(BaseManager):
         self._privileged_users = set(message.users)
 
         await self._event_bus.emit(
-            PrivilegedUsersEvent(
-                users=list(map(self.get_user_object, message.users)),
-                raw_message=message
-            )
+            PrivilegedUsersEvent(users=list(map(self.get_user_object, message.users)), raw_message=message)
         )
 
     @on_message(AddPrivilegedUser.Response)
-    async def _on_add_privileged_user(self, message: AddPrivilegedUser.Response, connection: ServerConnection):
+    async def _on_add_privileged_user(
+        self,
+        message: AddPrivilegedUser.Response,
+        connection: ServerConnection,
+    ):
+
         user = self.get_user_object(message.username)
         user.privileged = True
 
         await self._event_bus.emit(PrivilegedUserAddedEvent(user))
 
     @on_message(AddUser.Response)
-    async def _on_add_user(self, message: AddUser.Response, connection: ServerConnection):
+    async def _on_add_user(
+        self,
+        message: AddUser.Response,
+        connection: ServerConnection,
+    ):
+
         user = self.get_user_object(message.username)
         if message.exists:
             user.status = UserStatus(message.status)
@@ -382,7 +396,12 @@ class UserManager(BaseManager):
             user.country = message.country_code
 
     @on_message(GetUserStatus.Response)
-    async def _on_get_user_status(self, message: GetUserStatus.Response, connection: ServerConnection):
+    async def _on_get_user_status(
+        self,
+        message: GetUserStatus.Response,
+        connection: ServerConnection,
+    ):
+
         user = self.get_user_object(message.username)
 
         before = copy.deepcopy(user)
@@ -390,35 +409,32 @@ class UserManager(BaseManager):
         user.status = UserStatus(message.status)
         user.privileged = message.privileged
 
-        await self._event_bus.emit(
-            UserStatusUpdateEvent(
-                before=before,
-                current=user,
-                raw_message=message
-            )
-        )
+        await self._event_bus.emit(UserStatusUpdateEvent(before=before, current=user, raw_message=message))
 
     @on_message(GetUserStats.Response)
-    async def _on_get_user_stats(self, message: GetUserStats.Response, connection: ServerConnection):
+    async def _on_get_user_stats(
+        self,
+        message: GetUserStats.Response,
+        connection: ServerConnection,
+    ):
+
         user = self.get_user_object(message.username)
 
         before = copy.deepcopy(user)
 
         user.update_from_user_stats(message.user_stats)
 
-        await self._event_bus.emit(
-            UserStatsUpdateEvent(
-                before=before,
-                current=user,
-                raw_message=message
-            )
-        )
+        await self._event_bus.emit(UserStatsUpdateEvent(before=before, current=user, raw_message=message))
 
     @on_message(PeerUserInfoReply.Request)
-    async def _on_peer_user_info_reply(self, message: PeerUserInfoReply.Request, connection: PeerConnection):
+    async def _on_peer_user_info_reply(
+        self,
+        message: PeerUserInfoReply.Request,
+        connection: PeerConnection,
+    ):
+
         if not connection.username:
-            logger.warning(
-                "got PeerUserInfoReply for a connection that wasn't properly initialized")
+            logger.warning("got PeerUserInfoReply for a connection that wasn't properly initialized")
             return
 
         user = self.get_user_object(connection.username)
@@ -435,16 +451,15 @@ class UserManager(BaseManager):
         else:
             user.upload_permissions = UploadPermissions(message.upload_permissions)
 
-        await self._event_bus.emit(
-            UserInfoUpdateEvent(
-                before=before,
-                current=user,
-                raw_message=message
-            )
-        )
+        await self._event_bus.emit(UserInfoUpdateEvent(before=before, current=user, raw_message=message))
 
     @on_message(PeerSearchReply.Request)
-    async def _on_peer_search_reply(self, message: PeerSearchReply.Request, connection: PeerConnection):
+    async def _on_peer_search_reply(
+        self,
+        message: PeerSearchReply.Request,
+        connection: PeerConnection,
+    ):
+
         user = self.get_user_object(message.username)
         user.avg_speed = message.avg_speed
         user.queue_length = message.queue_size
@@ -466,10 +481,7 @@ class UserManager(BaseManager):
 
     async def _on_session_initialized(self, event: SessionInitializedEvent):
         self._session = event.session
-        await self._network.send_server_messages(
-            CheckPrivileges.Request(),
-            SetStatus.Request(UserStatus.ONLINE.value)
-        )
+        await self._network.send_server_messages(CheckPrivileges.Request(), SetStatus.Request(UserStatus.ONLINE.value))
         # Due to a bug in the protocol a GetUserStatus message for ourself is
         # never returned and it needs to be set manually
         self.get_self().status = UserStatus.ONLINE
@@ -501,7 +513,13 @@ class UserManager(BaseManager):
 class UserTrackingManager:
     """Keeps the user tracking state in sync with the server"""
 
-    def __init__(self, settings: Settings, event_bus: EventBus, network: Network):
+    def __init__(
+        self,
+        settings: Settings,
+        event_bus: EventBus,
+        network: Network,
+    ):
+
         self._settings: Settings = settings
         self._event_bus: EventBus = event_bus
         self._network: Network = network
@@ -511,8 +529,7 @@ class UserTrackingManager:
         self.register_listeners()
 
     def register_listeners(self):
-        self._event_bus.register(
-            ConnectionStateChangedEvent, self._on_state_changed)
+        self._event_bus.register(ConnectionStateChangedEvent, self._on_state_changed)
 
     def get_tracking_flags(self, username: str) -> TrackingFlag:
         """Returns current desired tracking flags of the user with given
@@ -525,15 +542,18 @@ class UserTrackingManager:
         return TrackingFlag(0)
 
     def get_tracking_state(self, username: str) -> TrackingState:
-        """Returns the current tracking state of the given user
-
-        """
+        """Returns the current tracking state of the given user"""
         if username in self._tracked_users:
             return self._tracked_users[username].state
 
         return TrackingState.UNTRACKED
 
-    def track_user(self, user: User, flag: TrackingFlag = TrackingFlag.REQUESTED) -> TrackingRequest:
+    def track_user(
+        self,
+        user: User,
+        flag: TrackingFlag = TrackingFlag.REQUESTED,
+    ) -> TrackingRequest:
+
         tracked_user = self._get_tracked_user_object(user)
 
         request = TrackingRequest(tracked_user.add_flag, flag)
@@ -541,7 +561,12 @@ class UserTrackingManager:
 
         return request
 
-    def untrack_user(self, user: User, flag: TrackingFlag = TrackingFlag.REQUESTED) -> Optional[TrackingRequest]:
+    def untrack_user(
+        self,
+        user: User,
+        flag: TrackingFlag = TrackingFlag.REQUESTED,
+    ) -> Optional[TrackingRequest]:
+
         if user.name not in self._tracked_users:
             return None
 
@@ -569,10 +594,7 @@ class UserTrackingManager:
                 # are multiple entries on the queue
                 if previous_flags != TrackingFlag(0):
                     await self._request_untracking(tracked_user)
-                    await self._set_tracking_state(
-                        tracked_user,
-                        TrackingState.UNTRACKED
-                    )
+                    await self._set_tracking_state(tracked_user, TrackingState.UNTRACKED)
 
                 # Only if the queue is empty can the user be removed from the
                 # tracked users and task ended. It's possible there's a request
@@ -588,22 +610,17 @@ class UserTrackingManager:
                 if retry_timeout:
                     logger.debug(
                         "failed to track user %s retrying in %d seconds. reason : %r",
-                        tracked_user.user.name, retry_timeout, retry_reason
+                        tracked_user.user.name,
+                        retry_timeout,
+                        retry_reason,
                     )
 
                     await self._set_tracking_state(
-                        tracked_user,
-                        TrackingState.RETRY_PENDING,
-                        message=response,
-                        retry_timeout=retry_timeout
+                        tracked_user, TrackingState.RETRY_PENDING, message=response, retry_timeout=retry_timeout
                     )
 
                 else:
-                    await self._set_tracking_state(
-                        tracked_user,
-                        TrackingState.TRACKED,
-                        message=response
-                    )
+                    await self._set_tracking_state(tracked_user, TrackingState.TRACKED, message=response)
 
             request.handled.set()
 
@@ -613,7 +630,9 @@ class UserTrackingManager:
         tracked_user.queue.put_nowait(request)
 
     async def _request_tracking(
-            self, tracked_user: TrackedUser) -> tuple[Optional[float], Optional[str], Optional[AddUser.Response]]:
+        self,
+        tracked_user: TrackedUser,
+    ) -> tuple[Optional[float], Optional[str], Optional[AddUser.Response]]:
 
         username = tracked_user.user.name
         try:
@@ -624,9 +643,7 @@ class UserTrackingManager:
 
         try:
             response = await self._network.wait_for_server_message(
-                AddUser.Response,
-                fields={'username': username},
-                timeout=10
+                AddUser.Response, fields={'username': username}, timeout=10
             )
 
         except TimeoutError:
@@ -646,15 +663,15 @@ class UserTrackingManager:
             await self._network.send_server_messages(RemoveUser.Request(username))
 
         except Exception as exc:
-            logger.debug(
-                "failed to send untracking request for user %s : %r",
-                username, exc
-            )
+            logger.debug("failed to send untracking request for user %s : %r", username, exc)
 
     async def _set_tracking_state(
-            self, tracked_user: TrackedUser, state: TrackingState,
-            message: Optional[AddUser.Response] = None,
-            retry_timeout: float = RETRY_TIMEOUT_NET_ERROR):
+        self,
+        tracked_user: TrackedUser,
+        state: TrackingState,
+        message: Optional[AddUser.Response] = None,
+        retry_timeout: float = RETRY_TIMEOUT_NET_ERROR,
+    ):
 
         tracked_user.state = state
 
@@ -662,20 +679,16 @@ class UserTrackingManager:
             # Cancelling probably shouldn't be necessary but just doing
             # it for safety
             await cancel_task(tracked_user.retry_task)
-            tracked_user.retry_task = asyncio.create_task(
-                self._request_retry(tracked_user, retry_timeout))
+            tracked_user.retry_task = asyncio.create_task(self._request_retry(tracked_user, retry_timeout))
 
         # Deprecated events
         if state == TrackingState.TRACKED:
-            await self._event_bus.emit(
-                UserTrackingEvent(tracked_user.user, message))  # type: ignore
+            await self._event_bus.emit(UserTrackingEvent(tracked_user.user, message))  # type: ignore
 
         elif state == TrackingState.UNTRACKED:
-            await self._event_bus.emit(
-                UserUntrackingEvent(tracked_user.user))
+            await self._event_bus.emit(UserUntrackingEvent(tracked_user.user))
 
-        await self._event_bus.emit(
-            UserTrackingStateChangedEvent(tracked_user.user, state, message))
+        await self._event_bus.emit(UserTrackingStateChangedEvent(tracked_user.user, state, message))
 
     def _get_tracked_user_object(self, user: User) -> TrackedUser:
         """Gets or creates a tracked user object"""
@@ -684,16 +697,19 @@ class UserTrackingManager:
 
         else:
             tracked_user = TrackedUser(user)
-            tracked_user.task = asyncio.create_task(
-                self._tracking_task(tracked_user))
-            tracked_user.task.add_done_callback(
-                partial(self._on_tracking_task_done, tracked_user))
+            tracked_user.task = asyncio.create_task(self._tracking_task(tracked_user))
+            tracked_user.task.add_done_callback(partial(self._on_tracking_task_done, tracked_user))
 
             self._tracked_users[user.name] = tracked_user
 
         return tracked_user
 
-    def _on_tracking_task_done(self, tracked_user: TrackedUser, task: asyncio.Task):
+    def _on_tracking_task_done(
+        self,
+        tracked_user: TrackedUser,
+        task: asyncio.Task,
+    ):
+
         try:
             task.result()
 
@@ -701,10 +717,7 @@ class UserTrackingManager:
             pass
 
         except Exception as exc:
-            logger.warning(
-                "unknown exception in tracking task for user %s : %r",
-                tracked_user.user.name, exc
-            )
+            logger.warning("unknown exception in tracking task for user %s : %r", tracked_user.user.name, exc)
 
         finally:
             self._tracked_users.pop(tracked_user.user.name, None)

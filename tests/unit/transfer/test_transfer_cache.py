@@ -46,7 +46,7 @@ def create_transfers() -> list[Transfer]:
 class TestTransferShelveCache:
     TRANSFERS = [
         Transfer('user0', '@abcdef\\file.mp3', TransferDirection.DOWNLOAD),
-        Transfer('user1', '@abcdef\\file.flac', TransferDirection.UPLOAD)
+        Transfer('user1', '@abcdef\\file.flac', TransferDirection.UPLOAD),
     ]
 
     def test_read(self, tmpdir: str):

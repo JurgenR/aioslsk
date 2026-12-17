@@ -139,16 +139,17 @@ def ticket_generator(initial: int = 1) -> Generator[int, None, None]:
 
 
 def remove_0_values(counter: Counter[str]):
-    recommendations_to_remove = [
-        key for key, value in counter.items() if value == 0
-    ]
+    recommendations_to_remove = [key for key, value in counter.items() if value == 0]
     for to_remove in recommendations_to_remove:
         del counter[to_remove]
 
 
-def on_message(message_class: type[MessageDataclass], require_user: bool = True):
-    """Decorator for methods listening to specific `MessageData` events
-    """
+def on_message(
+    message_class: type[MessageDataclass],
+    require_user: bool = True,
+):
+    """Decorator for methods listening to specific `MessageData` events"""
+
     def register(event_func):
         event_func._registered_message = message_class
         event_func._require_user = require_user
@@ -158,14 +159,16 @@ def on_message(message_class: type[MessageDataclass], require_user: bool = True)
 
 
 class MockServer:
-
     def __init__(
-            self, hostname: str = '0.0.0.0', ports: set[int] = {2416},
-            excluded_search_phrases: list[str] = DEFAULT_EXCLUDED_SEARCH_PHRASES,
-            potential_parent_interval: int = 0,
-            distributed_strategy_class: type[DistributedStrategy] = EveryoneRootStrategy,
-            settings: Optional[Settings] = None,
-            mock_variables: Optional[MockVariables] = None):
+        self,
+        hostname: str = '0.0.0.0',
+        ports: set[int] = {2416},
+        excluded_search_phrases: list[str] = DEFAULT_EXCLUDED_SEARCH_PHRASES,
+        potential_parent_interval: int = 0,
+        distributed_strategy_class: type[DistributedStrategy] = EveryoneRootStrategy,
+        settings: Optional[Settings] = None,
+        mock_variables: Optional[MockVariables] = None,
+    ):
 
         self.hostname: str = hostname
         self.ports: set[int] = ports
@@ -189,11 +192,13 @@ class MockServer:
 
         if potential_parent_interval > 0:
             self.distributed_parent_task = asyncio.create_task(
-                self.distributed_parent_job(interval=potential_parent_interval))
+                self.distributed_parent_job(interval=potential_parent_interval)
+            )
 
         if self.mock_variables.search_interval > 0:
             self.periodic_search_task = asyncio.create_task(
-                self.search_request_job(interval=self.mock_variables.search_interval))
+                self.search_request_job(interval=self.mock_variables.search_interval)
+            )
 
     def _create_distributed_strategy(self, strategy_cls: type[T]) -> T:
         return strategy_cls(self.settings, self.peers, self.distributed_tree)
@@ -215,11 +220,7 @@ class MockServer:
 
             message = PotentialParents.Response(
                 entries=[
-                    PotentialParent(
-                        pot_parent.user.name,
-                        pot_parent.hostname,
-                        pot_parent.user.port
-                    )
+                    PotentialParent(pot_parent.user.name, pot_parent.hostname, pot_parent.user.port)
                     for pot_parent in potential_parents
                 ]
             )
@@ -242,28 +243,19 @@ class MockServer:
 
             ticket = next(generator)
             message = ServerSearchRequest.Response(
-                0x03,
-                0x31,
-                'searching_user',
-                ticket,
-                f"dummy search request {ticket}"
+                0x03, 0x31, 'searching_user', ticket, f"dummy search request {ticket}"
             )
 
             await asyncio.gather(
-                *[peer.send_message(message) for peer in self.distributed_strategy.get_roots()],
-                return_exceptions=True
+                *[peer.send_message(message) for peer in self.distributed_strategy.get_roots()], return_exceptions=True
             )
 
     async def connect(self, start_serving: bool = False):
-        tasks = [
-            self.connect_port(port, start_serving)
-            for port in self.ports
-        ]
+        tasks = [self.connect_port(port, start_serving) for port in self.ports]
         await asyncio.gather(*tasks)
 
     async def connect_port(self, port: int, start_serving: bool = False):
-        logger.info(
-            f"open {self.hostname}:{port} : listening connection")
+        logger.info(f"open {self.hostname}:{port} : listening connection")
 
         connection = await asyncio.start_server(
             partial(self.accept_peer, port),
@@ -271,13 +263,12 @@ class MockServer:
             port,
             family=socket.AF_INET,
             start_serving=start_serving,
-            reuse_address=sys.platform != 'win32'
+            reuse_address=sys.platform != 'win32',
         )
         self.connections[port] = connection
 
     async def disconnect_peers(self):
-        await asyncio.gather(
-            *[peer.disconnect() for peer in self.peers], return_exceptions=True)
+        await asyncio.gather(*[peer.disconnect() for peer in self.peers], return_exceptions=True)
 
     async def disconnect(self):
         for port, connection in self.connections.items():
@@ -288,15 +279,20 @@ class MockServer:
                 await connection.wait_closed()
 
             except Exception as exc:
-                logger.warning(
-                    f"{self.hostname}:{port} : exception while disconnecting", exc_info=exc)
+                logger.warning(f"{self.hostname}:{port} : exception while disconnecting", exc_info=exc)
 
             finally:
                 logger.debug(f"{self.hostname}:{port} : disconnected")
 
         await self.disconnect_peers()
 
-    async def accept_peer(self, listening_port: int, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    async def accept_peer(
+        self,
+        listening_port: int,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ):
+
         hostname, port = writer.get_extra_info('peername')
         logger.debug(f"{self.hostname}:{listening_port} : accepted connection {hostname}:{port}")
 
@@ -378,12 +374,18 @@ class MockServer:
                     avg_speed=user.avg_speed,
                     uploads=user.uploads,
                     shared_file_count=user.shared_file_count,
-                    shared_folder_count=user.shared_folder_count
-                )
+                    shared_folder_count=user.shared_folder_count,
+                ),
             )
         )
 
-    async def send_search_request(self, username: str, sender: str, query: str, ticket: int):
+    async def send_search_request(
+        self,
+        username: str,
+        sender: str,
+        query: str,
+        ticket: int,
+    ):
         """This is a utility method for testing. This sends a
         :class:`.ServerSearchRequest` to a specific user
 
@@ -394,18 +396,15 @@ class MockServer:
         """
         peer = self.find_peer_by_name(username)
 
-        message = ServerSearchRequest.Response(
-            0x03,
-            0x31,
-            sender,
-            ticket,
-            query
-        )
+        message = ServerSearchRequest.Response(0x03, 0x31, sender, ticket, query)
 
         await peer.send_message(message)
 
     async def send_potential_parents(
-            self, username: str, potential_parents: list[str] = None):
+        self,
+        username: str,
+        potential_parents: list[str] = None,
+    ):
         """This is a utility method used for testing to send the potential
         parents to the peer with given username
 
@@ -430,25 +429,22 @@ class MockServer:
 
         message = PotentialParents.Response(
             entries=[
-                PotentialParent(
-                    username=pparent.user.name,
-                    ip=pparent.hostname,
-                    port=pparent.user.port
-                )
+                PotentialParent(username=pparent.user.name, ip=pparent.hostname, port=pparent.user.port)
                 for pparent in pparent_peers
             ]
         )
         await peer.send_message(message)
 
     async def send_private_message(
-            self, message: str, sender: str, receivers: list[str]):
+        self,
+        message: str,
+        sender: str,
+        receivers: list[str],
+    ):
         """Sends a private message to one or more users"""
 
         queued_message = QueuedPrivateMessage(
-            chat_id=next(self.chat_id_gen),
-            username=sender,
-            timestamp=int(time.time()),
-            message=message
+            chat_id=next(self.chat_id_gen), username=sender, timestamp=int(time.time()), message=message
         )
         protocol_message = queued_message.to_protocol_message(is_direct=True)
 
@@ -470,8 +466,7 @@ class MockServer:
     async def send_queued_private_messages(self, peer: Peer):
         """Sends all queued private messages to the peer"""
         for queued_message in peer.user.queued_private_messages:
-            await peer.send_message(
-                queued_message.to_protocol_message(is_direct=False))
+            await peer.send_message(queued_message.to_protocol_message(is_direct=False))
 
     def _create_room_list_message(self, user: User, min_users: int = 1):
         public_rooms: list[Room] = []
@@ -490,7 +485,6 @@ class MockServer:
                     private_rooms.append(room)
 
             elif room.status == RoomStatus.PUBLIC:
-
                 if len(room.joined_users) >= min_users:
                     public_rooms.append(room)
 
@@ -501,7 +495,7 @@ class MockServer:
             rooms_private_user_count=[len(room.joined_users) for room in private_rooms],
             rooms_private_owned=[room.name for room in private_rooms_owned],
             rooms_private_owned_user_count=[len(room.joined_users) for room in private_rooms_owned],
-            rooms_private_operated=[room.name for room in private_rooms_operated]
+            rooms_private_operated=[room.name for room in private_rooms_operated],
         )
 
     async def send_room_list(self, peer: Peer, min_users: int = 1):
@@ -510,9 +504,7 @@ class MockServer:
         :param min_users: Optional minimum amount of joined users for public
             rooms. Public rooms with less joined users will be filtered out
         """
-        await peer.send_message(
-            self._create_room_list_message(peer.user, min_users=min_users)
-        )
+        await peer.send_message(self._create_room_list_message(peer.user, min_users=min_users))
 
     async def send_room_list_update(self, user: User, min_users: int = 1):
         """Sends a user an updated room list
@@ -530,35 +522,32 @@ class MockServer:
         """
         peer = self.find_peer_by_name(user.name)
 
-        messages: list[MessageDataclass] = [
-            self._create_room_list_message(user, min_users=min_users)
-        ]
+        messages: list[MessageDataclass] = [self._create_room_list_message(user, min_users=min_users)]
 
         # Following is done in 2 loops deliberatly to keep order of messages
         # PrivateRoomMembers (excludes owner, includes operators)
         user_private_rooms = self.get_user_private_rooms(user)
         for room in user_private_rooms:
             messages.append(
-                PrivateRoomMembers.Response(
-                    room=room.name,
-                    usernames=[member.name for member in room.members]
-                )
+                PrivateRoomMembers.Response(room=room.name, usernames=[member.name for member in room.members])
             )
 
         # RoomOperators (only operators)
         for room in user_private_rooms:
             messages.append(
-                PrivateRoomOperators.Response(
-                    room=room.name,
-                    usernames=[operator.name for operator in room.operators]
-                )
+                PrivateRoomOperators.Response(room=room.name, usernames=[operator.name for operator in room.operators])
             )
 
         for message in messages:
             await peer.send_message(message)
 
     @on_message(ExactFileSearch.Request)
-    async def on_exact_file_search(self, message: ExactFileSearch.Request, peer: Peer):
+    async def on_exact_file_search(
+        self,
+        message: ExactFileSearch.Request,
+        peer: Peer,
+    ):
+
         pass
 
     @on_message(Login.Request, require_user=False)
@@ -569,23 +558,13 @@ class MockServer:
 
         # Check if username entered is valid
         if not message.username:
-            await peer.send_message(
-                Login.Response(
-                    success=False,
-                    reason='INVALIDUSERNAME'
-                )
-            )
+            await peer.send_message(Login.Response(success=False, reason='INVALIDUSERNAME'))
             return
 
         # Check if we have a user, if so check the password
         user = self.find_user_by_name(message.username)
         if user and message.password != user.password:
-            await peer.send_message(
-                Login.Response(
-                    success=False,
-                    reason='INVALIDPASS'
-                )
-            )
+            await peer.send_message(Login.Response(success=False, reason='INVALIDPASS'))
             return
 
         # Create a new user if we did not have it yet
@@ -595,7 +574,7 @@ class MockServer:
                 password=message.password,
                 # Assign default values for testing
                 avg_speed=self.mock_variables.upload_speed,
-                uploads=int(self.mock_variables.upload_speed * 0.05)
+                uploads=int(self.mock_variables.upload_speed * 0.05),
             )
             self.users.append(user)
 
@@ -620,7 +599,7 @@ class MockServer:
                 greeting='',
                 ip=peer.hostname,
                 md5hash=calc_md5(message.password),
-                privileged=user.privileged
+                privileged=user.privileged,
             )
         )
 
@@ -629,18 +608,12 @@ class MockServer:
         # users after login. Ignoring for now since there won't be much rooms
         # during testing
         await self.send_queued_private_messages(peer)
-        await self.send_room_list_update(
-            user, min_users=self.settings.min_room_users_initial)
-        await peer.send_message(
-            ParentMinSpeed.Response(self.settings.parent_min_speed))
-        await peer.send_message(
-            ParentSpeedRatio.Response(self.settings.parent_speed_ratio))
-        await peer.send_message(
-            WishlistInterval.Response(self.settings.wishlist_interval))
-        await peer.send_message(
-            PrivilegedUsers.Response([user.name for user in self.users if user.privileged]))
-        await peer.send_message(
-            ExcludedSearchPhrases.Response(self.excluded_search_phrases))
+        await self.send_room_list_update(user, min_users=self.settings.min_room_users_initial)
+        await peer.send_message(ParentMinSpeed.Response(self.settings.parent_min_speed))
+        await peer.send_message(ParentSpeedRatio.Response(self.settings.parent_speed_ratio))
+        await peer.send_message(WishlistInterval.Response(self.settings.wishlist_interval))
+        await peer.send_message(PrivilegedUsers.Response([user.name for user in self.users if user.privileged]))
+        await peer.send_message(ExcludedSearchPhrases.Response(self.excluded_search_phrases))
 
     @on_message(SetListenPort.Request)
     async def on_listen_port(self, message: SetListenPort.Request, peer: Peer):
@@ -648,15 +621,17 @@ class MockServer:
         peer.user.obfuscated_port = message.obfuscated_port
 
     @on_message(CheckPrivileges.Request)
-    async def on_check_privileges(self, message: CheckPrivileges.Request, peer: Peer):
-        await peer.send_message(CheckPrivileges.Response(
-            peer.user.privileges_time_left
-        ))
+    async def on_check_privileges(
+        self,
+        message: CheckPrivileges.Request,
+        peer: Peer,
+    ):
+
+        await peer.send_message(CheckPrivileges.Response(peer.user.privileges_time_left))
 
     @on_message(RoomList.Request)
     async def on_room_list(self, message: RoomList.Request, peer: Peer):
-        await self.send_room_list(
-            peer, min_users=self.settings.min_room_users)
+        await self.send_room_list(peer, min_users=self.settings.min_room_users)
 
     @on_message(AddUser.Request)
     async def on_add_user(self, message: AddUser.Request, peer: Peer):
@@ -680,22 +655,21 @@ class MockServer:
                         avg_speed=user.avg_speed,
                         uploads=user.uploads,
                         shared_file_count=user.shared_file_count,
-                        shared_folder_count=user.shared_folder_count
+                        shared_folder_count=user.shared_folder_count,
                     ),
-                    country_code=user.country
+                    country_code=user.country,
                 )
             )
 
         else:
-            await peer.send_message(
-                AddUser.Response(
-                    message.username,
-                    exists=False
-                )
-            )
+            await peer.send_message(AddUser.Response(message.username, exists=False))
 
     @on_message(PrivateChatMessageUsers.Request)
-    async def on_private_chat_message_users(self, message: PrivateChatMessageUsers.Request, peer: Peer):
+    async def on_private_chat_message_users(
+        self,
+        message: PrivateChatMessageUsers.Request,
+        peer: Peer,
+    ):
         """User sends a private message to multiple users
 
         TODO: Check if message is sent multiple times if username is provided
@@ -703,7 +677,6 @@ class MockServer:
         """
         receivers = []
         for username in message.usernames:
-
             # Skip users in the list that do not exist
             if (user_receiver := self.find_user_by_name(username)) is None:
                 continue
@@ -715,28 +688,27 @@ class MockServer:
 
             receivers.append(username)
 
-        await self.send_private_message(
-            message=message.message,
-            sender=peer.user.name,
-            receivers=receivers
-        )
+        await self.send_private_message(message=message.message, sender=peer.user.name, receivers=receivers)
 
     @on_message(PrivateChatMessage.Request)
-    async def on_chat_private_message(self, message: PrivateChatMessage.Request, peer: Peer):
+    async def on_chat_private_message(
+        self,
+        message: PrivateChatMessage.Request,
+        peer: Peer,
+    ):
         """User sends a private message to a another user"""
         # Do nothing when sending to a user that does not exist
         if self.find_user_by_name(message.username) is None:
             return
 
-        await self.send_private_message(
-            message=message.message,
-            sender=peer.user.name,
-            receivers=[message.username]
-        )
+        await self.send_private_message(message=message.message, sender=peer.user.name, receivers=[message.username])
 
     @on_message(PrivateChatMessageAck.Request)
     async def on_chat_private_message_ack(
-        self, message: PrivateChatMessageAck.Request, peer: Peer):
+        self,
+        message: PrivateChatMessageAck.Request,
+        peer: Peer,
+    ):
 
         to_remove = []
         for queued_message in peer.user.queued_private_messages:
@@ -744,23 +716,23 @@ class MockServer:
                 to_remove.append(queued_message)
 
         peer.user.queued_private_messages = [
-            queued_pmessage for queued_pmessage in peer.user.queued_private_messages
-            if queued_pmessage not in to_remove
+            queued_pmessage for queued_pmessage in peer.user.queued_private_messages if queued_pmessage not in to_remove
         ]
 
     @on_message(RoomChatMessage.Request)
-    async def on_chat_room_message(self, message: RoomChatMessage.Request, peer: Peer):
+    async def on_chat_room_message(
+        self,
+        message: RoomChatMessage.Request,
+        peer: Peer,
+    ):
+
         if (room := self.find_room_by_name(message.room)) is None:
             return
 
         if peer.user not in room.joined_users:
             return
 
-        room_message = RoomChatMessage.Response(
-            room=room.name,
-            username=peer.user.name,
-            message=message.message
-        )
+        room_message = RoomChatMessage.Response(room=room.name, username=peer.user.name, message=message.message)
 
         # Send to joined users
         room_futures = []
@@ -775,9 +747,7 @@ class MockServer:
         public_futures = []
         if room.status == RoomStatus.PUBLIC:
             public_message = PublicChatMessage.Response(
-                room=room.name,
-                username=peer.user.name,
-                message=message.message
+                room=room.name, username=peer.user.name, message=message.message
             )
             for peer in self.get_valid_peers():
                 if peer.user.enable_public_chat:
@@ -797,26 +767,28 @@ class MockServer:
             del peer.user.added_users[message.username]
 
     @on_message(GetUserStatus.Request)
-    async def on_get_user_status(self, message: GetUserStatus.Request, peer: Peer):
+    async def on_get_user_status(
+        self,
+        message: GetUserStatus.Request,
+        peer: Peer,
+    ):
+
         if (user := self.find_user_by_name(message.username)) is not None:
             await peer.send_message(
-                GetUserStatus.Response(
-                    username=message.username,
-                    status=user.status.value,
-                    privileged=user.privileged
-                )
+                GetUserStatus.Response(username=message.username, status=user.status.value, privileged=user.privileged)
             )
         else:
             await peer.send_message(
-                GetUserStatus.Response(
-                    username=message.username,
-                    status=UserStatus.OFFLINE.value,
-                    privileged=False
-                )
+                GetUserStatus.Response(username=message.username, status=UserStatus.OFFLINE.value, privileged=False)
             )
 
     @on_message(GetUserStats.Request)
-    async def on_get_user_stats(self, message: GetUserStats.Request, peer: Peer):
+    async def on_get_user_stats(
+        self,
+        message: GetUserStats.Request,
+        peer: Peer,
+    ):
+
         if (user := self.find_user_by_name(message.username)) is not None:
             await peer.send_message(
                 GetUserStats.Response(
@@ -825,25 +797,25 @@ class MockServer:
                         avg_speed=user.avg_speed,
                         uploads=user.uploads,
                         shared_file_count=user.shared_file_count,
-                        shared_folder_count=user.shared_folder_count
-                    )
+                        shared_folder_count=user.shared_folder_count,
+                    ),
                 )
             )
         else:
             await peer.send_message(
                 GetUserStats.Response(
                     username=message.username,
-                    user_stats=UserStats(
-                        avg_speed=0,
-                        uploads=0,
-                        shared_file_count=0,
-                        shared_folder_count=0
-                    )
+                    user_stats=UserStats(avg_speed=0, uploads=0, shared_file_count=0, shared_folder_count=0),
                 )
             )
 
     @on_message(SharedFoldersFiles.Request)
-    async def on_shared_folders_files(self, message: SharedFoldersFiles.Request, peer: Peer):
+    async def on_shared_folders_files(
+        self,
+        message: SharedFoldersFiles.Request,
+        peer: Peer,
+    ):
+
         peer.user.shared_folder_count = message.shared_folder_count
         peer.user.shared_file_count = message.shared_file_count
 
@@ -861,7 +833,11 @@ class MockServer:
         await self.send_status_update(peer.user)
 
     @on_message(GetPeerAddress.Request)
-    async def on_get_peer_address(self, message: GetPeerAddress.Request, peer: Peer):
+    async def on_get_peer_address(
+        self,
+        message: GetPeerAddress.Request,
+        peer: Peer,
+    ):
 
         other_peer = self.find_peer_by_name(message.username)
 
@@ -872,22 +848,23 @@ class MockServer:
                     other_peer.hostname,
                     port=other_peer.user.port,
                     obfuscated_port_amount=1 if other_peer.user.obfuscated_port else 0,
-                    obfuscated_port=other_peer.user.obfuscated_port
+                    obfuscated_port=other_peer.user.obfuscated_port,
                 )
             )
         else:
             await peer.send_message(
                 GetPeerAddress.Response(
-                    message.username,
-                    '0.0.0.0',
-                    port=0,
-                    obfuscated_port_amount=0,
-                    obfuscated_port=0
+                    message.username, '0.0.0.0', port=0, obfuscated_port_amount=0, obfuscated_port=0
                 )
             )
 
     @on_message(ConnectToPeer.Request)
-    async def on_connect_to_peer(self, message: ConnectToPeer.Request, peer: Peer):
+    async def on_connect_to_peer(
+        self,
+        message: ConnectToPeer.Request,
+        peer: Peer,
+    ):
+
         # Tell the target peer defined in the message to connect to the peer
         # sending the message
         if (target_peer := self.find_peer_by_name(message.username)) is not None:
@@ -900,16 +877,12 @@ class MockServer:
                     port=peer.user.port,
                     obfuscated_port_amount=1 if peer.user.obfuscated_port else 0,
                     obfuscated_port=peer.user.obfuscated_port,
-                    privileged=peer.user.privileged
+                    privileged=peer.user.privileged,
                 )
             )
 
         else:
-            await peer.send_message(
-                CannotConnect.Response(
-                    ticket=message.ticket
-                )
-            )
+            await peer.send_message(CannotConnect.Response(ticket=message.ticket))
 
     @on_message(BranchLevel.Request)
     async def on_branch_level(self, message: BranchLevel.Request, peer: Peer):
@@ -928,13 +901,14 @@ class MockServer:
         self.distributed_tree[peer.user.name].child_depth = message.depth
 
     @on_message(CannotConnect.Request)
-    async def on_cannot_connect(self, message: CannotConnect.Request, peer: Peer):
+    async def on_cannot_connect(
+        self,
+        message: CannotConnect.Request,
+        peer: Peer,
+    ):
+
         if (peer := self.find_peer_by_name(message.username)) is not None:
-            await peer.send_message(
-                CannotConnect.Response(
-                    ticket=message.ticket
-                )
-            )
+            await peer.send_message(CannotConnect.Response(ticket=message.ticket))
 
     @on_message(RoomSearch.Request)
     async def on_room_search(self, message: RoomSearch.Request, peer: Peer):
@@ -955,11 +929,7 @@ class MockServer:
         if peer.user not in room.all_members:
             return
 
-        response = FileSearch.Response(
-            username=peer.user.name,
-            ticket=message.ticket,
-            query=message.query
-        )
+        response = FileSearch.Response(username=peer.user.name, ticket=message.ticket, query=message.query)
 
         await self.notify_room_joined_users(room, response)
 
@@ -980,37 +950,33 @@ class MockServer:
             return
 
         await recv_peer.send_message(
-            FileSearch.Response(
-                username=peer.user.name,
-                ticket=message.ticket,
-                query=message.query
-            )
+            FileSearch.Response(username=peer.user.name, ticket=message.ticket, query=message.query)
         )
 
     @on_message(FileSearch.Request)
     async def on_file_search(self, message: FileSearch.Request, peer: Peer):
-        response = ServerSearchRequest.Response(
-            0x03,
-            0x31,
-            peer.user.name,
-            message.ticket,
-            message.query
-        )
+        response = ServerSearchRequest.Response(0x03, 0x31, peer.user.name, message.ticket, message.query)
 
         await asyncio.gather(
-            *[peer.send_message(response) for peer in self.distributed_strategy.get_roots()],
-            return_exceptions=True
+            *[peer.send_message(response) for peer in self.distributed_strategy.get_roots()], return_exceptions=True
         )
 
     @on_message(GetRelatedSearches.Request)
-    async def on_get_related_searches(self, message: GetRelatedSearches.Request, peer: Peer):
-        await peer.send_message(GetRelatedSearches.Response(
-            message.query,
-            related_searches=[]
-        ))
+    async def on_get_related_searches(
+        self,
+        message: GetRelatedSearches.Request,
+        peer: Peer,
+    ):
+
+        await peer.send_message(GetRelatedSearches.Response(message.query, related_searches=[]))
 
     @on_message(SetRoomTicker.Request)
-    async def on_room_ticker_set(self, message: SetRoomTicker.Request, peer: Peer):
+    async def on_room_ticker_set(
+        self,
+        message: SetRoomTicker.Request,
+        peer: Peer,
+    ):
+
         if (room := self.find_room_by_name(message.room)) is None:
             return
 
@@ -1023,26 +989,23 @@ class MockServer:
         # Remove the ticker if user had a ticker set
         if peer.user.name in room.tickers:
             del room.tickers[peer.user.name]
-            remove_message = RoomTickerRemoved.Response(
-                room=room.name,
-                username=peer.user.name
-            )
+            remove_message = RoomTickerRemoved.Response(room=room.name, username=peer.user.name)
             await self.notify_room_joined_users(room, remove_message)
 
         # Only set the ticker if it was not an empty string (pure spaces is fine)
         if message.ticker:
             room.tickers[peer.user.name] = message.ticker
 
-            add_message = RoomTickerAdded.Response(
-                room=room.name,
-                username=peer.user.name,
-                ticker=message.ticker
-            )
+            add_message = RoomTickerAdded.Response(room=room.name, username=peer.user.name, ticker=message.ticker)
 
         await self.notify_room_joined_users(room, add_message)
 
     @on_message(GetGlobalRecommendations.Request)
-    async def on_get_global_recommendations(self, message: GetGlobalRecommendations.Request, peer: Peer):
+    async def on_get_global_recommendations(
+        self,
+        message: GetGlobalRecommendations.Request,
+        peer: Peer,
+    ):
         """
         Recommendations are sorted from highest to lowest
         Recommendations with the same score are not sorted alphabetically
@@ -1055,26 +1018,26 @@ class MockServer:
         """
         rec_counter = self.get_global_recommendations()
         recommendations = [
-            Recommendation(rec, score)
-            for rec, score in rec_counter.most_common(MAX_GLOBAL_RECOMMENDATIONS)
+            Recommendation(rec, score) for rec, score in rec_counter.most_common(MAX_GLOBAL_RECOMMENDATIONS)
         ]
         unrecommendations = [
             Recommendation(rec, score)
-            for rec, score in rec_counter.most_common()[:-MAX_GLOBAL_RECOMMENDATIONS-1:-1]
+            for rec, score in rec_counter.most_common()[: -MAX_GLOBAL_RECOMMENDATIONS - 1 : -1]
         ]
 
         recommendations.sort(key=lambda rec: rec.score, reverse=False)
         unrecommendations.sort(key=lambda rec: rec.score, reverse=True)
 
         await peer.send_message(
-            GetGlobalRecommendations.Response(
-                recommendations=recommendations,
-                unrecommendations=unrecommendations
-            )
+            GetGlobalRecommendations.Response(recommendations=recommendations, unrecommendations=unrecommendations)
         )
 
     @on_message(GetRecommendations.Request)
-    async def on_get_recommendations(self, message: GetRecommendations.Request, peer: Peer):
+    async def on_get_recommendations(
+        self,
+        message: GetRecommendations.Request,
+        peer: Peer,
+    ):
         """The following implementation makes a lot of assumptions based on some
         small tests:
 
@@ -1087,27 +1050,24 @@ class MockServer:
 
         """
         rec_counter = self.get_recommendations_for_user(peer.user)
-        recommendations = [
-            Recommendation(rec, score)
-            for rec, score in rec_counter.most_common(MAX_RECOMMENDATIONS)
-        ]
+        recommendations = [Recommendation(rec, score) for rec, score in rec_counter.most_common(MAX_RECOMMENDATIONS)]
         unrecommendations = [
-            Recommendation(rec, score)
-            for rec, score in rec_counter.most_common()[:-MAX_RECOMMENDATIONS-1:-1]
+            Recommendation(rec, score) for rec, score in rec_counter.most_common()[: -MAX_RECOMMENDATIONS - 1 : -1]
         ]
 
         recommendations.sort(key=lambda rec: rec.score, reverse=False)
         unrecommendations.sort(key=lambda rec: rec.score, reverse=True)
 
         await peer.send_message(
-            GetRecommendations.Response(
-                recommendations=recommendations,
-                unrecommendations=unrecommendations
-            )
+            GetRecommendations.Response(recommendations=recommendations, unrecommendations=unrecommendations)
         )
 
     @on_message(GetItemRecommendations.Request)
-    async def on_get_item_recommendations(self, message: GetItemRecommendations.Request, peer: Peer):
+    async def on_get_item_recommendations(
+        self,
+        message: GetItemRecommendations.Request,
+        peer: Peer,
+    ):
         """
         * Excludes the item itself
         * Includes the interests of the user
@@ -1124,15 +1084,14 @@ class MockServer:
 
         recommendations.sort(key=lambda rec: rec.score, reverse=False)
 
-        await peer.send_message(
-            GetItemRecommendations.Response(
-                item=message.item,
-                recommendations=recommendations
-            )
-        )
+        await peer.send_message(GetItemRecommendations.Response(item=message.item, recommendations=recommendations))
 
     @on_message(GetItemSimilarUsers.Request)
-    async def on_get_item_similar_users(self, message: GetItemSimilarUsers.Request, peer: Peer):
+    async def on_get_item_similar_users(
+        self,
+        message: GetItemSimilarUsers.Request,
+        peer: Peer,
+    ):
         """
         Behaviour:
         * Includes self
@@ -1146,14 +1105,15 @@ class MockServer:
                 similar_users.append(other_peer.user.name)
 
         await peer.send_message(
-            GetItemSimilarUsers.Response(
-                message.item,
-                usernames=[similar_user for similar_user in similar_users]
-            )
+            GetItemSimilarUsers.Response(message.item, usernames=[similar_user for similar_user in similar_users])
         )
 
     @on_message(GetSimilarUsers.Request)
-    async def on_get_similar_users(self, message: GetSimilarUsers.Request, peer: Peer):
+    async def on_get_similar_users(
+        self,
+        message: GetSimilarUsers.Request,
+        peer: Peer,
+    ):
         """
         Behaviour:
         * Only online / away users
@@ -1172,19 +1132,25 @@ class MockServer:
 
             overlap = peer.user.interests.intersection(other_peer.user.interests)
             if overlap:
-                similar_users.append((other_peer.user.name, len(overlap), ))
+                similar_users.append(
+                    (
+                        other_peer.user.name,
+                        len(overlap),
+                    )
+                )
 
         await peer.send_message(
             GetSimilarUsers.Response(
-                users=[
-                    SimilarUser(similar_user, overlap_amount)
-                    for similar_user, overlap_amount in similar_users
-                ]
+                users=[SimilarUser(similar_user, overlap_amount) for similar_user, overlap_amount in similar_users]
             )
         )
 
     @on_message(GetUserInterests.Request)
-    async def on_get_user_interests(self, message: GetUserInterests.Request, peer: Peer):
+    async def on_get_user_interests(
+        self,
+        message: GetUserInterests.Request,
+        peer: Peer,
+    ):
         """
         Behaviour:
         * Empty string is accepted
@@ -1196,17 +1162,13 @@ class MockServer:
                 GetUserInterests.Response(
                     username=message.username,
                     interests=list(user.interests),
-                    hated_interests=list(user.hated_interests)
+                    hated_interests=list(user.hated_interests),
                 )
             )
 
         else:
             await peer.send_message(
-                GetUserInterests.Response(
-                    username=message.username,
-                    interests=[],
-                    hated_interests=[]
-                )
+                GetUserInterests.Response(username=message.username, interests=[], hated_interests=[])
             )
 
     @on_message(AddInterest.Request)
@@ -1223,7 +1185,11 @@ class MockServer:
         peer.user.interests.add(message.interest)
 
     @on_message(RemoveInterest.Request)
-    async def on_remove_interest(self, message: RemoveInterest.Request, peer: Peer):
+    async def on_remove_interest(
+        self,
+        message: RemoveInterest.Request,
+        peer: Peer,
+    ):
         """
         Behaviour:
         * Returns nothing when accepted
@@ -1235,39 +1201,79 @@ class MockServer:
         peer.user.interests.discard(message.interest)
 
     @on_message(AddHatedInterest.Request)
-    async def on_add_hated_interest(self, message: AddHatedInterest.Request, peer: Peer):
+    async def on_add_hated_interest(
+        self,
+        message: AddHatedInterest.Request,
+        peer: Peer,
+    ):
+
         peer.user.hated_interests.add(message.hated_interest)
 
     @on_message(RemoveHatedInterest.Request)
-    async def on_remove_hated_interest(self, message: RemoveHatedInterest.Request, peer: Peer):
+    async def on_remove_hated_interest(
+        self,
+        message: RemoveHatedInterest.Request,
+        peer: Peer,
+    ):
+
         peer.user.hated_interests.discard(message.hated_interest)
 
     @on_message(SendUploadSpeed.Request)
-    async def on_send_upload_speed(self, message: SendUploadSpeed.Request, peer: Peer):
+    async def on_send_upload_speed(
+        self,
+        message: SendUploadSpeed.Request,
+        peer: Peer,
+    ):
+
         new_speed = (peer.user.avg_speed * peer.user.uploads) + message.speed
-        new_speed /= (peer.user.uploads + 1)
+        new_speed /= peer.user.uploads + 1
         peer.user.avg_speed = int(new_speed)
 
         peer.user.uploads += 1
 
     @on_message(TogglePrivateRoomInvites.Request)
-    async def on_toggle_private_rooms(self, message: TogglePrivateRoomInvites.Request, peer: Peer):
+    async def on_toggle_private_rooms(
+        self,
+        message: TogglePrivateRoomInvites.Request,
+        peer: Peer,
+    ):
+
         peer.user.enable_private_rooms = message.enable
 
     @on_message(ToggleParentSearch.Request)
-    async def on_toggle_parent_search(self, message: ToggleParentSearch.Request, peer: Peer):
+    async def on_toggle_parent_search(
+        self,
+        message: ToggleParentSearch.Request,
+        peer: Peer,
+    ):
+
         peer.user.enable_parent_search = message.enable
 
     @on_message(AcceptChildren.Request)
-    async def on_accept_children(self, message: AcceptChildren.Request, peer: Peer):
+    async def on_accept_children(
+        self,
+        message: AcceptChildren.Request,
+        peer: Peer,
+    ):
+
         peer.user.accept_children = message.accept
 
     @on_message(EnablePublicChat.Request)
-    async def on_chat_enable_public(self, message: EnablePublicChat.Request, peer: Peer):
+    async def on_chat_enable_public(
+        self,
+        message: EnablePublicChat.Request,
+        peer: Peer,
+    ):
+
         peer.user.enable_public_chat = True
 
     @on_message(DisablePublicChat.Request)
-    async def on_chat_disable_public(self, message: DisablePublicChat.Request, peer: Peer):
+    async def on_chat_disable_public(
+        self,
+        message: DisablePublicChat.Request,
+        peer: Peer,
+    ):
+
         peer.user.enable_public_chat = False
 
     @on_message(Ping.Request)
@@ -1277,28 +1283,16 @@ class MockServer:
     @on_message(JoinRoom.Request)
     async def on_join_room(self, message: JoinRoom.Request, peer: Peer):
         if not message.room:
-            await self.send_admin_message(
-                AdminMessage.ROOM_CANNOT_CREATE_EMPTY,
-                peer
-            )
+            await self.send_admin_message(AdminMessage.ROOM_CANNOT_CREATE_EMPTY, peer)
             return
         elif not message.room.strip() == message.room:
-            await self.send_admin_message(
-                AdminMessage.ROOM_CANNOT_CREATE_SPACES.format(message.room),
-                peer
-            )
+            await self.send_admin_message(AdminMessage.ROOM_CANNOT_CREATE_SPACES.format(message.room), peer)
             return
         elif re.match(r'.*[\s]{2,}.*', message.room) is not None:
-            await self.send_admin_message(
-                AdminMessage.ROOM_CANNOT_CREATE_SPACES_MULTIPLE.format(message.room),
-                peer
-            )
+            await self.send_admin_message(AdminMessage.ROOM_CANNOT_CREATE_SPACES_MULTIPLE.format(message.room), peer)
             return
         elif not message.room.isascii():
-            await self.send_admin_message(
-                AdminMessage.ROOM_CANNOT_CREATE_INVALID_CHARACTERS.format(message.room),
-                peer
-            )
+            await self.send_admin_message(AdminMessage.ROOM_CANNOT_CREATE_INVALID_CHARACTERS.format(message.room), peer)
             return
 
         existing_room = self.find_room_by_name(message.room)
@@ -1307,20 +1301,13 @@ class MockServer:
         is_private = bool(message.is_private)
 
         if room.status == RoomStatus.PRIVATE:
-
             # Check if the user is a member and can join
             if not existing_room.can_join(peer.user):
-                await peer.send_message(
-                    CannotCreateRoom.Response(message.room)
-                )
-                await self.send_admin_message(
-                    AdminMessage.ROOM_CANNOT_ENTER_PRIVATE_ROOM.format(message.room),
-                    peer
-                )
+                await peer.send_message(CannotCreateRoom.Response(message.room))
+                await self.send_admin_message(AdminMessage.ROOM_CANNOT_ENTER_PRIVATE_ROOM.format(message.room), peer)
                 return
 
         elif room.status == RoomStatus.PUBLIC:
-
             # User request to join a room: regardless on whether he requested
             # it as private or not, the room should be joined if it is a public
             # room
@@ -1332,10 +1319,7 @@ class MockServer:
                 # registered as public. This results in simply a warning and
                 # joining the room anyway
 
-                await self.send_admin_message(
-                    AdminMessage.ROOM_CANNOT_CREATE_PUBLIC.format(message.room),
-                    peer
-                )
+                await self.send_admin_message(AdminMessage.ROOM_CANNOT_CREATE_PUBLIC.format(message.room), peer)
 
             else:
                 # Unclaimed or non-existent room
@@ -1345,8 +1329,7 @@ class MockServer:
                     self.rooms.append(room)
 
                 if is_private:
-                    await self.send_room_list_update(
-                        peer.user, self.settings.min_room_users)
+                    await self.send_room_list_update(peer.user, self.settings.min_room_users)
 
         # Join the user to the room
         if peer.user not in room.joined_users:
@@ -1360,7 +1343,12 @@ class MockServer:
                 await self.leave_room(room, peer)
 
     @on_message(PrivateRoomDropMembership.Request)
-    async def on_private_room_drop_membership(self, message: PrivateRoomDropMembership.Request, peer: Peer):
+    async def on_private_room_drop_membership(
+        self,
+        message: PrivateRoomDropMembership.Request,
+        peer: Peer,
+    ):
+
         room = self.find_room_by_name(message.room)
 
         if not room:
@@ -1373,7 +1361,12 @@ class MockServer:
             await self.revoke_operator(room, peer.user)
 
     @on_message(PrivateRoomDropOwnership.Request)
-    async def on_private_room_drop_ownership(self, message: PrivateRoomDropOwnership.Request, peer: Peer):
+    async def on_private_room_drop_ownership(
+        self,
+        message: PrivateRoomDropOwnership.Request,
+        peer: Peer,
+    ):
+
         room = self.find_room_by_name(message.room)
 
         if not room:
@@ -1407,7 +1400,12 @@ class MockServer:
             await self.revoke_membership(room, member)
 
     @on_message(PrivateRoomGrantMembership.Request)
-    async def on_private_room_grant_membership(self, message: PrivateRoomGrantMembership.Request, peer: Peer):
+    async def on_private_room_grant_membership(
+        self,
+        message: PrivateRoomGrantMembership.Request,
+        peer: Peer,
+    ):
+
         room = self.find_room_by_name(message.room)
         user = self.find_user_by_name(message.username)
         peer_to_add = self.find_peer_by_name(message.username)
@@ -1424,44 +1422,40 @@ class MockServer:
             return
 
         if not user or user.status == UserStatus.OFFLINE:
-            await self.send_admin_message(
-                AdminMessage.PRIVATE_ROOM_ADD_USER_OFFLINE.format(message.username),
-                peer
-            )
+            await self.send_admin_message(AdminMessage.PRIVATE_ROOM_ADD_USER_OFFLINE.format(message.username), peer)
             return
 
         if not peer_to_add:
-            await self.send_admin_message(
-                AdminMessage.PRIVATE_ROOM_ADD_USER_OFFLINE.format(message.username),
-                peer
-            )
+            await self.send_admin_message(AdminMessage.PRIVATE_ROOM_ADD_USER_OFFLINE.format(message.username), peer)
             return
 
         if not user.enable_private_rooms:
             await self.send_admin_message(
-                AdminMessage.PRIVATE_ROOM_ADD_USER_NOT_ACCEPTING_INVITES.format(message.username),
-                peer
+                AdminMessage.PRIVATE_ROOM_ADD_USER_NOT_ACCEPTING_INVITES.format(message.username), peer
             )
             return
 
         if room.owner.name == message.username:
             await self.send_admin_message(
-                AdminMessage.PRIVATE_ROOM_ADD_USER_IS_OWNER.format(message.username, message.room),
-                peer
+                AdminMessage.PRIVATE_ROOM_ADD_USER_IS_OWNER.format(message.username, message.room), peer
             )
             return
 
         if user in room.members:
             await self.send_admin_message(
-                AdminMessage.PRIVATE_ROOM_ADD_USER_ALREADY_MEMBER.format(message.username, message.room),
-                peer
+                AdminMessage.PRIVATE_ROOM_ADD_USER_ALREADY_MEMBER.format(message.username, message.room), peer
             )
             return
 
         await self.grant_membership(room, user, peer.user)
 
     @on_message(PrivateRoomRevokeMembership.Request)
-    async def on_private_room_revoke_membership(self, message: PrivateRoomRevokeMembership.Request, peer: Peer):
+    async def on_private_room_revoke_membership(
+        self,
+        message: PrivateRoomRevokeMembership.Request,
+        peer: Peer,
+    ):
+
         room = self.find_room_by_name(message.room)
         user = self.find_user_by_name(message.username)
 
@@ -1483,7 +1477,12 @@ class MockServer:
         await self.revoke_membership(room, user)
 
     @on_message(PrivateRoomGrantOperator.Request)
-    async def on_private_room_grant_operator(self, message: PrivateRoomGrantOperator.Request, peer: Peer):
+    async def on_private_room_grant_operator(
+        self,
+        message: PrivateRoomGrantOperator.Request,
+        peer: Peer,
+    ):
+
         room = self.find_room_by_name(message.room)
         user = self.find_user_by_name(message.username)
         peer_to_add = self.find_peer_by_name(message.username)
@@ -1495,17 +1494,11 @@ class MockServer:
             return
 
         if not user or user.status == UserStatus.OFFLINE:
-            await self.send_admin_message(
-                AdminMessage.PRIVATE_ROOM_ADD_USER_OFFLINE.format(message.username),
-                peer
-            )
+            await self.send_admin_message(AdminMessage.PRIVATE_ROOM_ADD_USER_OFFLINE.format(message.username), peer)
             return
 
         if not peer_to_add:
-            await self.send_admin_message(
-                AdminMessage.PRIVATE_ROOM_ADD_USER_OFFLINE.format(message.username),
-                peer
-            )
+            await self.send_admin_message(AdminMessage.PRIVATE_ROOM_ADD_USER_OFFLINE.format(message.username), peer)
             return
 
         if peer.user != room.owner:
@@ -1513,21 +1506,24 @@ class MockServer:
 
         if user in room.operators:
             await self.send_admin_message(
-                AdminMessage.PRIVATE_ROOM_OPERATOR_ALREADY_OPERATOR.format(user.name, room.name),
-                peer
+                AdminMessage.PRIVATE_ROOM_OPERATOR_ALREADY_OPERATOR.format(user.name, room.name), peer
             )
             return
 
         if user not in room.members:
             await self.send_admin_message(
-                AdminMessage.PRIVATE_ROOM_OPERATOR_USER_IS_NOT_MEMBER.format(user.name, room.name),
-                peer
+                AdminMessage.PRIVATE_ROOM_OPERATOR_USER_IS_NOT_MEMBER.format(user.name, room.name), peer
             )
 
         await self.grant_operator(room, user)
 
     @on_message(PrivateRoomRevokeOperator.Request)
-    async def on_private_room_revoke_operator(self, message: PrivateRoomRevokeOperator.Request, peer: Peer):
+    async def on_private_room_revoke_operator(
+        self,
+        message: PrivateRoomRevokeOperator.Request,
+        peer: Peer,
+    ):
+
         room = self.find_room_by_name(message.room)
         user = self.find_user_by_name(message.username)
 
@@ -1552,9 +1548,7 @@ class MockServer:
         peer = self.find_peer_by_name(user.name)
 
         status_message = GetUserStatus.Response(
-            username=user.name,
-            status=user.status.value,
-            privileged=user.privileged
+            username=user.name, status=user.status.value, privileged=user.privileged
         )
 
         # Notify the user who is changing his status. Not applicable for statuses:
@@ -1580,8 +1574,8 @@ class MockServer:
                 avg_speed=user.avg_speed,
                 uploads=user.uploads,
                 shared_file_count=user.shared_file_count,
-                shared_folder_count=user.shared_folder_count
-            )
+                shared_folder_count=user.shared_folder_count,
+            ),
         )
         for room in self.get_joined_rooms(user):
             await self.notify_room_joined_users(room, stats_message)
@@ -1603,8 +1597,7 @@ class MockServer:
         room = Room(name=name, owner=user)
         self.rooms.append(room)
 
-        await self.send_room_list_update(
-            user, min_users=self.settings.min_room_users)
+        await self.send_room_list_update(user, min_users=self.settings.min_room_users)
         return room
 
     async def send_room_tickers(self, room: Room, peer: Peer):
@@ -1612,12 +1605,7 @@ class MockServer:
         await peer.send_message(
             RoomTickers.Response(
                 room=room.name,
-                tickers=[
-                    RoomTicker(
-                        username=username,
-                        ticker=message
-                    ) for username, message in room.tickers.items()
-                ]
+                tickers=[RoomTicker(username=username, ticker=message) for username, message in room.tickers.items()],
             )
         )
 
@@ -1636,13 +1624,10 @@ class MockServer:
             peer.user.name,
             peer.user.status.value,
             UserStats(
-                int(peer.user.avg_speed),
-                peer.user.uploads,
-                peer.user.shared_file_count,
-                peer.user.shared_folder_count
+                int(peer.user.avg_speed), peer.user.uploads, peer.user.shared_file_count, peer.user.shared_folder_count
             ),
             slots_free=peer.user.slots_free,
-            country_code=peer.user.country
+            country_code=peer.user.country,
         )
         await self.notify_room_joined_users(room, user_joined_message)
 
@@ -1650,28 +1635,16 @@ class MockServer:
         await peer.send_message(
             JoinRoom.Response(
                 room.name,
-                users=[
-                    user.name
-                    for user in room.joined_users
-                ],
-                users_status=[
-                    user.status.value
-                    for user in room.joined_users
-                ],
+                users=[user.name for user in room.joined_users],
+                users_status=[user.status.value for user in room.joined_users],
                 users_stats=[
                     UserStats(user.avg_speed, user.uploads, user.shared_file_count, user.shared_folder_count)
                     for user in room.joined_users
                 ],
-                users_slots_free=[
-                    user.slots_free
-                    for user in room.joined_users
-                ],
-                users_countries=[
-                    user.country
-                    for user in room.joined_users
-                ],
+                users_slots_free=[user.slots_free for user in room.joined_users],
+                users_countries=[user.country for user in room.joined_users],
                 owner=room.owner.name if room.status == RoomStatus.PRIVATE else None,
-                operators=[operator.name for operator in room.operators] if room.status == RoomStatus.PRIVATE else None
+                operators=[operator.name for operator in room.operators] if room.status == RoomStatus.PRIVATE else None,
             )
         )
         await self.send_room_tickers(room, peer)
@@ -1714,7 +1687,11 @@ class MockServer:
                 tasks.append(peer.send_message(message))
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def notify_room_joined_users(self, room: Room, message: MessageDataclass):
+    async def notify_room_joined_users(
+        self,
+        room: Room,
+        message: MessageDataclass,
+    ):
         """Sends a protocol message to all joined users in the given room"""
         tasks = []
         for user in room.joined_users:
@@ -1738,7 +1715,12 @@ class MockServer:
 
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def grant_membership(self, room: Room, user: User, granting_user: User):
+    async def grant_membership(
+        self,
+        room: Room,
+        user: User,
+        granting_user: User,
+    ):
         """Adds a user to a private room
 
         :param room: The private room to add the user to
@@ -1749,24 +1731,18 @@ class MockServer:
         room.members.append(user)
 
         # Notify the room members (intentional: includes the newly added member)
-        await self.notify_room_members(
-            room, PrivateRoomGrantMembership.Response(room.name, user.name))
+        await self.notify_room_members(room, PrivateRoomGrantMembership.Response(room.name, user.name))
 
         target_peer = self.find_peer_by_name(user.name)
         if target_peer:
             await target_peer.send_message(PrivateRoomMembershipGranted.Response(room.name))
-            await self.send_room_list_update(
-                target_peer.user, self.settings.min_room_users)
+            await self.send_room_list_update(target_peer.user, self.settings.min_room_users)
 
         # Notify owner
         if granting_user in room.operators:
-            msg = AdminMessage.PRIVATE_ROOM_USER_ADDED_BY_OPERATOR.format(
-                user.name, room.name, granting_user.name
-            )
+            msg = AdminMessage.PRIVATE_ROOM_USER_ADDED_BY_OPERATOR.format(user.name, room.name, granting_user.name)
         else:
-            msg = AdminMessage.PRIVATE_ROOM_USER_ADDED.format(
-                user.name, room.name
-            )
+            msg = AdminMessage.PRIVATE_ROOM_USER_ADDED.format(user.name, room.name)
         await self.notify_room_owner(room, msg)
 
     async def revoke_membership(self, room: Room, user: User):
@@ -1792,16 +1768,12 @@ class MockServer:
 
         # Notify the owner
         # No specialized message for operator (unlike during granting)
-        await self.notify_room_owner(
-            room,
-            AdminMessage.PRIVATE_ROOM_USER_REMOVED.format(user.name, room.name)
-        )
+        await self.notify_room_owner(room, AdminMessage.PRIVATE_ROOM_USER_REMOVED.format(user.name, room.name))
 
         # Leave the room if the user is joined and send private room updates
         if target_peer:
             await self.leave_room(room, target_peer)
-            await self.send_room_list_update(
-                user, min_users=self.settings.min_room_users)
+            await self.send_room_list_update(user, min_users=self.settings.min_room_users)
 
     async def grant_operator(self, room: Room, user: User):
         """Grants operator privileges to a user in a private room"""
@@ -1819,14 +1791,10 @@ class MockServer:
         target_peer = self.find_peer_by_name(user.name)
         if target_peer:
             await target_peer.send_message(PrivateRoomOperatorGranted.Response(room.name))
-            await self.send_room_list_update(
-                target_peer.user, min_users=self.settings.min_room_users)
+            await self.send_room_list_update(target_peer.user, min_users=self.settings.min_room_users)
 
         # Notify the owner
-        await self.notify_room_owner(
-            room,
-            AdminMessage.PRIVATE_ROOM_OPERATOR_GRANTED.format(user.name, room.name)
-        )
+        await self.notify_room_owner(room, AdminMessage.PRIVATE_ROOM_OPERATOR_GRANTED.format(user.name, room.name))
 
     async def revoke_operator(self, room: Room, user: User):
         """Revokes operator privileges from a user in a private room. Does
@@ -1849,14 +1817,10 @@ class MockServer:
         target_peer = self.find_peer_by_name(user.name)
         if target_peer:
             await target_peer.send_message(PrivateRoomOperatorRevoked.Response(room.name))
-            await self.send_room_list_update(
-                target_peer.user, min_users=self.settings.min_room_users)
+            await self.send_room_list_update(target_peer.user, min_users=self.settings.min_room_users)
 
         # Notify the owner
-        await self.notify_room_owner(
-            room,
-            AdminMessage.PRIVATE_ROOM_OPERATOR_REVOKED.format(user.name, room.name)
-        )
+        await self.notify_room_owner(room, AdminMessage.PRIVATE_ROOM_OPERATOR_REVOKED.format(user.name, room.name))
 
     def get_global_recommendations(self) -> Counter[str]:
         """Gets global recommendations
@@ -1906,7 +1870,6 @@ class MockServer:
                 if interest in other_peer.user.hated_interests:
                     counter.subtract(other_peer.user.interests)
 
-
             for hated_interest in user.hated_interests:
                 if hated_interest in other_peer.user.interests:
                     counter.subtract(other_peer.user.interests)
@@ -1930,8 +1893,10 @@ def _get_distributed_strategy_class(name: str) -> type[DistributedStrategy]:
 
 
 def _create_argument_group(
-        parser: argparse.ArgumentParser, dataclass_cls: type[S],
-        prefix: Optional[str] = None):
+    parser: argparse.ArgumentParser,
+    dataclass_cls: type[S],
+    prefix: Optional[str] = None,
+):
     """Creates an argparse argument group for a dataclass
 
     :param parser: argument parser instance to add the argument group to
@@ -1947,14 +1912,15 @@ def _create_argument_group(
         arg_name = f"--{arg_prefix}{dc_field_name}"
 
         group.add_argument(
-            arg_name,
-            type=dc_field.type,
-            default=dc_field.default,
-            help=dc_field.metadata.get('doc', None)
+            arg_name, type=dc_field.type, default=dc_field.default, help=dc_field.metadata.get('doc', None)
         )
 
 
-def _parse_argument_group(args, dataclass_cls: type[S], prefix: Optional[str] = None) -> S:
+def _parse_argument_group(
+    args,
+    dataclass_cls: type[S],
+    prefix: Optional[str] = None,
+) -> S:
     """Parses an argument group into a dataclass"""
     arg_prefix = f'{prefix}_' if prefix else ''
 
@@ -1979,24 +1945,19 @@ async def main(args):
         User(name='admin0', password='pass0', is_admin=True),
     ]
 
-    privileged_users = [
-        User(name='priv0', password='pass0', privileges_time_left=3600 * 24 * 7)
-    ]
+    privileged_users = [User(name='priv0', password='pass0', privileges_time_left=3600 * 24 * 7)]
 
     mock_server = MockServer(
         ports=set(args.port),
         distributed_strategy_class=distributed_strategy_cls,
         potential_parent_interval=args.potential_parent_interval,
         settings=settings,
-        mock_variables=mock_variables
+        mock_variables=mock_variables,
     )
     mock_server.users.extend(admin_users + privileged_users)
 
     await mock_server.connect()
-    serving_tasks = [
-        connection.serve_forever()
-        for connection in mock_server.connections.values()
-    ]
+    serving_tasks = [connection.serve_forever() for connection in mock_server.connections.values()]
     await asyncio.gather(*serving_tasks)
 
 
@@ -2005,21 +1966,17 @@ if __name__ == '__main__':
     parser.add_argument(
         '--port',
         help=(
-            "Port(s) to listen on. Multiple ports can be provided which can be "
-            "useful when testing different clients"
+            "Port(s) to listen on. Multiple ports can be provided which can be useful when testing different clients"
         ),
         nargs="+",
         type=int,
-        default=[2416]
+        default=[2416],
     )
     parser.add_argument(
         '--distributed-strategy',
         help="Distributed strategy to use. Default is to treat everyone as a root",
         default='everyone_root',
-        choices=[
-            strategy_cls.get_name()
-            for strategy_cls in DistributedStrategy.__subclasses__()
-        ]
+        choices=[strategy_cls.get_name() for strategy_cls in DistributedStrategy.__subclasses__()],
     )
     parser.add_argument(
         '--potential-parent-interval',
@@ -2028,7 +1985,7 @@ if __name__ == '__main__':
             "peers looking for a parent. Use a value of 0 or less to disable"
         ),
         default=0,
-        type=int
+        type=int,
     )
 
     _create_argument_group(parser, dataclass_cls=Settings)

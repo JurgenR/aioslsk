@@ -6,13 +6,7 @@ import enum
 from functools import partial
 from ipaddress import IPv4Address
 import logging
-from typing import (
-    Any,
-    Generic,
-    Optional,
-    TypeVar,
-    TYPE_CHECKING
-)
+from typing import Any, Generic, Optional, TypeVar, TYPE_CHECKING
 
 from ..constants import (
     DEFAULT_LISTENING_HOST,
@@ -78,6 +72,7 @@ class ListeningConnectionErrorMode(enum.Enum):
     network the ``connect_listening_connections`` method will raise an error
     depending on the error mode
     """
+
     ALL = 'all'
     """Raise an exception if all listening connections failed to connect"""
     ANY = 'any'
@@ -90,6 +85,7 @@ class ListeningConnectionErrorMode(enum.Enum):
 
 class PeerConnectMode(enum.Enum):
     """Connection mode to use when connecting to peers"""
+
     FALLBACK = 'fallback'
     """Attempt direct connection first, fallback on indirect connection"""
     RACE = 'race'
@@ -107,7 +103,7 @@ class ExpectedResponse(asyncio.Future):
         message_class: type[MessageDataclass],
         peer: Optional[str] = None,
         fields: Optional[dict[str, Any]] = None,
-        loop: Optional[asyncio.AbstractEventLoop] = None
+        loop: Optional[asyncio.AbstractEventLoop] = None,
     ):
 
         super().__init__(loop=loop)
@@ -116,7 +112,12 @@ class ExpectedResponse(asyncio.Future):
         self.peer: Optional[str] = peer
         self.fields: dict[str, Any] = {} if fields is None else fields
 
-    def matches(self, connection: DataConnection, response: MessageDataclass) -> bool:
+    def matches(
+        self,
+        connection: DataConnection,
+        response: MessageDataclass,
+    ) -> bool:
+
         if connection.__class__ != self.connection_class:
             return False
 
@@ -143,14 +144,14 @@ class ExpectedResponse(asyncio.Future):
 
 
 class PeerFuture(asyncio.Future, Generic[PeerConnectionT]):
-
     def __init__(
         self,
         ticket: int,
         username: str,
         typ: str,
-        loop: Optional[asyncio.AbstractEventLoop] = None
+        loop: Optional[asyncio.AbstractEventLoop] = None,
     ):
+
         super().__init__(loop=loop)
         self.ticket: int = ticket
         self.username: str = username
@@ -163,7 +164,6 @@ class WatchdogContext:
 
 
 class Network:
-
     def __init__(self, settings: Settings, event_bus: EventBus):
         self._settings: Settings = settings
         self._event_bus: EventBus = event_bus
@@ -181,9 +181,11 @@ class Network:
 
         # Rate limiters
         self._upload_rate_limiter: RateLimiter = RateLimiter.create_limiter(
-            self._settings.network.limits.upload_speed_kbps)
+            self._settings.network.limits.upload_speed_kbps
+        )
         self._download_rate_limiter: RateLimiter = RateLimiter.create_limiter(
-            self._settings.network.limits.download_speed_kbps)
+            self._settings.network.limits.download_speed_kbps
+        )
 
         # Debugging
         self._ip_overrides: dict[str, str] = self._settings.debug.ip_overrides
@@ -191,50 +193,36 @@ class Network:
         # Operational
         self._create_peer_connection_tasks: list[asyncio.Task] = []
         self._log_connections_task: BackgroundTask = BackgroundTask(
-            interval=10,
-            task_coro=self._log_connections_job,
-            preempt_wait=True,
-            name='log-connections-task'
+            interval=10, task_coro=self._log_connections_job, preempt_wait=True, name='log-connections-task'
         )
         self._upnp_task: BackgroundTask = BackgroundTask(
-            interval=self._settings.network.upnp.check_interval,
-            task_coro=self._upnp_job,
-            name='upnp-task'
+            interval=self._settings.network.upnp.check_interval, task_coro=self._upnp_job, name='upnp-task'
         )
         self._connection_watchdog_task: BackgroundTask = BackgroundTask(
             interval=0.5,
             task_coro=self._server_connection_watchdog_job,
             name='server-connection-watchdog-task',
-            context=WatchdogContext(self.server_connection.state)
+            context=WatchdogContext(self.server_connection.state),
         )
 
         self.register_listeners()
 
     def register_listeners(self):
-        self._event_bus.register(
-            SessionInitializedEvent, self._on_session_initialized)
+        self._event_bus.register(SessionInitializedEvent, self._on_session_initialized)
 
     def create_server_connection(self) -> ServerConnection:
-        return ServerConnection(
-            self._settings.network.server.hostname,
-            self._settings.network.server.port,
-            self
-        )
+        return ServerConnection(self._settings.network.server.hostname, self._settings.network.server.port, self)
 
     def create_listening_connections(self) -> ListeningConnections:
         return (
+            ListeningConnection(DEFAULT_LISTENING_HOST, self._settings.network.listening.port, self, obfuscated=False)
+            if self._settings.network.listening.port
+            else None,
             ListeningConnection(
-                DEFAULT_LISTENING_HOST,
-                self._settings.network.listening.port,
-                self,
-                obfuscated=False
-            ) if self._settings.network.listening.port else None,
-            ListeningConnection(
-                DEFAULT_LISTENING_HOST,
-                self._settings.network.listening.obfuscated_port,
-                self,
-                obfuscated=True
-            ) if self._settings.network.listening.obfuscated_port else None
+                DEFAULT_LISTENING_HOST, self._settings.network.listening.obfuscated_port, self, obfuscated=True
+            )
+            if self._settings.network.listening.obfuscated_port
+            else None,
         )
 
     async def initialize(self):
@@ -263,7 +251,7 @@ class Network:
                 for listening_connection in self.listening_connections
                 if listening_connection
             ],
-            return_exceptions=True
+            return_exceptions=True,
         )
 
         if error_mode == ListeningConnectionErrorMode.ALL:
@@ -289,7 +277,7 @@ class Network:
                 for listening_connection in self.listening_connections
                 if listening_connection
             ],
-            return_exceptions=True
+            return_exceptions=True,
         )
 
     async def connect_server(self):
@@ -309,10 +297,7 @@ class Network:
         connections.extend(conn for conn in self.listening_connections if conn)
 
         logger.info("waiting for network disconnect : %d connections", len(connections))
-        await asyncio.gather(
-            *[conn.disconnect(CloseReason.REQUESTED) for conn in connections],
-            return_exceptions=True
-        )
+        await asyncio.gather(*[conn.disconnect(CloseReason.REQUESTED) for conn in connections], return_exceptions=True)
         logger.info("network disconnected")
 
     def get_listening_ports(self) -> tuple[int, int]:
@@ -322,6 +307,7 @@ class Network:
             ports. If either is not connected or not configured ``0`` will be
             returned for this port
         """
+
         def get_port(conn: Optional[ListeningConnection]):
             if conn and conn.state == ConnectionState.CONNECTED:
                 return conn.port
@@ -337,19 +323,15 @@ class Network:
 
         await self.send_server_messages(
             SetListenPort.Request(
-                port,
-                obfuscated_port_amount=1 if obfuscated_port else 0,
-                obfuscated_port=obfuscated_port
+                port, obfuscated_port_amount=1 if obfuscated_port else 0, obfuscated_port=obfuscated_port
             )
         )
 
     # Settings listeners
     def load_speed_limits(self):
         """(Re)loads the speed limits from the settings"""
-        self.set_download_speed_limit(
-            self._settings.network.limits.download_speed_kbps)
-        self.set_upload_speed_limit(
-            self._settings.network.limits.upload_speed_kbps)
+        self.set_download_speed_limit(self._settings.network.limits.download_speed_kbps)
+        self.set_upload_speed_limit(self._settings.network.limits.upload_speed_kbps)
 
     def set_upload_speed_limit(self, limit_kbps: int):
         """Modifies the upload speed limit. Passing 0 will set the upload speed
@@ -385,12 +367,10 @@ class Network:
         """
         timeout = self._settings.network.server.reconnect.timeout
         if self.server_connection.state == ConnectionState.CLOSED:
-
             if not self._settings.credentials.are_configured():
                 if self.server_connection.state != context.last_state:
                     logger.warning(
-                        "credentials are not correctly configured in the "
-                        "settings, will not attempt to reconnect"
+                        "credentials are not correctly configured in the settings, will not attempt to reconnect"
                     )
                 return
 
@@ -402,17 +382,13 @@ class Network:
                 except ConnectionFailedError:
                     logger.warning("failed to reconnect to server")
                 else:
-                    await self._event_bus.emit(
-                        ServerReconnectedEvent())
+                    await self._event_bus.emit(ServerReconnectedEvent())
 
         context.last_state = self.server_connection.state
 
     async def _log_connections_job(self):
         count = len(self.peer_connections)
-        logger.info(
-            "currently %d peer connections (%d tasks)",
-            count, len(self._create_peer_connection_tasks)
-        )
+        logger.info("currently %d peer connections (%d tasks)", count, len(self._create_peer_connection_tasks))
 
     async def _upnp_job(self):
         """This job ensures the UPnP port mappings are created and maintained.
@@ -422,27 +398,30 @@ class Network:
         interval, the check interval could be shorter if the job detects that
         the lease duration of a port is about to expire
         """
-        def filter_mapped_port(mapped_ports: list[PortMappingEntry], internal_ip: str, port: int) -> PortMappingEntry:
+
+        def filter_mapped_port(
+            mapped_ports: list[PortMappingEntry],
+            internal_ip: str,
+            port: int,
+        ) -> PortMappingEntry:
+
             expected_values = (True, 'TCP', IPv4Address(internal_ip), port)
             for mapped_port in mapped_ports:
                 values = (
                     mapped_port.enabled,
                     mapped_port.protocol,
                     mapped_port.internal_client,
-                    mapped_port.internal_port
+                    mapped_port.internal_port,
                 )
                 if values == expected_values:
                     return mapped_port
 
-            raise ValueError(
-                f"port {internal_ip}:{port} was not mapped on device {device.name}")
+            raise ValueError(f"port {internal_ip}:{port} was not mapped on device {device.name}")
 
         ports = [port for port in self.get_listening_ports() if port]
         ip_address = self.server_connection.get_connecting_ip()
 
-        devices = await self._upnp.search_igd_devices(
-            ip_address, timeout=self._settings.network.upnp.search_timeout
-        )
+        devices = await self._upnp.search_igd_devices(ip_address, timeout=self._settings.network.upnp.search_timeout)
         logger.info("found %d devices for UPnP port mapping", len(devices))
         lease_expirations = []
 
@@ -450,44 +429,34 @@ class Network:
             device_mapped_ports = await self._upnp.get_mapped_ports(device)
             for port in ports:
                 try:
-                    mapping = filter_mapped_port(
-                        device_mapped_ports, ip_address, port)
+                    mapping = filter_mapped_port(device_mapped_ports, ip_address, port)
 
                 except ValueError:
                     try:
-                        logger.info(
-                            "UPnP: mapping port %s:%d on device %s",
-                            ip_address, port, device.name
-                        )
+                        logger.info("UPnP: mapping port %s:%d on device %s", ip_address, port, device.name)
                         await self._upnp.map_port(
-                            device, ip_address, port,
-                            lease_duration=self._settings.network.upnp.lease_duration
+                            device, ip_address, port, lease_duration=self._settings.network.upnp.lease_duration
                         )
-                        logger.info(
-                            "UPnP: mapped port %s:%d on device %s",
-                            ip_address, port, device.name
-                        )
+                        logger.info("UPnP: mapped port %s:%d on device %s", ip_address, port, device.name)
 
                     except Exception as exc:
                         logger.warning(
-                            "UPnP: failed to map port %s:%d on device %s",
-                            ip_address, port, device.name,
-                            exc_info=exc
+                            "UPnP: failed to map port %s:%d on device %s", ip_address, port, device.name, exc_info=exc
                         )
 
                 except Exception as exc:
                     logger.warning(
                         "UPnP: failed to get port mapping %s:%d on device %s",
-                        ip_address, port, device.name,
-                        exc_info=exc
+                        ip_address,
+                        port,
+                        device.name,
+                        exc_info=exc,
                     )
                 else:
                     if lease_duration := mapping.lease_duration:
                         lease_expirations.append(lease_duration.total_seconds())
 
-        next_check = min(
-            [*lease_expirations, self._settings.network.upnp.check_interval]
-        )
+        next_check = min([*lease_expirations, self._settings.network.upnp.check_interval])
 
         logger.info("UPnP: rechecking port mapping in %d seconds", next_check)
 
@@ -533,9 +502,8 @@ class Network:
         typ: str,
         ip: Optional[str] = None,
         port: Optional[int] = None,
-        obfuscate: bool = False
+        obfuscate: bool = False,
     ) -> PeerConnection:
-
         """Creates a new peer connection to the given ``username`` and
         connection type.
 
@@ -559,11 +527,13 @@ class Network:
 
         if self._settings.network.peer.connect_mode == PeerConnectMode.RACE:
             connection = await self._create_peer_connection_race(
-                ticket, username, typ, ip=ip, port=port, obfuscate=obfuscate)
+                ticket, username, typ, ip=ip, port=port, obfuscate=obfuscate
+            )
 
         else:
             connection = await self._create_peer_connection_fallback(
-                ticket, username, typ, ip=ip, port=port, obfuscate=obfuscate)
+                ticket, username, typ, ip=ip, port=port, obfuscate=obfuscate
+            )
 
         return connection
 
@@ -574,29 +544,21 @@ class Network:
         typ: str,
         ip: Optional[str] = None,
         port: Optional[int] = None,
-        obfuscate: bool = False
+        obfuscate: bool = False,
     ):
 
         try:
-            connection = await self._make_direct_connection(
-                ticket, username, typ, ip, port, obfuscate
-            )
+            connection = await self._make_direct_connection(ticket, username, typ, ip, port, obfuscate)
 
         except NetworkError as exc:
-            logger.debug(
-                "direct connection (%s) to peer failed : %s : %r",
-                typ, username, exc
-            )
+            logger.debug("direct connection (%s) to peer failed : %s : %r", typ, username, exc)
 
             try:
-                connection = await self._make_indirect_connection(
-                    ticket, username, typ
-                )
+                connection = await self._make_indirect_connection(ticket, username, typ)
 
             except NetworkError as exc:
                 logger.debug("indirect connection to peer failed : %s : %r", username, exc)
-                raise PeerConnectionError(
-                    f"failed to connect to peer {username} ({typ=}, {ticket=})") from exc
+                raise PeerConnectionError(f"failed to connect to peer {username} ({typ=}, {ticket=})") from exc
 
         return connection
 
@@ -607,37 +569,21 @@ class Network:
         typ: str,
         ip: Optional[str] = None,
         port: Optional[int] = None,
-        obfuscate: bool = False
+        obfuscate: bool = False,
     ) -> PeerConnection:
 
         direct_task = asyncio.create_task(
-            self._make_direct_connection(
-                ticket,
-                username,
-                typ,
-                ip=ip,
-                port=port,
-                obfuscate=obfuscate
-            ),
-            name=f"direct-connect-{username}-{typ}-{ticket}"
+            self._make_direct_connection(ticket, username, typ, ip=ip, port=port, obfuscate=obfuscate),
+            name=f"direct-connect-{username}-{typ}-{ticket}",
         )
         indirect_task = asyncio.create_task(
-            self._make_indirect_connection(
-                ticket,
-                username,
-                typ
-            ),
-            name=f"indirect-connect-{username}-{typ}-{ticket}"
+            self._make_indirect_connection(ticket, username, typ), name=f"indirect-connect-{username}-{typ}-{ticket}"
         )
 
         pending = {direct_task, indirect_task}
         while pending:
             try:
-
-                done, pending = await asyncio.wait(
-                    pending,
-                    return_when=asyncio.FIRST_COMPLETED
-                )
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
 
             except asyncio.CancelledError:
                 # Wait doesn't cancel the futures it is waiting for unlike
@@ -662,7 +608,6 @@ class Network:
                     pass
 
             if connections:
-
                 if pending:
                     for pending_task in pending:
                         logger.debug("cancelling connect task : %s", pending_task.get_name())
@@ -675,8 +620,7 @@ class Network:
 
                 return connections[0]
 
-        raise PeerConnectionError(
-            f"failed to connect to peer {username} ({typ=}, {ticket=})")
+        raise PeerConnectionError(f"failed to connect to peer {username} ({typ=}, {ticket=})")
 
     async def _get_peer_address(self, username: str) -> tuple[str, int, int]:
         """Requests the peer address for the given ``username`` from the server.
@@ -685,12 +629,7 @@ class Network:
             returned
         """
         await self.server_connection.send_message(GetPeerAddress.Request(username))
-        _, response = await self.create_server_response_future(
-            GetPeerAddress.Response,
-            fields={
-                'username': username
-            }
-        )
+        _, response = await self.create_server_response_future(GetPeerAddress.Response, fields={'username': username})
 
         if response.ip == '0.0.0.0':
             logger.warning("GetPeerAddress : no address returned for username : %s", username)
@@ -705,9 +644,8 @@ class Network:
     async def get_peer_connection(
         self,
         username: str,
-        typ: str = PeerConnectionType.PEER
+        typ: str = PeerConnectionType.PEER,
     ) -> PeerConnection:
-
         """Gets a peer connection for the given ``username``. It will first try
         to re-use an existing connection, otherwise it will create a new
         connection
@@ -726,16 +664,20 @@ class Network:
         if expected_response in self._expected_response_futures:
             self._expected_response_futures.remove(expected_response)
 
-    def _remove_connection_future(self, ticket: int, connection_future: asyncio.Future):
+    def _remove_connection_future(
+        self,
+        ticket: int,
+        connection_future: asyncio.Future,
+    ):
+
         logger.debug("removing expected incoming connection with ticket : %d", ticket)
         self._expected_connection_futures.pop(ticket)
 
     def create_server_response_future(
         self,
         message_class: type[T],
-        fields: Optional[dict[str, Any]] = None
+        fields: Optional[dict[str, Any]] = None,
     ) -> ExpectedResponse:
-
         """Creates a future for a server message to arrive, the message must
         match the ``message_class`` and fields defined in the keyword arguments.
 
@@ -746,11 +688,7 @@ class Network:
         :return: :class:`.ExpectedResponse` object
         """
         fields = fields or {}
-        future = ExpectedResponse(
-            ServerConnection,
-            message_class=message_class,
-            fields=fields
-        )
+        future = ExpectedResponse(ServerConnection, message_class=message_class, fields=fields)
         self._expected_response_futures.append(future)
         future.add_done_callback(self._remove_response_future)
         return future
@@ -764,9 +702,8 @@ class Network:
         self,
         message_class: type[T],
         fields: Optional[dict[str, Any]] = None,
-        timeout: float = 10
+        timeout: float = 10,
     ) -> T:
-
         """Waits for a message from the server
 
         :param message_class: Class of the expected server message
@@ -774,10 +711,7 @@ class Network:
         :return: The :class:`.MessageData` object corresponding to the response
         :raise: TimeoutError
         """
-        future = self.create_server_response_future(
-            message_class=message_class,
-            fields=fields
-        )
+        future = self.create_server_response_future(message_class=message_class, fields=fields)
         try:
             async with asyncio.timeout(timeout):
                 _, response = await future
@@ -790,9 +724,8 @@ class Network:
         self,
         peer: str,
         message_class: type[T],
-        fields: Optional[dict[str, Any]] = None
+        fields: Optional[dict[str, Any]] = None,
     ) -> ExpectedResponse:
-
         """Creates a future for a peer message to arrive, the message must match
         the ``message_class`` and fields defined in the keyword arguments and
         must be coming from a connection by ``peer``.
@@ -804,12 +737,7 @@ class Network:
         :return: :class:`.ExpectedResponse` object
         """
         fields = fields or {}
-        future = ExpectedResponse(
-            PeerConnection,
-            message_class=message_class,
-            peer=peer,
-            fields=fields
-        )
+        future = ExpectedResponse(PeerConnection, message_class=message_class, peer=peer, fields=fields)
         self._expected_response_futures.append(future)
         future.add_done_callback(self._remove_response_future)
         return future
@@ -819,14 +747,10 @@ class Network:
         peer: str,
         message_class: type[T],
         fields: Optional[dict[str, Any]] = None,
-        timeout: float = 60
+        timeout: float = 60,
     ) -> T:
 
-        future = self.create_peer_response_future(
-            peer=peer,
-            message_class=message_class,
-            fields=fields
-        )
+        future = self.create_peer_response_future(peer=peer, message_class=message_class, fields=fields)
         try:
             async with asyncio.timeout(timeout):
                 _, response = await future
@@ -835,7 +759,11 @@ class Network:
 
         return response
 
-    def get_peer_connections(self, username: str, typ: str) -> list[PeerConnection]:
+    def get_peer_connections(
+        self,
+        username: str,
+        typ: str,
+    ) -> list[PeerConnection]:
         """Returns all connections for peer with given username and peer
         connection types.
 
@@ -844,12 +772,16 @@ class Network:
         :return: list of connections for that matches the parameters
         """
         return [
-            connection for connection in self.peer_connections
+            connection
+            for connection in self.peer_connections
             if connection.username == username and connection.connection_type == typ
         ]
 
     def get_active_peer_connections(
-            self, username: str, typ: str) -> list[PeerConnection]:
+        self,
+        username: str,
+        typ: str,
+    ) -> list[PeerConnection]:
         """Return a list of currently active messaging connections for given
         peer connection type.
 
@@ -870,15 +802,14 @@ class Network:
     # Server related
 
     @on_message(ConnectToPeer.Response)
-    async def _on_connect_to_peer(self, message: ConnectToPeer.Response, connection: ServerConnection):
+    async def _on_connect_to_peer(
+        self,
+        message: ConnectToPeer.Response,
+        connection: ServerConnection,
+    ):
         """Handles a :class:`ConnectToPeer` request coming from another peer"""
-        task = asyncio.create_task(
-            self._handle_connect_to_peer(message),
-            name=f'connect-to-peer-{task_counter()}'
-        )
-        task.add_done_callback(
-            partial(self._handle_connect_to_peer_callback, message)
-        )
+        task = asyncio.create_task(self._handle_connect_to_peer(message), name=f'connect-to-peer-{task_counter()}')
+        task.add_done_callback(partial(self._handle_connect_to_peer_callback, message))
         self._create_peer_connection_tasks.append(task)
 
     async def _make_direct_connection(
@@ -888,9 +819,8 @@ class Network:
         typ: str,
         ip: Optional[str] = None,
         port: Optional[int] = None,
-        obfuscate: bool = False
+        obfuscate: bool = False,
     ) -> PeerConnection:
-
         """Attempts to make a direct connection to the peer and send a
         :class:`.PeerInit` message. This will be the first step in case we are
         the one initiating the connection
@@ -904,31 +834,16 @@ class Network:
         # Override IP address if requested
         ip = self._ip_overrides.get(username, ip)
 
-        logger.debug(
-            "attempting to connect directly to peer : %r %s:%d",
-            username, ip, port
-        )
-        connection = PeerConnection(
-            ip, port, self,
-            connection_type=typ,
-            username=username,
-            obfuscated=obfuscate
-        )
+        logger.debug("attempting to connect directly to peer : %r %s:%d", username, ip, port)
+        connection = PeerConnection(ip, port, self, connection_type=typ, username=username, obfuscated=obfuscate)
         self.peer_connections.append(connection)
 
         await connection.connect()
-        await connection.send_message(
-            PeerInit.Request(
-                self._settings.credentials.username,
-                typ,
-                ticket
-            )
-        )
+        await connection.send_message(PeerInit.Request(self._settings.credentials.username, typ, ticket))
 
         self._finalize_peer_connection(connection)
 
-        await self._event_bus.emit(
-            PeerInitializedEvent(connection, requested=True))
+        await self._event_bus.emit(PeerInitializedEvent(connection, requested=True))
 
         return connection
 
@@ -936,9 +851,8 @@ class Network:
         self,
         ticket: int,
         username: str,
-        typ: str
+        typ: str,
     ) -> PeerConnection:
-
         """Attempts to make an indirect connection by sending a
         :class:`.ConnectToPeer` message to the server. The method will wait for
         an incoming connection with a :class:`.PeerPierceFirewall` message
@@ -953,30 +867,18 @@ class Network:
         # Wait for either a established connection with PeerPierceFirewall or a
         # CannotConnect from the server
         expected_connection_future: PeerFuture = PeerFuture(ticket, username, typ)
-        expected_connection_future.add_done_callback(
-            partial(self._remove_connection_future, ticket)
-        )
+        expected_connection_future.add_done_callback(partial(self._remove_connection_future, ticket))
         self._expected_connection_futures[ticket] = expected_connection_future
 
-        cannot_connect_future = self.create_server_response_future(
-            CannotConnect.Response,
-            fields={
-                'ticket': ticket
-            }
-        )
+        cannot_connect_future = self.create_server_response_future(CannotConnect.Response, fields={'ticket': ticket})
 
         # Send the connect to peer message
         futures = {expected_connection_future, cannot_connect_future}
         try:
-
-            await self.server_connection.send_message(
-                ConnectToPeer.Request(ticket, username, typ)
-            )
+            await self.server_connection.send_message(ConnectToPeer.Request(ticket, username, typ))
 
             done, _ = await asyncio.wait(
-                futures,
-                timeout=PEER_INDIRECT_CONNECT_TIMEOUT,
-                return_when=asyncio.FIRST_COMPLETED
+                futures, timeout=PEER_INDIRECT_CONNECT_TIMEOUT, return_when=asyncio.FIRST_COMPLETED
             )
 
         finally:
@@ -992,14 +894,12 @@ class Network:
 
         # `done` will be empty in case of timeout
         if not done:
-            raise PeerConnectionError(
-                f"indirect connection timed out ({username=}, {ticket=})")
+            raise PeerConnectionError(f"indirect connection timed out ({username=}, {ticket=})")
 
         completed_future = done.pop()
 
         if completed_future == cannot_connect_future:
-            raise PeerConnectionError(
-                f"indirect connection failed ({username=}, {ticket=})")
+            raise PeerConnectionError(f"indirect connection failed ({username=}, {ticket=})")
 
         return completed_future.result()
 
@@ -1018,32 +918,23 @@ class Network:
         port, obfuscate = self.select_port(message.port, message.obfuscated_port)
 
         peer_connection = PeerConnection(
-            ip, port, self,
-            connection_type=message.typ,
-            obfuscated=obfuscate,
-            username=message.username
+            ip, port, self, connection_type=message.typ, obfuscated=obfuscate, username=message.username
         )
         self.peer_connections.append(peer_connection)
 
         try:
             await peer_connection.connect()
-            await peer_connection.send_message(
-                PeerPierceFirewall.Request(message.ticket)
-            )
+            await peer_connection.send_message(PeerPierceFirewall.Request(message.ticket))
 
         except NetworkError as exc:
             await self.server_connection.send_message(
-                CannotConnect.Request(
-                    ticket=message.ticket,
-                    username=message.username
-                )
+                CannotConnect.Request(ticket=message.ticket, username=message.username)
             )
             raise PeerConnectionError("failed connect on user request") from exc
 
         self._finalize_peer_connection(peer_connection)
 
-        await self._event_bus.emit(
-            PeerInitializedEvent(peer_connection, requested=False))
+        await self._event_bus.emit(PeerInitializedEvent(peer_connection, requested=False))
 
     def _finalize_peer_connection(self, connection: PeerConnection):
         if connection.connection_type == PeerConnectionType.FILE:
@@ -1058,9 +949,8 @@ class Network:
         self,
         username: str,
         *messages: bytes | MessageDataclass,
-        raise_on_error: bool = True
+        raise_on_error: bool = True,
     ):
-
         """Sends a list of messages to the peer with given ``username``. This
         uses ``get_peer_connection`` and will attempt to re-use a connection or
         create a new peer (P) connection
@@ -1077,13 +967,15 @@ class Network:
         """
         connection = await self.get_peer_connection(username)
         results = await asyncio.gather(
-            *[connection.send_message(message) for message in messages],
-            return_exceptions=not raise_on_error
+            *[connection.send_message(message) for message in messages], return_exceptions=not raise_on_error
         )
         if not raise_on_error:
             return list(zip(messages, results, strict=True))
 
-    def queue_server_messages(self, *messages: bytes | MessageDataclass) -> list[asyncio.Task]:
+    def queue_server_messages(
+        self,
+        *messages: bytes | MessageDataclass,
+    ) -> list[asyncio.Task]:
         """Queues server messages
 
         :param messages: list of messages to queue
@@ -1093,7 +985,7 @@ class Network:
     async def send_server_messages(
         self,
         *messages: bytes | MessageDataclass,
-        raise_on_error: bool = True
+        raise_on_error: bool = True,
     ):
         """Sends a list of messages to the server
 
@@ -1108,7 +1000,7 @@ class Network:
         """
         results = await asyncio.gather(
             *[self.server_connection.send_message(message) for message in messages],
-            return_exceptions=not raise_on_error
+            return_exceptions=not raise_on_error,
         )
         if not raise_on_error:
             return list(zip(messages, results, strict=True))
@@ -1118,7 +1010,7 @@ class Network:
         self,
         state: ConnectionState,
         connection: Connection,
-        close_reason: CloseReason = CloseReason.UNKNOWN
+        close_reason: CloseReason = CloseReason.UNKNOWN,
     ):
         """Called when the state of a connection changes. This method calls 3
         private method based on the type of ``connection`` that was passed
@@ -1134,15 +1026,13 @@ class Network:
         elif isinstance(connection, PeerConnection):
             await self._on_peer_connection_state_changed(state, connection, close_reason=close_reason)
 
-        await self._event_bus.emit(
-            ConnectionStateChangedEvent(connection, state, close_reason)
-        )
+        await self._event_bus.emit(ConnectionStateChangedEvent(connection, state, close_reason))
 
     async def _on_server_connection_state_changed(
         self,
         state: ConnectionState,
         connection: ServerConnection,
-        close_reason: CloseReason = CloseReason.UNKNOWN
+        close_reason: CloseReason = CloseReason.UNKNOWN,
     ):
 
         if state == ConnectionState.CONNECTED:
@@ -1157,7 +1047,6 @@ class Network:
                 await self.start_server_connection_watchdog()
 
         elif state == ConnectionState.CLOSING:
-
             self.stop_upnp_job()
             # When `disconnect` is called on the connection it will always first
             # go into the CLOSING state. The watchdog will only attempt to
@@ -1177,13 +1066,15 @@ class Network:
                 self.stop_server_connection_watchdog()
 
             elif close_reason == CloseReason.EOF:
-                logger.warning(
-                    "server closed connection, will not attempt to reconnect")
+                logger.warning("server closed connection, will not attempt to reconnect")
                 self.stop_server_connection_watchdog()
 
     async def _on_peer_connection_state_changed(
-            self, state: ConnectionState, connection: PeerConnection,
-            close_reason: CloseReason = CloseReason.UNKNOWN):
+        self,
+        state: ConnectionState,
+        connection: PeerConnection,
+        close_reason: CloseReason = CloseReason.UNKNOWN,
+    ):
 
         if state == ConnectionState.CLOSED:
             self.remove_peer_connection(connection)
@@ -1228,8 +1119,7 @@ class Network:
             connection.connection_type = peer_init_message.typ
             self._finalize_peer_connection(connection)
 
-            await self._event_bus.emit(
-                PeerInitializedEvent(connection, requested=False))
+            await self._event_bus.emit(PeerInitializedEvent(connection, requested=False))
 
         elif isinstance(peer_init_message, PeerPierceFirewall.Request):
             ticket = peer_init_message.ticket
@@ -1237,8 +1127,7 @@ class Network:
                 connection_future = self._expected_connection_futures[ticket]
             except KeyError:
                 logger.warning(
-                    "%s:%d : unknown pierce firewall ticket : %d",
-                    connection.hostname, connection.port, ticket
+                    "%s:%d : unknown pierce firewall ticket : %d", connection.hostname, connection.port, ticket
                 )
                 await connection.disconnect(CloseReason.REQUESTED)
             else:
@@ -1246,19 +1135,21 @@ class Network:
                 connection.connection_type = connection_future.typ
                 self._finalize_peer_connection(connection)
 
-                await self._event_bus.emit(
-                    PeerInitializedEvent(connection, requested=True))
+                await self._event_bus.emit(PeerInitializedEvent(connection, requested=True))
 
                 connection_future.set_result(connection)
 
         else:
             logger.warning(
-                "%s:%d : unknown peer init message : %s",
-                connection.hostname, connection.port, peer_init_message
+                "%s:%d : unknown peer init message : %s", connection.hostname, connection.port, peer_init_message
             )
             await connection.disconnect(CloseReason.REQUESTED)
 
-    async def on_message_received(self, message: MessageDataclass, connection: DataConnection):
+    async def on_message_received(
+        self,
+        message: MessageDataclass,
+        connection: DataConnection,
+    ):
         """Method called by ``connection`` instances when a message is received
 
         :param message: Received message instance
@@ -1275,7 +1166,12 @@ class Network:
         # Complete expected response futures
         for expected_response in self._expected_response_futures:
             if expected_response.matches(connection, message):
-                expected_response.set_result((connection, message, ))
+                expected_response.set_result(
+                    (
+                        connection,
+                        message,
+                    )
+                )
 
     async def _on_session_initialized(self, event: SessionInitializedEvent):
         await self.advertise_listening_ports()
@@ -1284,7 +1180,7 @@ class Network:
     def _handle_connect_to_peer_callback(
         self,
         message: ConnectToPeer.Response,
-        task: asyncio.Task
+        task: asyncio.Task,
     ):
 
         try:

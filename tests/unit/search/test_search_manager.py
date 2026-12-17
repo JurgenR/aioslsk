@@ -15,12 +15,7 @@ from unittest.mock import AsyncMock, Mock, call
 
 
 DEFAULT_USER = 'testuser0'
-DEFAULT_SETTINGS = {
-    'credentials': {
-        'username': DEFAULT_USER,
-        'password': 'password0'
-    }
-}
+DEFAULT_SETTINGS = {'credentials': {'username': DEFAULT_USER, 'password': 'password0'}}
 
 
 @pytest.fixture
@@ -33,18 +28,10 @@ def manager() -> SearchManager:
     shares_manager = Mock()
     transfer_manager = Mock()
 
-    return SearchManager(
-        Settings(**DEFAULT_SETTINGS),
-        event_bus,
-        shares_manager,
-        transfer_manager,
-        network
-    )
-
+    return SearchManager(Settings(**DEFAULT_SETTINGS), event_bus, shares_manager, transfer_manager, network)
 
 
 class TestSearchManager:
-
     @pytest.mark.asyncio
     async def test_search(self, manager: SearchManager):
         request = await manager.search('query')
@@ -57,9 +44,7 @@ class TestSearchManager:
 
         assert request.ticket in manager.requests
 
-        manager._network.send_server_messages.assert_awaited_once_with(
-            FileSearch.Request(request.ticket, 'query')
-        )
+        manager._network.send_server_messages.assert_awaited_once_with(FileSearch.Request(request.ticket, 'query'))
 
     @pytest.mark.asyncio
     async def test_searchUser(self, manager: SearchManager):
@@ -94,12 +79,15 @@ class TestSearchManager:
         )
 
     @pytest.mark.asyncio
-    async def test_onPeerSearchReply_shouldStoreResultsAndEmit(self, manager: SearchManager):
+    async def test_onPeerSearchReply_shouldStoreResultsAndEmit(
+        self,
+        manager: SearchManager,
+    ):
+
         TICKET = 1234
         connection = AsyncMock()
 
-        manager.requests[TICKET] = SearchRequest(
-            TICKET, 'search', SearchType.NETWORK)
+        manager.requests[TICKET] = SearchRequest(TICKET, 'search', SearchType.NETWORK)
 
         reply_message = PeerSearchReply.Request(
             'user0',
@@ -108,19 +96,12 @@ class TestSearchManager:
             has_slots_free=True,
             avg_speed=100,
             queue_size=2,
-            locked_results=[FileData(1, 'locked.mp3', 10000, 'mp3', attributes=[])]
+            locked_results=[FileData(1, 'locked.mp3', 10000, 'mp3', attributes=[])],
         )
         await manager._on_peer_search_reply(reply_message, connection)
 
         assert 1 == len(manager.requests[TICKET].results)
 
         manager._event_bus.emit.assert_has_awaits(
-            [
-                call(
-                    SearchResultEvent(
-                        manager.requests[TICKET],
-                        manager.requests[TICKET].results[0]
-                    )
-                )
-            ]
+            [call(SearchResultEvent(manager.requests[TICKET], manager.requests[TICKET].results[0]))]
         )

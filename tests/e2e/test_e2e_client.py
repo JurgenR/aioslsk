@@ -6,9 +6,12 @@ import pytest
 
 
 class TestE2EClient:
-
     @pytest.mark.asyncio
-    async def test_start_stop_explicit(self, mock_server: MockServer, tmp_path: Path):
+    async def test_start_stop_explicit(
+        self,
+        mock_server: MockServer,
+        tmp_path: Path,
+    ):
         """Start stop without login"""
         client = create_client(tmp_path, 'client_test_0', 45000)
 
@@ -23,7 +26,11 @@ class TestE2EClient:
         assert client.network.server_connection.state == ConnectionState.CLOSED
 
     @pytest.mark.asyncio
-    async def test_start_login_stop_explicit(self, mock_server: MockServer, tmp_path: Path):
+    async def test_start_login_stop_explicit(
+        self,
+        mock_server: MockServer,
+        tmp_path: Path,
+    ):
         """Start stop without login"""
         client = create_client(tmp_path, 'client_test_1', 46000)
 
@@ -41,7 +48,12 @@ class TestE2EClient:
         assert client.session is None
 
     @pytest.mark.asyncio
-    async def test_start_login_stop_contextManager(self, mock_server: MockServer, tmp_path: Path):
+    async def test_start_login_stop_contextManager(
+        self,
+        mock_server: MockServer,
+        tmp_path: Path,
+    ):
+
         client = create_client(tmp_path, 'client_test_2', 47000)
 
         async with client:

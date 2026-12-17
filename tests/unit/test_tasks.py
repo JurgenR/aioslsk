@@ -9,7 +9,6 @@ async def dummy_coro():
 
 
 class TestBackgroundTask:
-
     def test_start_shouldCreateTask(self):
         task = BackgroundTask(1.0, dummy_coro)
         async_task = Mock()
@@ -118,7 +117,6 @@ class TestBackgroundTask:
 
 
 class TestTimer:
-
     def test_start_shouldCreateTask(self):
         timer = Timer(1.0, dummy_coro)
         async_task = Mock()

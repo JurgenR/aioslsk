@@ -12,6 +12,7 @@ class DirectoryShareMode(enum.Enum):
     """Share mode for directories. The mode determines for who the results are
     locked and who can download the file
     """
+
     EVERYONE = 'everyone'
     FRIENDS = 'friends'
     USERS = 'users'
@@ -23,6 +24,7 @@ class SharedDirectory:
     This class holds information on how the directory is shared and is a
     container for shared items within this directory.
     """
+
     directory: str
     absolute_path: str
     alias: str
@@ -66,14 +68,16 @@ class SharedDirectory:
             if item.get_remote_path() == remote_path:
                 return item
         else:
-            raise FileNotFoundError(
-                f"file with remote path {remote_path!r} not found in directory {self!r}")
+            raise FileNotFoundError(f"file with remote path {remote_path!r} not found in directory {self!r}")
 
-    def get_items_for_directory(self, directory: SharedDirectory) -> set[SharedItem]:
-        """Gets items in the current directory that are part of given directory
-        """
+    def get_items_for_directory(
+        self,
+        directory: SharedDirectory,
+    ) -> set[SharedItem]:
+        """Gets items in the current directory that are part of given directory"""
         return {
-            item for item in self.items
+            item
+            for item in self.items
             if os.path.commonpath([directory.absolute_path, item.get_absolute_path()]) == directory.absolute_path
         }
 
@@ -84,33 +88,25 @@ class SharedItem:
     subdir: str
     filename: str
     modified: float
-    attributes: Optional[list[tuple[int, int]]] = field(
-        default=None,
-        init=False,
-        compare=False,
-        hash=False
-    )
+    attributes: Optional[list[tuple[int, int]]] = field(default=None, init=False, compare=False, hash=False)
 
     def get_absolute_path(self) -> str:
         """Returns the absolute path of the shared item"""
-        return os.path.join(
-            self.shared_directory.absolute_path, self.subdir, self.filename)
+        return os.path.join(self.shared_directory.absolute_path, self.subdir, self.filename)
 
     def get_remote_path(self) -> str:
         """Returns the full remote path of this file.
 
         :return: Full remote file path: Example: "@@abcde\\Music\\song.mp3"
         """
-        return normalize_remote_path(
-            '@@' + os.path.join(self.shared_directory.alias, self.subdir, self.filename))
+        return normalize_remote_path('@@' + os.path.join(self.shared_directory.alias, self.subdir, self.filename))
 
     def get_remote_directory_path(self) -> str:
         """Returns the remote directory path this file resides in
 
         :return: Remote directory path. Example: "@@abcde\\Music"
         """
-        return normalize_remote_path(
-            '@@' + os.path.join(self.shared_directory.alias, self.subdir))
+        return normalize_remote_path('@@' + os.path.join(self.shared_directory.alias, self.subdir))
 
     def get_remote_directory_path_parts(self) -> tuple[str, ...]:
         """Returns the remote directory path split into parts"""

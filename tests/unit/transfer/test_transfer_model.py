@@ -25,7 +25,6 @@ def disable_logging():
 
 
 class TestTransfer:
-
     @pytest.mark.parametrize(
         "start_time,complete_time,bytes_transfered,expected_result",
         [
@@ -34,10 +33,17 @@ class TestTransfer:
             (2.0, None, 10, 1.0),
             (2.0, 12.0, 10, 1.0),
             # Edge case: start and complete are equal
-            (2.0, 2.0, 10, 0.0)
-        ]
+            (2.0, 2.0, 10, 0.0),
+        ],
     )
-    def test_getSpeed(self, start_time, complete_time, bytes_transfered, expected_result):
+    def test_getSpeed(
+        self,
+        start_time,
+        complete_time,
+        bytes_transfered,
+        expected_result,
+    ):
+
         time_mock = MagicMock(return_value=12.0)
 
         transfer = Transfer(None, None, TransferDirection.DOWNLOAD)
@@ -58,11 +64,21 @@ class TestTransfer:
     # make use of the time.time and take away the mocked values for its own use
     # resulting in a StopIteration error
     @pytest.mark.asyncio
-    async def test_getSpeed_transferComplete_returnAverageSpeed(self, disable_logging):
+    async def test_getSpeed_transferComplete_returnAverageSpeed(
+        self,
+        disable_logging,
+    ):
+
         transfer = Transfer(None, None, TransferDirection.DOWNLOAD)
         transfer.state = InitializingState(transfer)
 
-        with patch('time.time', side_effect=[0.0, 2.0, ]):
+        with patch(
+            'time.time',
+            side_effect=[
+                0.0,
+                2.0,
+            ],
+        ):
             transfer.filesize = 100
             await transfer.state.start_transferring()
             transfer.bytes_transfered = 100
@@ -120,10 +136,14 @@ class TestTransfer:
             (AbortedState, AbortReason.BLOCKED, AbortReason.BLOCKED),
             (CompleteState, 'DEL', None),
             (CompleteState, None, None),
-        ]
+        ],
     )
     def test_unpickle_abortReason(
-            self, state_cls: type[TransferState], reason: str, expected_reason: str):
+        self,
+        state_cls: type[TransferState],
+        reason: str,
+        expected_reason: str,
+    ):
 
         transfer = Transfer('user1', '@abcdef\\file.flac', TransferDirection.UPLOAD)
         transfer.state = state_cls(transfer)

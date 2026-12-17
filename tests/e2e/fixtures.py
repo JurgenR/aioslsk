@@ -26,13 +26,16 @@ from .mock.server import MockServer
 DEFAULT_SERVER_HOSTNAME = '0.0.0.0'
 DEFAULT_SERVER_PORT = 4444
 DEFAULT_PASSWORD = 'Password'
-FILE_SHARES = os.path.join(
-    os.path.dirname(os.path.realpath(__file__)), '..', 'unit', 'resources', 'shared')
+FILE_SHARES = os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'unit', 'resources', 'shared')
 
 
 def create_client(
-        tmp_path: Path, username: str, port: int,
-        server_port: int = DEFAULT_SERVER_PORT, password: str = DEFAULT_PASSWORD) -> SoulSeekClient:
+    tmp_path: Path,
+    username: str,
+    port: int,
+    server_port: int = DEFAULT_SERVER_PORT,
+    password: str = DEFAULT_PASSWORD,
+) -> SoulSeekClient:
     """Creates a new client object
 
     :param tmp_path: Path in which downloads and shared items are stored
@@ -48,21 +51,11 @@ def create_client(
     shutil.copytree(FILE_SHARES, shared_dir, dirs_exist_ok=True)
 
     settings = Settings(
-        credentials=CredentialsSettings(
-            username=username,
-            password=password
-        ),
+        credentials=CredentialsSettings(username=username, password=password),
         network=NetworkSettings(
-            server=ServerSettings(
-                hostname='127.0.0.1',
-                port=server_port,
-                reconnect=ReconnectSettings(auto=False)
-            ),
-            listening=ListeningSettings(
-                port=port,
-                obfuscated_port=port + 1
-            ),
-            upnp=UpnpSettings(enabled=False)
+            server=ServerSettings(hostname='127.0.0.1', port=server_port, reconnect=ReconnectSettings(auto=False)),
+            listening=ListeningSettings(port=port, obfuscated_port=port + 1),
+            upnp=UpnpSettings(enabled=False),
         ),
         shares=SharesSettings(
             # Explicitly set to false as this would just schedule a scan in the
@@ -70,13 +63,8 @@ def create_client(
             # complete and manually trigger it
             scan_on_start=False,
             download=str(download_dir),
-            directories=[
-                SharedDirectorySettingEntry(
-                    path=str(shared_dir),
-                    share_mode=DirectoryShareMode.EVERYONE
-                )
-            ]
-        )
+            directories=[SharedDirectorySettingEntry(path=str(shared_dir), share_mode=DirectoryShareMode.EVERYONE)],
+        ),
     )
 
     return SoulSeekClient(settings)
@@ -93,7 +81,10 @@ def create_clients(tmp_path: Path, amount: int) -> list[SoulSeekClient]:
     return clients
 
 
-async def client_start_and_scan(client: SoulSeekClient, timeout: float = 3) -> SoulSeekClient:
+async def client_start_and_scan(
+    client: SoulSeekClient,
+    timeout: float = 3,
+) -> SoulSeekClient:
     """Starts the client, logs in, scans the shares and waits for client to be
     logged on
     """
@@ -103,8 +94,7 @@ async def client_start_and_scan(client: SoulSeekClient, timeout: float = 3) -> S
         init_event.set()
 
     # Wait for the complete session initialization to be complete
-    client.events.register(
-        SessionInitializedEvent, set_event, priority=999999)
+    client.events.register(SessionInitializedEvent, set_event, priority=999999)
 
     await client.start()
     await client.login()
@@ -117,19 +107,15 @@ async def client_start_and_scan(client: SoulSeekClient, timeout: float = 3) -> S
 
 
 @pytest_asyncio.fixture
-async def mock_server(request: FixtureRequest) -> AsyncGenerator[MockServer, None]:
+async def mock_server(
+    request: FixtureRequest,
+) -> AsyncGenerator[MockServer, None]:
+
     server = MockServer(
-        hostname=DEFAULT_SERVER_HOSTNAME,
-        ports={DEFAULT_SERVER_PORT},
-        settings=getattr(request, 'param', None)
+        hostname=DEFAULT_SERVER_HOSTNAME, ports={DEFAULT_SERVER_PORT}, settings=getattr(request, 'param', None)
     )
     await server.connect(start_serving=False)
-    await asyncio.gather(
-        *[
-            connection.start_serving()
-            for connection in server.connections.values()
-        ]
-    )
+    await asyncio.gather(*[connection.start_serving() for connection in server.connections.values()])
 
     yield server
 
@@ -161,14 +147,17 @@ async def client_2(tmp_path: Path) -> AsyncGenerator[SoulSeekClient, None]:
 
 
 @pytest_asyncio.fixture
-async def clients(tmp_path: Path, request) -> AsyncGenerator[list[SoulSeekClient], None]:
+async def clients(
+    tmp_path: Path,
+    request,
+) -> AsyncGenerator[list[SoulSeekClient], None]:
+
     client_list = create_clients(tmp_path, amount=request.param)
 
     stop_tasks = [client.stop() for client in client_list]
 
     start_results = await asyncio.gather(
-        *[client_start_and_scan(client) for client in client_list],
-        return_exceptions=True
+        *[client_start_and_scan(client) for client in client_list], return_exceptions=True
     )
 
     exceptions = [result for result in start_results if isinstance(result, Exception)]

@@ -34,9 +34,13 @@ class InterestManager(BaseManager):
     """Class handling interests and recommendations"""
 
     def __init__(
-            self, settings: Settings,
-            event_bus: EventBus,
-            user_manager: UserManager, network: Network):
+        self,
+        settings: Settings,
+        event_bus: EventBus,
+        user_manager: UserManager,
+        network: Network,
+    ):
+
         self._settings: Settings = settings
         self._event_bus: EventBus = event_bus
         self._user_manager: UserManager = user_manager
@@ -47,10 +51,8 @@ class InterestManager(BaseManager):
         self.register_listeners()
 
     def register_listeners(self):
-        self._event_bus.register(
-            MessageReceivedEvent, self._on_message_received)
-        self._event_bus.register(
-            SessionInitializedEvent, self._on_session_initialized)
+        self._event_bus.register(MessageReceivedEvent, self._on_message_received)
+        self._event_bus.register(SessionInitializedEvent, self._on_session_initialized)
 
     async def advertise_interests(self):
         """Advertises all interests and hated interests defined in the settings
@@ -58,92 +60,103 @@ class InterestManager(BaseManager):
         """
         messages = []
         for interest in self._settings.interests.liked:
-            messages.append(
-                self._network.send_server_messages(
-                    AddInterest.Request(interest)
-                )
-            )
+            messages.append(self._network.send_server_messages(AddInterest.Request(interest)))
 
         for hated_interest in self._settings.interests.hated:
-            messages.append(
-                self._network.send_server_messages(
-                    AddHatedInterest.Request(hated_interest)
-                )
-            )
+            messages.append(self._network.send_server_messages(AddHatedInterest.Request(hated_interest)))
 
         await asyncio.gather(*messages, return_exceptions=True)
 
     # Recommendations / interests
     @on_message(GetRecommendations.Response)
     async def _on_get_recommendations(
-            self, message: GetRecommendations.Response, connection: ServerConnection):
+        self,
+        message: GetRecommendations.Response,
+        connection: ServerConnection,
+    ):
 
         await self._event_bus.emit(
             RecommendationsEvent(
                 recommendations=message.recommendations,
                 unrecommendations=message.unrecommendations,
-                raw_message=message
+                raw_message=message,
             )
         )
 
     @on_message(GetGlobalRecommendations.Response)
     async def _on_get_global_recommendations(
-            self, message: GetGlobalRecommendations.Response, connection: ServerConnection):
+        self,
+        message: GetGlobalRecommendations.Response,
+        connection: ServerConnection,
+    ):
 
         await self._event_bus.emit(
             GlobalRecommendationsEvent(
                 recommendations=message.recommendations,
                 unrecommendations=message.unrecommendations,
-                raw_message=message
+                raw_message=message,
             )
         )
 
     @on_message(GetItemRecommendations.Response)
     async def _on_get_item_recommendations(
-            self, message: GetItemRecommendations.Response, connection: ServerConnection):
+        self,
+        message: GetItemRecommendations.Response,
+        connection: ServerConnection,
+    ):
 
         await self._event_bus.emit(
-            ItemRecommendationsEvent(
-                item=message.item,
-                recommendations=message.recommendations,
-                raw_message=message
-            )
+            ItemRecommendationsEvent(item=message.item, recommendations=message.recommendations, raw_message=message)
         )
 
     @on_message(GetUserInterests.Response)
-    async def _on_get_user_interests(self, message: GetUserInterests.Response, connection: ServerConnection):
+    async def _on_get_user_interests(
+        self,
+        message: GetUserInterests.Response,
+        connection: ServerConnection,
+    ):
+
         await self._event_bus.emit(
             UserInterestsEvent(
                 user=self._user_manager.get_user_object(message.username),
                 interests=message.interests,
                 hated_interests=message.hated_interests,
-                raw_message=message
+                raw_message=message,
             )
         )
 
     @on_message(GetSimilarUsers.Response)
-    async def _on_get_similar_users(self, message: GetSimilarUsers.Response, connection: ServerConnection):
+    async def _on_get_similar_users(
+        self,
+        message: GetSimilarUsers.Response,
+        connection: ServerConnection,
+    ):
+
         await self._event_bus.emit(
             SimilarUsersEvent(
                 users=[
-                    (self._user_manager.get_user_object(user.username), user.score, )
+                    (
+                        self._user_manager.get_user_object(user.username),
+                        user.score,
+                    )
                     for user in message.users
                 ],
-                raw_message=message
+                raw_message=message,
             )
         )
 
     @on_message(GetItemSimilarUsers.Response)
     async def _on_get_item_similar_users(
-            self, message: GetItemSimilarUsers.Response, connection: ServerConnection):
+        self,
+        message: GetItemSimilarUsers.Response,
+        connection: ServerConnection,
+    ):
+
         await self._event_bus.emit(
             ItemSimilarUsersEvent(
                 item=message.item,
-                users=[
-                    self._user_manager.get_user_object(username)
-                    for username in message.usernames
-                ],
-                raw_message=message
+                users=[self._user_manager.get_user_object(username) for username in message.usernames],
+                raw_message=message,
             )
         )
 

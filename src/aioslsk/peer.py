@@ -34,11 +34,14 @@ class PeerManager(BaseManager):
     """Peer manager is responsible for handling peer messages"""
 
     def __init__(
-            self, settings: Settings,
-            event_bus: EventBus,
-            user_manager: UserManager,
-            shares_manager: SharesManager, upload_info_provider: UploadInfoProvider,
-            network: Network):
+        self,
+        settings: Settings,
+        event_bus: EventBus,
+        user_manager: UserManager,
+        shares_manager: SharesManager,
+        upload_info_provider: UploadInfoProvider,
+        network: Network,
+    ):
 
         self._settings: Settings = settings
         self._event_bus: EventBus = event_bus
@@ -54,41 +57,40 @@ class PeerManager(BaseManager):
         self.register_listeners()
 
     def register_listeners(self):
-        self._event_bus.register(
-            MessageReceivedEvent, self._on_message_received)
+        self._event_bus.register(MessageReceivedEvent, self._on_message_received)
 
     # Peer messages
 
     @on_message(PeerSharesRequest.Request)
-    async def _on_peer_shares_request(self, message: PeerSharesRequest.Request, connection: PeerConnection):
+    async def _on_peer_shares_request(
+        self,
+        message: PeerSharesRequest.Request,
+        connection: PeerConnection,
+    ):
 
         if not connection.username:
-            logger.warning(
-                "got PeerSharesRequest for a connection that wasn't properly initialized")
+            logger.warning("got PeerSharesRequest for a connection that wasn't properly initialized")
             return
 
         if self._settings.users.is_blocked(connection.username, BlockingFlag.SHARES):
             return
 
         visible, locked = self._shares_manager.create_shares_reply(connection.username)
-        await connection.send_message(
-            PeerSharesReply.Request(
-                directories=visible,
-                locked_directories=locked
-            )
-        )
+        await connection.send_message(PeerSharesReply.Request(directories=visible, locked_directories=locked))
 
     @on_message(PeerSharesReply.Request)
-    async def _on_peer_shares_reply(self, message: PeerSharesReply.Request, connection: PeerConnection):
+    async def _on_peer_shares_reply(
+        self,
+        message: PeerSharesReply.Request,
+        connection: PeerConnection,
+    ):
 
         if not connection.username:
-            logger.warning(
-                "got PeerSharesRequest for a connection that wasn't properly initialized")
+            logger.warning("got PeerSharesRequest for a connection that wasn't properly initialized")
             return
 
         logger.info(
-            "PeerSharesReply : from username %s, got %d directories",
-            connection.username, len(message.directories)
+            "PeerSharesReply : from username %s, got %d directories", connection.username, len(message.directories)
         )
 
         user = self._user_manager.get_user_object(connection.username)
@@ -98,17 +100,19 @@ class PeerManager(BaseManager):
                 user=user,
                 directories=message.directories,
                 locked_directories=message.locked_directories or [],
-                raw_message=message
+                raw_message=message,
             )
         )
 
     @on_message(PeerDirectoryContentsRequest.Request)
     async def _on_peer_directory_contents_req(
-            self, message: PeerDirectoryContentsRequest.Request, connection: PeerConnection):
+        self,
+        message: PeerDirectoryContentsRequest.Request,
+        connection: PeerConnection,
+    ):
 
         if not connection.username:
-            logger.warning(
-                "got PeerDirectoryContentsRequest for a connection that wasn't properly initialized")
+            logger.warning("got PeerDirectoryContentsRequest for a connection that wasn't properly initialized")
             return
 
         if self._settings.users.is_blocked(connection.username, BlockingFlag.SHARES):
@@ -117,37 +121,37 @@ class PeerManager(BaseManager):
         directories = self._shares_manager.create_directory_reply(message.directory)
         await connection.send_message(
             PeerDirectoryContentsReply.Request(
-                ticket=message.ticket,
-                directory=message.directory,
-                directories=directories
+                ticket=message.ticket, directory=message.directory, directories=directories
             )
         )
 
     @on_message(PeerDirectoryContentsReply.Request)
     async def _on_peer_directory_contents_reply(
-            self, message: PeerDirectoryContentsReply.Request, connection: PeerConnection):
+        self,
+        message: PeerDirectoryContentsReply.Request,
+        connection: PeerConnection,
+    ):
 
         if not connection.username:
-            logger.warning(
-                "got PeerDirectoryContentsReply for a connection that wasn't properly initialized")
+            logger.warning("got PeerDirectoryContentsReply for a connection that wasn't properly initialized")
             return
 
         user = self._user_manager.get_user_object(connection.username)
         await self._event_bus.emit(
             UserDirectoryEvent(
-                user=user,
-                directory=message.directory,
-                directories=message.directories,
-                raw_message=message
+                user=user, directory=message.directory, directories=message.directories, raw_message=message
             )
         )
 
     @on_message(PeerUserInfoRequest.Request)
-    async def _on_peer_user_info_request(self, message: PeerUserInfoRequest.Request, connection: PeerConnection):
+    async def _on_peer_user_info_request(
+        self,
+        message: PeerUserInfoRequest.Request,
+        connection: PeerConnection,
+    ):
 
         if not connection.username:
-            logger.warning(
-                "got PeerSharesRequest for a connection that wasn't properly initialized")
+            logger.warning("got PeerSharesRequest for a connection that wasn't properly initialized")
             return
 
         if self._settings.users.is_blocked(connection.username, BlockingFlag.INFO):
@@ -163,7 +167,7 @@ class PeerManager(BaseManager):
                 picture=picture,
                 upload_slots=self._upload_info_provider.get_upload_slots(),
                 queue_size=self._upload_info_provider.get_queue_size(),
-                has_slots_free=self._upload_info_provider.has_slots_free()
+                has_slots_free=self._upload_info_provider.has_slots_free(),
             )
         )
 

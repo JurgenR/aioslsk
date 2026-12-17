@@ -12,11 +12,9 @@ logger = logging.getLogger(__name__)
 class TransferCache(Protocol):
     """Abstract base class for storing shares"""
 
-    def read(self) -> list['Transfer']:
-        ...
+    def read(self) -> list['Transfer']: ...
 
-    def write(self, transfers: list['Transfer']):
-        ...
+    def write(self, transfers: list['Transfer']): ...
 
 
 class TransferNullCache:
@@ -61,11 +59,7 @@ class TransferShelveCache:
             keys = set()
             for transfer in transfers:
                 key = hashlib.sha256(
-                    (
-                        transfer.username +
-                        transfer.remote_path +
-                        str(transfer.direction.value)
-                    ).encode('utf-8')
+                    (transfer.username + transfer.remote_path + str(transfer.direction.value)).encode('utf-8')
                 ).hexdigest()
                 keys.add(key)
                 database[key] = transfer

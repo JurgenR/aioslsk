@@ -16,16 +16,19 @@ logger = logging.getLogger(__name__)
 class ServerManager(BaseManager):
     """Class handling server state changes"""
 
-    def __init__(self, settings: Settings, event_bus: EventBus, network: Network):
+    def __init__(
+        self,
+        settings: Settings,
+        event_bus: EventBus,
+        network: Network,
+    ):
+
         self._settings: Settings = settings
         self._event_bus: EventBus = event_bus
         self._network: Network = network
 
         self._ping_task: BackgroundTask = BackgroundTask(
-            interval=SERVER_PING_INTERVAL,
-            task_coro=self._ping_job,
-            preempt_wait=True,
-            name='server-ping-task'
+            interval=SERVER_PING_INTERVAL, task_coro=self._ping_job, preempt_wait=True, name='server-ping-task'
         )
 
         self.register_listeners()
@@ -35,8 +38,7 @@ class ServerManager(BaseManager):
         return self._network.server_connection.state
 
     def register_listeners(self):
-        self._event_bus.register(
-            ConnectionStateChangedEvent, self._on_state_changed)
+        self._event_bus.register(ConnectionStateChangedEvent, self._on_state_changed)
 
     async def send_ping(self):
         """Send ping to the server"""

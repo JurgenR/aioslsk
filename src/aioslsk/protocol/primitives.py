@@ -30,6 +30,7 @@ These metadata keys are implemented:
     * deserialization : during deserialization the code will determine if the message
       has been fully parsed. If not it will parse this field
 """
+
 from dataclasses import dataclass, field, Field, fields, is_dataclass
 import enum
 import hashlib
@@ -54,23 +55,18 @@ T = TypeVar('T', bound='Deserializable')
 
 class Deserializable(Protocol):
     @classmethod
-    def deserialize(cls, pos: int, data: bytes, /) -> tuple[int, Self]:
-        ...
+    def deserialize(cls, pos: int, data: bytes, /) -> tuple[int, Self]: ...
 
 
 class Serializable(Protocol):
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        ...
+    def __init__(self, *args: Any, **kwargs: Any) -> None: ...
 
     @classmethod
-    def deserialize(cls, pos: int, data: bytes) -> tuple[int, Self]:
-        ...
+    def deserialize(cls, pos: int, data: bytes) -> tuple[int, Self]: ...
 
-    def serialize(self, *args, **kwargs) -> bytes:
-        ...
+    def serialize(self, *args, **kwargs) -> bytes: ...
 
-    def serialize_into(self, buffer: bytearray, *args, **kwargs):
-        ...
+    def serialize_into(self, buffer: bytearray, *args, **kwargs): ...
 
 
 class AttributeKey(enum.Enum):
@@ -159,7 +155,6 @@ class int32(int):
 
 
 class string(str):
-
     def serialize(self, encoding: str = 'utf-8') -> bytes:
         byte_string = self.encode(encoding)
 
@@ -176,8 +171,7 @@ class string(str):
         end_pos = pos_after_len + length
         value = data[pos_after_len:end_pos]
         if len(value) != length:
-            raise Exception(
-                f"expected string with length ({length}), got {len(value)}")
+            raise Exception(f"expected string with length ({length}), got {len(value)}")
 
         try:
             return end_pos, value.decode('utf-8')
@@ -186,7 +180,6 @@ class string(str):
 
 
 class bytearr(bytes):
-
     def serialize(self) -> bytes:
         length = len(self)
         return uint32(length).serialize() + bytes(self)
@@ -198,7 +191,7 @@ class bytearr(bytes):
     @classmethod
     def deserialize(cls, pos: int, data: bytes) -> tuple[int, bytes]:
         pos_after_len, length = uint32.deserialize(pos, data)
-        value = data[pos_after_len:pos_after_len + length]
+        value = data[pos_after_len : pos_after_len + length]
         return pos_after_len + length, value
 
 
@@ -215,7 +208,7 @@ class ipaddr(str):
 
     @classmethod
     def deserialize(cls, pos: int, data: bytes) -> tuple[int, str]:
-        value = cls.STRUCT.unpack(data[pos:pos + 4])[0]
+        value = cls.STRUCT.unpack(data[pos : pos + 4])[0]
         ip_addr = socket.inet_ntoa(bytes(reversed(value)))
         return pos + 4, ip_addr
 
@@ -235,13 +228,21 @@ class boolean(int):
 
 
 class array(list):
+    def serialize(
+        self,
+        element_type: 'type[Serializable] | type[ProtocolDataclass]',
+    ) -> bytes:
 
-    def serialize(self, element_type: 'type[Serializable] | type[ProtocolDataclass]') -> bytes:
         buffer = bytearray()
         self.serialize_into(buffer, element_type)
         return bytes(buffer)
 
-    def serialize_into(self, buffer: bytearray, element_type: 'type[Serializable] | type[ProtocolDataclass]'):
+    def serialize_into(
+        self,
+        buffer: bytearray,
+        element_type: 'type[Serializable] | type[ProtocolDataclass]',
+    ):
+
         uint32(len(self)).serialize_into(buffer)
         if is_dataclass(element_type):
             for value in self:
@@ -252,7 +253,13 @@ class array(list):
                 element_type(value).serialize_into(buffer)  # ty: ignore[too-many-positional-arguments]
 
     @classmethod
-    def deserialize(cls, pos: int, data: bytes, element_type: type[T]) -> tuple[int, list[T]]:
+    def deserialize(
+        cls,
+        pos: int,
+        data: bytes,
+        element_type: type[T],
+    ) -> tuple[int, list[T]]:
+
         items = []
         pos, array_len = uint32.deserialize(pos, data)
         func = element_type.deserialize
@@ -278,6 +285,7 @@ class ProtocolDataclass:
             password: str = field(metadata={'type': string})
             has_privileges: bool = field(metadata={'type': boolean})
     """
+
     _CACHED_FIELDS: Optional[tuple[Field, ...]] = None
     """Cache version of the ``dataclasses.fields`` return for the current class
     """
@@ -335,8 +343,7 @@ class ProtocolDataclass:
             if isinstance(proto_type, ProtocolDataclass):
                 pos, value = proto_type.deserialize(pos, message)
             elif 'subtype' in obj_field.metadata:
-                pos, value = proto_type.deserialize(
-                    pos, message, obj_field.metadata['subtype'])  # ty: ignore[too-many-positional-arguments]
+                pos, value = proto_type.deserialize(pos, message, obj_field.metadata['subtype'])  # ty: ignore[too-many-positional-arguments]
             else:
                 pos, value = proto_type.deserialize(pos, message)
 
@@ -345,7 +352,14 @@ class ProtocolDataclass:
         return pos, cls(**field_map)
 
     @classmethod
-    def _field_needs_deserialization(cls, field: Field, field_map: dict[str, Any], pos: int, message: bytes):
+    def _field_needs_deserialization(
+        cls,
+        field: Field,
+        field_map: dict[str, Any],
+        pos: int,
+        message: bytes,
+    ):
+
         # For if_true and if_false we need to return only if the condition is
         # is false as we still want to check the 'optional' field
         if 'if_true' in field.metadata:
@@ -387,6 +401,7 @@ class MessageDataclass(ProtocolDataclass):
     * Prepending the message with length and MESSAGE_ID
     * Optionally the message data will (de)compressed
     """
+
     MESSAGE_ID: ClassVar[uint8 | uint32] = uint32(0x00)
 
     def serialize(self, compress: bool = False) -> bytes:
@@ -417,7 +432,12 @@ class MessageDataclass(ProtocolDataclass):
         buffer.extend(message)
 
     @classmethod
-    def deserialize(cls, pos: int, message: bytes, decompress: bool = False) -> Self:
+    def deserialize(
+        cls,
+        pos: int,
+        message: bytes,
+        decompress: bool = False,
+    ) -> Self:
         """Deserializes the passed ``message`` into an object of the current type
 
         In case the message needs to be decompressed just override this method
@@ -443,10 +463,7 @@ class MessageDataclass(ProtocolDataclass):
             pos, obj = super(MessageDataclass, cls).deserialize(pos, message)
 
         if pos < len(message):  # check if there's any unparsed bytes left
-            logger.warning(
-                "message has %d unparsed bytes : %r",
-                len(message[pos:]), message
-            )
+            logger.warning("message has %d unparsed bytes : %r", len(message[pos:]), message)
 
         return obj
 
@@ -534,11 +551,11 @@ class FileData(ProtocolDataclass):
 
     def serialize(self) -> bytes:
         return (
-            uint8(self.unknown).serialize() +
-            string(self.filename).serialize() +
-            uint64(self.filesize).serialize() +
-            string(self.extension).serialize() +
-            array(self.attributes).serialize(Attribute)
+            uint8(self.unknown).serialize()
+            + string(self.filename).serialize()
+            + uint64(self.filesize).serialize()
+            + string(self.extension).serialize()
+            + array(self.attributes).serialize(Attribute)
         )
 
     def serialize_into(self, buffer: bytearray):

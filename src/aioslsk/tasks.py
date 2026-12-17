@@ -9,8 +9,7 @@ logger = logging.getLogger(__name__)
 
 Interval = float | Callable[[], float]
 TaskCoroutine = Union[
-    Callable[[], Coroutine[None, None, Optional[float]]],
-    Callable[[Any], Coroutine[None, None, Optional[float]]]
+    Callable[[], Coroutine[None, None, Optional[float]]], Callable[[Any], Coroutine[None, None, Optional[float]]]
 ]
 
 
@@ -27,9 +26,13 @@ class BackgroundTask:
     """
 
     def __init__(
-            self, interval: Interval, task_coro: TaskCoroutine,
-            preempt_wait: bool = False, name: str = 'background-task',
-            context: Optional[Any] = None):
+        self,
+        interval: Interval,
+        task_coro: TaskCoroutine,
+        preempt_wait: bool = False,
+        name: str = 'background-task',
+        context: Optional[Any] = None,
+    ):
 
         self.interval: Interval = interval
         self.preempt_wait: bool = preempt_wait
@@ -78,7 +81,12 @@ class BackgroundTask:
 class Timer:
     """Re-schedulable timer which runs a callback after completion"""
 
-    def __init__(self, timeout: float, callback: Callable[[], Coroutine[None, None, Any]]):
+    def __init__(
+        self,
+        timeout: float,
+        callback: Callable[[], Coroutine[None, None, Any]],
+    ):
+
         self.timeout: float = timeout
         self.callback: Callable[[], Coroutine[None, None, Any]] = callback
         self._task: Optional[asyncio.Task] = None

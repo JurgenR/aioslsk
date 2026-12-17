@@ -16,11 +16,15 @@ logger = logging.getLogger(__name__)
 
 
 class Peer:
-
     def __init__(
-            self, hostname: str, port: int, server: MockServer,
-            reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
-            user: Optional[User] = None):
+        self,
+        hostname: str,
+        port: int,
+        server: MockServer,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        user: Optional[User] = None,
+    ):
 
         self.hostname: str = hostname
         self.port: int = port
@@ -54,8 +58,7 @@ class Peer:
 
     def start_reader_loop(self):
         self.reader_loop = asyncio.create_task(
-            self._message_reader_loop(),
-            name=f'reader-loop-{self.hostname}:{self.port}'
+            self._message_reader_loop(), name=f'reader-loop-{self.hostname}:{self.port}'
         )
 
     def stop_reader_loop(self):
@@ -88,7 +91,9 @@ class Peer:
                 try:
                     message = ServerMessage.deserialize_request(message_data)
                 except Exception:
-                    logger.exception(f"{self.hostname}:{self.port} : failed to parse message data : {message_data.hex()}")
+                    logger.exception(
+                        f"{self.hostname}:{self.port} : failed to parse message data : {message_data.hex()}"
+                    )
                 else:
                     logger.info(f"{self.hostname}:{self.port}: receive : {message!r}")
                     try:

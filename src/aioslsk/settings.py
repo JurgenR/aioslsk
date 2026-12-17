@@ -158,10 +158,7 @@ class RoomsSettings(BaseModel, validate_assignment=True):
 
 class UsersSettings(BaseModel, validate_assignment=True):
     friends: set[str] = Field(default_factory=set)
-    blocked: Annotated[
-        dict[str, BlockingFlag],
-        BeforeValidator(translate_blocked_users)
-    ] = Field(default_factory=dict)
+    blocked: Annotated[dict[str, BlockingFlag], BeforeValidator(translate_blocked_users)] = Field(default_factory=dict)
 
     def is_blocked(self, username: str, flag: BlockingFlag) -> bool:
         return bool(self.blocked.get(username, BlockingFlag.NONE) & flag)
@@ -195,12 +192,7 @@ def _main(args):
     import sys
 
     if args.command == 'generate':
-        settings = Settings(
-            credentials=CredentialsSettings(
-                username=args.username,
-                password=args.password
-            )
-        )
+        settings = Settings(credentials=CredentialsSettings(username=args.username, password=args.password))
 
         dump = settings.model_dump(mode='json')
         json.dump(dump, sys.stdout, indent=2)

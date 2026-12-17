@@ -13,6 +13,8 @@ class AdminMessage:
     ROOM_CANNOT_ENTER_PRIVATE_ROOM = "The room you are trying to enter ({}) is registered as private."
     ROOM_CANNOT_CREATE_EMPTY = "Could not create room. Reason: Room name empty."
     ROOM_CANNOT_CREATE_SPACES = "Could not create room. Reason: Room name {} contains leading or trailing spaces."
-    ROOM_CANNOT_CREATE_SPACES_MULTIPLE = "Could not create room. Reason: Room name {} contains multiple following spaces."
+    ROOM_CANNOT_CREATE_SPACES_MULTIPLE = (
+        "Could not create room. Reason: Room name {} contains multiple following spaces."
+    )
     ROOM_CANNOT_CREATE_INVALID_CHARACTERS = "Could not create room. Reason: Room name {} contains invalid characters."
     ROOM_CANNOT_CREATE_PUBLIC = "Room ({}) is registered as public."

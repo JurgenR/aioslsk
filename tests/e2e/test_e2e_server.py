@@ -55,9 +55,13 @@ from unittest.mock import AsyncMock
 
 
 class TestE2EServer:
-
     @pytest.mark.asyncio
-    async def test_add_remove_interest(self, mock_server: MockServer, client_1: SoulSeekClient):
+    async def test_add_remove_interest(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+    ):
+
         await wait_until_clients_initialized(mock_server, amount=1)
 
         username = client_1.settings.credentials.username
@@ -73,7 +77,12 @@ class TestE2EServer:
         assert len(mock_server.find_user_by_name(username).interests) == 0
 
     @pytest.mark.asyncio
-    async def test_add_remove_hated_interest(self, mock_server: MockServer, client_1: SoulSeekClient):
+    async def test_add_remove_hated_interest(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+    ):
+
         await wait_until_clients_initialized(mock_server, amount=1)
 
         username = client_1.settings.credentials.username
@@ -89,7 +98,13 @@ class TestE2EServer:
         assert len(mock_server.find_user_by_name(username).hated_interests) == 0
 
     @pytest.mark.asyncio
-    async def test_get_user_interests(self, mock_server: MockServer, client_1: SoulSeekClient, client_2: SoulSeekClient):
+    async def test_get_user_interests(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+    ):
+
         listener = AsyncMock()
         client_1.events.register(UserInterestsEvent, listener)
 
@@ -101,8 +116,7 @@ class TestE2EServer:
         user_2.interests = {'interest0'}
         user_2.hated_interests = {'hinterest0'}
 
-        actual_interests, actual_hinterests = await client_1(
-            GetUserInterestsCommand(username2), response=True)
+        actual_interests, actual_hinterests = await client_1(GetUserInterestsCommand(username2), response=True)
 
         assert actual_interests == ['interest0']
         assert actual_hinterests == ['hinterest0']
@@ -114,7 +128,13 @@ class TestE2EServer:
         assert event.hated_interests == ['hinterest0']
 
     @pytest.mark.asyncio
-    async def test_get_item_similar_users(self, mock_server: MockServer, client_1: SoulSeekClient, client_2: SoulSeekClient):
+    async def test_get_item_similar_users(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+    ):
+
         listener = AsyncMock()
         client_1.events.register(ItemSimilarUsersEvent, listener)
 
@@ -125,8 +145,7 @@ class TestE2EServer:
         user_2 = mock_server.find_user_by_name(username2)
         user_2.interests = {'interest0'}
 
-        actual_users = await client_1(
-            GetItemSimilarUsersCommand('interest0'), response=True)
+        actual_users = await client_1(GetItemSimilarUsersCommand('interest0'), response=True)
 
         assert len(actual_users) == 1
         assert actual_users[0].name == username2
@@ -138,7 +157,13 @@ class TestE2EServer:
         assert event.users[0].name == username2
 
     @pytest.mark.asyncio
-    async def test_get_similar_users(self, mock_server: MockServer, client_1: SoulSeekClient, client_2: SoulSeekClient):
+    async def test_get_similar_users(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+    ):
+
         listener = AsyncMock()
         client_1.events.register(SimilarUsersEvent, listener)
 
@@ -165,7 +190,13 @@ class TestE2EServer:
         assert event.users[0][1] == 1
 
     @pytest.mark.asyncio
-    async def test_get_item_recommendations(self, mock_server: MockServer, client_1: SoulSeekClient, client_2: SoulSeekClient):
+    async def test_get_item_recommendations(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+    ):
+
         listener = AsyncMock()
         client_1.events.register(ItemRecommendationsEvent, listener)
 
@@ -177,13 +208,9 @@ class TestE2EServer:
         user_2.interests = {'interest0', 'interest1'}
         user_2.hated_interests = {'hinterest0'}
 
-        expected_recommendations = [
-            Recommendation('interest1', 1),
-            Recommendation('hinterest0', -1)
-        ]
+        expected_recommendations = [Recommendation('interest1', 1), Recommendation('hinterest0', -1)]
 
-        actual_recommendations = await client_1(
-            GetItemRecommendationsCommand('interest0'), response=True)
+        actual_recommendations = await client_1(GetItemRecommendationsCommand('interest0'), response=True)
 
         assert actual_recommendations == unordered(expected_recommendations)
 
@@ -193,7 +220,13 @@ class TestE2EServer:
         assert event.recommendations == unordered(expected_recommendations)
 
     @pytest.mark.asyncio
-    async def test_get_global_recommendations(self, mock_server: MockServer, client_1: SoulSeekClient, client_2: SoulSeekClient):
+    async def test_get_global_recommendations(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+    ):
+
         listener = AsyncMock()
         client_1.events.register(GlobalRecommendationsEvent, listener)
 
@@ -208,11 +241,12 @@ class TestE2EServer:
         expected_recommendations = [
             Recommendation('interest0', 1),
             Recommendation('interest1', 1),
-            Recommendation('hinterest0', -1)
+            Recommendation('hinterest0', -1),
         ]
 
         actual_recommendations, actual_unrecommendations = await client_1(
-            GetGlobalRecommendationsCommand(), response=True)
+            GetGlobalRecommendationsCommand(), response=True
+        )
 
         assert actual_recommendations == unordered(expected_recommendations)
         assert actual_unrecommendations == unordered(expected_recommendations)
@@ -223,7 +257,13 @@ class TestE2EServer:
         assert event.unrecommendations == unordered(expected_recommendations)
 
     @pytest.mark.asyncio
-    async def test_get_recommendations(self, mock_server: MockServer, client_1: SoulSeekClient, client_2: SoulSeekClient):
+    async def test_get_recommendations(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+    ):
+
         listener = AsyncMock()
         client_1.events.register(RecommendationsEvent, listener)
 
@@ -239,13 +279,9 @@ class TestE2EServer:
         user_2.interests = {'interest0', 'interest1'}
         user_2.hated_interests = {'hinterest0'}
 
-        expected_recommendations = [
-            Recommendation('interest1', 1),
-            Recommendation('hinterest0', -1)
-        ]
+        expected_recommendations = [Recommendation('interest1', 1), Recommendation('hinterest0', -1)]
 
-        actual_recommendations, actual_unrecommendations = await client_1(
-            GetRecommendationsCommand(), response=True)
+        actual_recommendations, actual_unrecommendations = await client_1(GetRecommendationsCommand(), response=True)
 
         assert actual_recommendations == unordered(expected_recommendations)
         assert actual_unrecommendations == unordered(expected_recommendations)
@@ -256,7 +292,12 @@ class TestE2EServer:
         assert event.unrecommendations == unordered(expected_recommendations)
 
     @pytest.mark.asyncio
-    async def test_set_get_user_status(self, mock_server: MockServer, client_1: SoulSeekClient):
+    async def test_set_get_user_status(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+    ):
+
         await wait_until_clients_initialized(mock_server, amount=1)
 
         username = client_1.settings.credentials.username
@@ -264,14 +305,19 @@ class TestE2EServer:
 
         await client_1.execute(SetStatusCommand(expected_status))
 
-        actual_status, actual_privs = await client_1.execute(
-            GetUserStatusCommand(username), response=True)
+        actual_status, actual_privs = await client_1.execute(GetUserStatusCommand(username), response=True)
 
         assert actual_status == expected_status
         assert actual_privs is False
 
     @pytest.mark.asyncio
-    async def test_join_public_room(self, mock_server: MockServer, client_1: SoulSeekClient, client_2: SoulSeekClient):
+    async def test_join_public_room(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+    ):
+
         listener = AsyncMock()
         client_1.events.register(RoomJoinedEvent, listener)
         await wait_until_clients_initialized(mock_server, amount=2)
@@ -283,8 +329,7 @@ class TestE2EServer:
 
         # First user joins / creates room
 
-        room: Room = await client_1.execute(
-            JoinRoomCommand(room_name, private=False), response=True)
+        room: Room = await client_1.execute(JoinRoomCommand(room_name, private=False), response=True)
 
         assert room.name == room_name
         assert room.private is False
@@ -293,8 +338,7 @@ class TestE2EServer:
 
         # Second user joins room
 
-        room2: Room = await client_2.execute(
-            JoinRoomCommand(room_name, private=False), response=True)
+        room2: Room = await client_2.execute(JoinRoomCommand(room_name, private=False), response=True)
 
         assert room2.name == room_name
         assert room2.private is False
@@ -314,7 +358,12 @@ class TestE2EServer:
         assert event.room.name == room_name
 
     @pytest.mark.asyncio
-    async def test_join_private_room(self, mock_server: MockServer, client_1: SoulSeekClient):
+    async def test_join_private_room(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+    ):
+
         listener = AsyncMock()
         client_1.events.register(RoomJoinedEvent, listener)
 
@@ -335,7 +384,12 @@ class TestE2EServer:
         assert username1 in [user.name for user in client_1.rooms.rooms[room_name].users]
 
     @pytest.mark.asyncio
-    async def test_join_public_room(self, mock_server: MockServer, client_1: SoulSeekClient):
+    async def test_join_public_room(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+    ):
+
         listener = AsyncMock()
         client_1.events.register(RoomJoinedEvent, listener)
         await wait_until_clients_initialized(mock_server, amount=1)
@@ -346,8 +400,7 @@ class TestE2EServer:
 
         # First user joins / creates room
 
-        room: Room = await client_1.execute(
-            JoinRoomCommand(room_name, private=False), response=True)
+        room: Room = await client_1.execute(JoinRoomCommand(room_name, private=False), response=True)
 
         await wait_for_listener_awaited_events(listener, 2)
 
@@ -357,7 +410,13 @@ class TestE2EServer:
         assert room.users[0].name == username1
 
     @pytest.mark.asyncio
-    async def test_private_room_grant_membership(self, mock_server: MockServer, client_1: SoulSeekClient, client_2: SoulSeekClient):
+    async def test_private_room_grant_membership(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+    ):
+
         member_granted_listener1 = AsyncMock()
         client_1.events.register(RoomMembershipGrantedEvent, member_granted_listener1)
 
@@ -376,8 +435,7 @@ class TestE2EServer:
         await client_1.execute(JoinRoomCommand(room_name, private=True), response=True)
 
         # Grant membership to second user
-        await client_1.execute(
-            GrantRoomMembershipCommand(room_name, username2), response=True)
+        await client_1.execute(GrantRoomMembershipCommand(room_name, username2), response=True)
 
         event1: RoomMembershipGrantedEvent = await wait_for_listener_awaited(member_granted_listener1)
         events2: tuple[RoomMembershipGrantedEvent] = await wait_for_listener_awaited_events(
@@ -409,7 +467,13 @@ class TestE2EServer:
         assert username2 in [user.name for user in client_2.rooms.rooms[room_name].users]
 
     @pytest.mark.asyncio
-    async def test_private_room_revoke_membership(self, mock_server: MockServer, client_1: SoulSeekClient, client_2: SoulSeekClient):
+    async def test_private_room_revoke_membership(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+    ):
+
         member_granted_listener1 = AsyncMock()
         client_1.events.register(RoomMembershipGrantedEvent, member_granted_listener1)
 
@@ -453,7 +517,13 @@ class TestE2EServer:
         assert username2 not in client_2.rooms.rooms[room_name].members
 
     @pytest.mark.asyncio
-    async def test_private_room_grant_operator(self, mock_server: MockServer, client_1: SoulSeekClient, client_2: SoulSeekClient):
+    async def test_private_room_grant_operator(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+    ):
+
         member_granted_listener1 = AsyncMock()
         client_1.events.register(RoomMembershipGrantedEvent, member_granted_listener1)
 
@@ -500,7 +570,13 @@ class TestE2EServer:
         assert username2 in client_2.rooms.rooms[room_name].operators
 
     @pytest.mark.asyncio
-    async def test_private_room_revoke_operator(self, mock_server: MockServer, client_1: SoulSeekClient, client_2: SoulSeekClient):
+    async def test_private_room_revoke_operator(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+    ):
+
         member_granted_listener1 = AsyncMock()
         client_1.events.register(RoomMembershipGrantedEvent, member_granted_listener1)
 
@@ -555,7 +631,13 @@ class TestE2EServer:
         assert username2 not in client_2.rooms.rooms[room_name].operators
 
     @pytest.mark.asyncio
-    async def test_private_room_drop_membership(self, mock_server: MockServer, client_1: SoulSeekClient, client_2: SoulSeekClient):
+    async def test_private_room_drop_membership(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+    ):
+
         member_granted_listener1 = AsyncMock()
         client_1.events.register(RoomMembershipGrantedEvent, member_granted_listener1)
 
@@ -589,12 +671,9 @@ class TestE2EServer:
         # Drop membership
         await client_2(DropRoomMembershipCommand(room_name), response=True)
 
-        revoked_event1: RoomMembershipRevokedEvent = await wait_for_listener_awaited(
-            member_revoked_listener1)
-        revoked_event2: RoomMembershipRevokedEvent = await wait_for_listener_awaited(
-            member_revoked_listener2)
-        room_left_event: RoomLeftEvent = await wait_for_listener_awaited(
-            room_left_listener)
+        revoked_event1: RoomMembershipRevokedEvent = await wait_for_listener_awaited(member_revoked_listener1)
+        revoked_event2: RoomMembershipRevokedEvent = await wait_for_listener_awaited(member_revoked_listener2)
+        room_left_event: RoomLeftEvent = await wait_for_listener_awaited(room_left_listener)
 
         assert revoked_event1.room.name == room_name
         assert revoked_event2.room.name == room_name
@@ -609,7 +688,12 @@ class TestE2EServer:
         assert room_name not in client_2.rooms.rooms
 
     @pytest.mark.asyncio
-    async def test_private_room_drop_ownership(self, mock_server: MockServer, client_1: SoulSeekClient):
+    async def test_private_room_drop_ownership(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+    ):
+
         await wait_until_clients_initialized(mock_server, amount=1)
 
         room_name = 'privroom'
@@ -622,7 +706,12 @@ class TestE2EServer:
         await wait_for_room_owner(mock_server, room_name, None)
 
     @pytest.mark.asyncio
-    async def test_set_room_ticker(self, mock_server: MockServer, client_1: SoulSeekClient):
+    async def test_set_room_ticker(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+    ):
+
         await wait_until_clients_initialized(mock_server, amount=1)
 
         ticker_added_listener = AsyncMock()
@@ -634,12 +723,10 @@ class TestE2EServer:
         username1 = client_1.settings.credentials.username
         ticker = 'hello'
 
-        room: Room = await client_1.execute(
-            JoinRoomCommand(room_name, private=False), response=True)
+        room: Room = await client_1.execute(JoinRoomCommand(room_name, private=False), response=True)
 
         # 1. Send initial ticker
-        await client_1.execute(
-            SetRoomTickerCommand(room_name, ticker), response=True)
+        await client_1.execute(SetRoomTickerCommand(room_name, ticker), response=True)
 
         # Validate added event
         ticker_add_event: RoomTickerAddedEvent = await wait_for_listener_awaited(ticker_added_listener)
@@ -652,8 +739,7 @@ class TestE2EServer:
         # 2. Update ticker
         new_ticker = 'world'
 
-        await client_1.execute(
-            SetRoomTickerCommand(room_name, new_ticker), response=True)
+        await client_1.execute(SetRoomTickerCommand(room_name, new_ticker), response=True)
 
         ticker_removed_event: RoomTickerRemovedEvent = await wait_for_listener_awaited(ticker_removed_listener)
         ticker_add_event: RoomTickerAddedEvent = await wait_for_listener_awaited(ticker_added_listener)

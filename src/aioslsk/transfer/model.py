@@ -20,6 +20,7 @@ class FailReason:
     """Definition of reasons for which an transfer queue request or transfer
     request was rejected
     """
+
     CANCELLED = 'Cancelled'
     COMPLETE = 'Complete'
     QUEUED = 'Queued'
@@ -43,6 +44,7 @@ class TransferProgressSnapshot:
     """Represents the current progress of a transfer, used for reporting
     progress back to the user through a :class:`.TransferProgressEvent`
     """
+
     state: TransferState.State
     bytes_transfered: int
     """Amount of bytes transfered in bytes"""
@@ -64,16 +66,23 @@ class TransferProgressSnapshot:
 
 class Transfer:
     """Class representing a transfer"""
+
     _UNPICKABLE_FIELDS = (
         '_speed_log',
         '_transfer_task',
         '_remotely_queue_task',
         '_state_lock',
         'progress_snapshot',
-        'state_listeners'
+        'state_listeners',
     )
 
-    def __init__(self, username: str, remote_path: str, direction: TransferDirection):
+    def __init__(
+        self,
+        username: str,
+        remote_path: str,
+        direction: TransferDirection,
+    ):
+
         self.state: TransferState = VirginState(self)
 
         self.direction: TransferDirection = direction
@@ -178,7 +187,7 @@ class Transfer:
         self._offset = 0
 
     def reset_queue_vars(self):
-        """Reset all variables when the """
+        """Reset all variables when the"""
         self.place_in_queue = None
         self.remotely_queued = False
 
@@ -225,16 +234,11 @@ class Transfer:
         directly.
         """
         old_state = self.state
-        logger.debug(
-            "transitioning transfer state from %s to %s",
-            old_state.VALUE.name, state.VALUE.name
-        )
+        logger.debug("transitioning transfer state from %s to %s", old_state.VALUE.name, state.VALUE.name)
         self.state = state
 
         for listener in self.state_listeners:
-            await listener.on_transfer_state_changed(
-                self, old_state.VALUE, self.state.VALUE
-            )
+            await listener.on_transfer_state_changed(self, old_state.VALUE, self.state.VALUE)
 
     def get_speed(self) -> float:
         """Retrieve the speed of the transfer
@@ -352,7 +356,7 @@ class Transfer:
             start_time=self.start_time,
             complete_time=self.complete_time,
             fail_reason=self.fail_reason,
-            abort_reason=self.abort_reason
+            abort_reason=self.abort_reason,
         )
         self.progress_snapshot = snapshot
         return snapshot
@@ -371,8 +375,16 @@ class Transfer:
         if not isinstance(other, Transfer):
             return NotImplemented
 
-        other_vars = (other.remote_path, other.username, other.direction, )
-        own_vars = (self.remote_path, self.username, self.direction, )
+        other_vars = (
+            other.remote_path,
+            other.username,
+            other.direction,
+        )
+        own_vars = (
+            self.remote_path,
+            self.username,
+            self.direction,
+        )
         return other_vars == own_vars
 
     def __str__(self) -> str:

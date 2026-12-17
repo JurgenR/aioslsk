@@ -10,7 +10,12 @@ class NamingStrategy:
     def should_be_applied(self, local_dir: str, local_filename: str) -> bool:
         return True
 
-    def apply(self, remote_path: str, local_dir: str, local_filename: str) -> tuple[str, str]:
+    def apply(
+        self,
+        remote_path: str,
+        local_dir: str,
+        local_filename: str,
+    ) -> tuple[str, str]:
         """Apply the naming changes
 
         :param remote_path: the original remote path
@@ -27,14 +32,26 @@ class DefaultNamingStrategy(NamingStrategy):
     `remote_path` parameter. The `local_filename` parameter is ignored
     """
 
-    def apply(self, remote_path: str, local_dir: str, local_filename: str) -> tuple[str, str]:
+    def apply(
+        self,
+        remote_path: str,
+        local_dir: str,
+        local_filename: str,
+    ) -> tuple[str, str]:
+
         return local_dir, split_remote_path(remote_path)[-1]
 
 
 class KeepDirectoryStrategy(NamingStrategy):
     """Keeps the original directory the remote file was in"""
 
-    def apply(self, remote_path: str, local_dir: str, local_filename: str) -> tuple[str, str]:
+    def apply(
+        self,
+        remote_path: str,
+        local_dir: str,
+        local_filename: str,
+    ) -> tuple[str, str]:
+
         # -1 filename
         # -2 the containing directory
         remote_path_parts = split_remote_path(remote_path)
@@ -55,7 +72,6 @@ class KeepDirectoryStrategy(NamingStrategy):
 
 
 class DuplicateNamingStrategy(NamingStrategy):
-
     def should_be_applied(self, local_dir: str, local_filename: str) -> bool:
         return os.path.exists(os.path.join(local_dir, local_filename))
 
@@ -64,9 +80,16 @@ class NumberDuplicateStrategy(DuplicateNamingStrategy):
     """Duplicate name strategy that appends a number to the filename in case it
     already exists
     """
+
     PATTERN = r' \((\d+)\)'
 
-    def apply(self, remote_path: str, local_dir: str, local_filename: str) -> tuple[str, str]:
+    def apply(
+        self,
+        remote_path: str,
+        local_dir: str,
+        local_filename: str,
+    ) -> tuple[str, str]:
+
         # Find all files which are already numbered
         filename, extension = os.path.splitext(local_filename)
         pattern = re.escape(filename) + self.PATTERN + re.escape(extension)
@@ -87,7 +110,11 @@ class NumberDuplicateStrategy(DuplicateNamingStrategy):
         return local_dir, new_filename
 
 
-def chain_strategies(strategies: list[NamingStrategy], remote_path: str, local_dir: str) -> tuple[str, str]:
+def chain_strategies(
+    strategies: list[NamingStrategy],
+    remote_path: str,
+    local_dir: str,
+) -> tuple[str, str]:
     """Chains strategies together to find the target location and filename to
     which the file should be written.
 

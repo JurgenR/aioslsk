@@ -1,4 +1,5 @@
 """Implementation of the state design pattern for transfers"""
+
 from aiofiles import os as asyncos
 import asyncio
 from enum import Enum
@@ -40,10 +41,12 @@ async def _remove_local_file(transfer: 'Transfer'):
 
 
 class TransferStateListener(Protocol):
-
     async def on_transfer_state_changed(
-            self, transfer: 'Transfer', old: 'TransferState.State', new: 'TransferState.State'):
-        ...
+        self,
+        transfer: 'Transfer',
+        old: 'TransferState.State',
+        new: 'TransferState.State',
+    ): ...
 
 
 class TransferState:
@@ -97,44 +100,42 @@ class TransferState:
         self._wrap_lock()
 
     async def fail(self, reason: Optional[str] = None) -> bool:  # pragma: no cover
-        logger.warning(
-            "attempted to make undefined state transition from %s to %s", self.VALUE.name, self.FAILED.name)
+        logger.warning("attempted to make undefined state transition from %s to %s", self.VALUE.name, self.FAILED.name)
         return False
 
     async def abort(self, reason: Optional[str] = None) -> bool:  # pragma: no cover
-        logger.warning(
-            "attempted to make undefined state transition from %s to %s", self.VALUE.name, self.ABORTED.name)
+        logger.warning("attempted to make undefined state transition from %s to %s", self.VALUE.name, self.ABORTED.name)
         return False
 
     async def queue(self, remotely: bool = False) -> bool:  # pragma: no cover
-        logger.warning(
-            "attempted to make undefined state transition from %s to %s", self.VALUE.name, self.QUEUED.name)
+        logger.warning("attempted to make undefined state transition from %s to %s", self.VALUE.name, self.QUEUED.name)
         return False
 
     async def initialize(self) -> bool:  # pragma: no cover
         logger.warning(
-            "attempted to make undefined state transition from %s to %s", self.VALUE.name, self.INITIALIZING.name)
+            "attempted to make undefined state transition from %s to %s", self.VALUE.name, self.INITIALIZING.name
+        )
         return False
 
     async def complete(self) -> bool:  # pragma: no cover
         logger.warning(
-            "attempted to make undefined state transition from %s to %s", self.VALUE.name, self.COMPLETE.name)
+            "attempted to make undefined state transition from %s to %s", self.VALUE.name, self.COMPLETE.name
+        )
         return False
 
     async def incomplete(self) -> bool:  # pragma: no cover
         logger.warning(
-            "attempted to make undefined state transition from %s to %s", self.VALUE.name, self.INCOMPLETE.name)
+            "attempted to make undefined state transition from %s to %s", self.VALUE.name, self.INCOMPLETE.name
+        )
         return False
 
     async def start_transferring(self) -> bool:  # pragma: no cover
         new_state = self.UPLOADING if self.transfer.is_upload() else self.DOWNLOADING
-        logger.warning(
-            "attempted to make undefined state transition from %s to %s", self.VALUE.name, new_state.name)
+        logger.warning("attempted to make undefined state transition from %s to %s", self.VALUE.name, new_state.name)
         return False
 
     async def pause(self) -> bool:  # pragma: no cover
-        logger.warning(
-            "attempted to make undefined state transition from %s to %s", self.VALUE.name, self.PAUSED.name)
+        logger.warning("attempted to make undefined state transition from %s to %s", self.VALUE.name, self.PAUSED.name)
         return False
 
     def _wrap_lock(self):
@@ -156,6 +157,7 @@ class TransferState:
 
 class VirginState(TransferState):
     """State representing a newly added transfer"""
+
     VALUE = TransferState.VIRGIN
 
     async def queue(self, remotely: bool = False) -> bool:
@@ -201,6 +203,7 @@ class InitializingState(TransferState):
     - Downloads: The download will quickly go into this state when the transfer
     ticket has been received over a file connection
     """
+
     VALUE = TransferState.INITIALIZING
 
     async def abort(self, reason: Optional[str] = None) -> bool:
@@ -315,6 +318,7 @@ class IncompleteState(TransferState):
     error occured during transferring but there was no explicit error from the
     other peer. In this state it should be possible to retry the transfer.
     """
+
     VALUE = TransferState.INCOMPLETE
 
     async def fail(self, reason: Optional[str] = None) -> bool:

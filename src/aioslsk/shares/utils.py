@@ -25,19 +25,15 @@ def normalize_remote_path(path: str) -> str:
 def create_term_pattern(term: str, wildcard: bool = False) -> re.Pattern:
     """Creates the matching pattern for a single search term of a query"""
     if wildcard:
-        return re.compile(
-            r"(?:(?<=\W|_)|^)[^\W_]*{}(?=[\W_]|$)".format(re.escape(term)),
-            flags=re.IGNORECASE
-        )
+        return re.compile(r"(?:(?<=\W|_)|^)[^\W_]*{}(?=[\W_]|$)".format(re.escape(term)), flags=re.IGNORECASE)
     else:
-        return re.compile(
-            r"(?:(?<=\W|_)|^){}(?=[\W_]|$)".format(re.escape(term)),
-            flags=re.IGNORECASE
-        )
+        return re.compile(r"(?:(?<=\W|_)|^){}(?=[\W_]|$)".format(re.escape(term)), flags=re.IGNORECASE)
 
 
 def convert_item_to_file_data(
-        shared_item: SharedItem, use_full_path: bool = True) -> FileData:
+    shared_item: SharedItem,
+    use_full_path: bool = True,
+) -> FileData:
     """Convert a :class:`.SharedItem` object to a :class:`.FileData` object
 
     :param use_full_path: use the full path of the file as ``filename`` if
@@ -59,11 +55,14 @@ def convert_item_to_file_data(
         filename=shared_item.get_remote_path() if use_full_path else shared_item.filename,
         filesize=file_size,
         extension=file_ext,
-        attributes=attributes
+        attributes=attributes,
     )
 
 
-def convert_items_to_file_data(shared_items: list[SharedItem], use_full_path=True) -> list[FileData]:
+def convert_items_to_file_data(
+    shared_items: list[SharedItem],
+    use_full_path=True,
+) -> list[FileData]:
     """Converts a list of :class:`.SharedItem` instances to a list of
     :class:`.FileData` instances. If an exception occurs when converting the
     item an error will be logged and the item will be omitted from the list
@@ -71,9 +70,7 @@ def convert_items_to_file_data(shared_items: list[SharedItem], use_full_path=Tru
     file_datas = []
     for shared_item in shared_items:
         try:
-            file_datas.append(
-                convert_item_to_file_data(shared_item, use_full_path=use_full_path)
-            )
+            file_datas.append(convert_item_to_file_data(shared_item, use_full_path=use_full_path))
         except OSError:
             logger.warning("failed to convert to result : %r", shared_item)
 

@@ -37,40 +37,49 @@ TOTAL_DIRECTORIES = 4
 
 DEFAULT_SETTINGS = {
     'credentials': {'username': 'user0', 'password': 'pass0'},
-    'shares': {
-        'directories': [
-            {'path': SHARED_DIR_PATH, 'share_mode': 'everyone'}
-        ]
-    },
-    'users': {'friends': []}
+    'shares': {'directories': [{'path': SHARED_DIR_PATH, 'share_mode': 'everyone'}]},
+    'users': {'friends': []},
 }
 
-SETTINGS_SUBDIR_FRIENDS = Settings(**{
-    'credentials': {'username': 'user0', 'password': 'pass0'},
-    'shares': {
-        'directories': [
-            {'path': SHARED_DIR_PATH, 'share_mode': 'everyone'},
-            {'path': SUBDIR_PATH, 'share_mode': 'friends'}
-        ]
-    },
-    'users': {'friends': [FRIEND]}
-})
-SETTINGS_SUBDIR_USERS = Settings(**{
-    'credentials': {'username': 'user0', 'password': 'pass0'},
-    'shares': {
-        'directories': [
-            {'path': SHARED_DIR_PATH, 'share_mode': 'everyone'},
-            {'path': SUBDIR_PATH, 'share_mode': 'users', 'users': [USER]}
-        ]
-    },
-    'users': {'friends': []}
-})
+SETTINGS_SUBDIR_FRIENDS = Settings(
+    **{
+        'credentials': {'username': 'user0', 'password': 'pass0'},
+        'shares': {
+            'directories': [
+                {'path': SHARED_DIR_PATH, 'share_mode': 'everyone'},
+                {'path': SUBDIR_PATH, 'share_mode': 'friends'},
+            ]
+        },
+        'users': {'friends': [FRIEND]},
+    }
+)
+SETTINGS_SUBDIR_USERS = Settings(
+    **{
+        'credentials': {'username': 'user0', 'password': 'pass0'},
+        'shares': {
+            'directories': [
+                {'path': SHARED_DIR_PATH, 'share_mode': 'everyone'},
+                {'path': SUBDIR_PATH, 'share_mode': 'users', 'users': [USER]},
+            ]
+        },
+        'users': {'friends': []},
+    }
+)
 
 SHARED_DIRECTORY = SharedDirectory('music', 'C:\\music', 'abcdef')
 SHARED_ITEMS = {
-    'item1': SharedItem(SHARED_DIRECTORY, 'folk\\folkalbum, release\\', 'simple band(contrib. singer) - isn\'t easy song.mp3', 0.0),
-    'item2': SharedItem(SHARED_DIRECTORY, 'metal\\metalalbum release\\', 'simple band (contrib. singer)_-_don\'t easy song 片仮名.flac', 0.0),
-    'item3': SharedItem(SHARED_DIRECTORY, 'rap\\rapalbum_release\\', 'simple_band(contributer. singer)-don\'t_easy_song 片仮名.mp3', 0.0),
+    'item1': SharedItem(
+        SHARED_DIRECTORY, 'folk\\folkalbum, release\\', 'simple band(contrib. singer) - isn\'t easy song.mp3', 0.0
+    ),
+    'item2': SharedItem(
+        SHARED_DIRECTORY,
+        'metal\\metalalbum release\\',
+        'simple band (contrib. singer)_-_don\'t easy song 片仮名.flac',
+        0.0,
+    ),
+    'item3': SharedItem(
+        SHARED_DIRECTORY, 'rap\\rapalbum_release\\', 'simple_band(contributer. singer)-don\'t_easy_song 片仮名.mp3', 0.0
+    ),
 }
 SHARED_DIRECTORY.items = set(SHARED_ITEMS.values())
 
@@ -87,8 +96,7 @@ def manager(tmp_path):
 
 @pytest.fixture
 def manager_query(tmp_path):
-    manager = SharesManager(
-        Settings(**DEFAULT_SETTINGS), EventBus(), AsyncMock())
+    manager = SharesManager(Settings(**DEFAULT_SETTINGS), EventBus(), AsyncMock())
     manager._shared_directories = [SHARED_DIRECTORY]
     manager._build_term_map(SHARED_DIRECTORY)
 
@@ -96,7 +104,6 @@ def manager_query(tmp_path):
 
 
 class TestFunctions:
-
     def test_extractAttributes_MP3File_shouldReturnAttributes(self):
         filepath = os.path.join(SHARED_DIR_PATH, MP3_FILENAME)
 
@@ -120,7 +127,6 @@ class TestFunctions:
 
 
 class TestSharedDirectory:
-
     def test_getRemotePath_shouldReturnPath(self):
         alias = 'abcdef'
         shared_directory = SharedDirectory('music', r"C:\\music", alias)
@@ -145,7 +151,6 @@ class TestSharedDirectory:
 
 
 class TestSharesManagerQuery:
-
     @pytest.mark.parametrize(
         'query,expected_items',
         [
@@ -160,10 +165,16 @@ class TestSharesManagerQuery:
             # term surrounded by special chars
             ('contrib', ['item1', 'item2']),
             # unicode characters
-            ('片仮名', ['item2', 'item3'])
-        ]
+            ('片仮名', ['item2', 'item3']),
+        ],
     )
-    def test_querySimpleTerms_matching(self, manager_query: SharesManager, query: str, expected_items: list[str]):
+    def test_querySimpleTerms_matching(
+        self,
+        manager_query: SharesManager,
+        query: str,
+        expected_items: list[str],
+    ):
+
         expected_items = [SHARED_ITEMS[item_name] for item_name in expected_items]
         actual_items, locked_items = manager_query.query(query)
         assert expected_items == unordered(actual_items)
@@ -183,10 +194,15 @@ class TestSharesManagerQuery:
             # only exclusion
             ('-mp3'),
             # only special characters
-            ('____')
-        ]
+            ('____'),
+        ],
     )
-    def test_querySimpleTerms_notMatching(self, manager_query: SharesManager, query: str):
+    def test_querySimpleTerms_notMatching(
+        self,
+        manager_query: SharesManager,
+        query: str,
+    ):
+
         actual_items, locked_items = manager_query.query(query)
         assert actual_items == []
         assert locked_items == []
@@ -198,9 +214,15 @@ class TestSharesManagerQuery:
             ('simple isn\'t', ['item1']),
             # seperator in between
             ('simple_band', ['item3']),
-        ]
+        ],
     )
-    def test_querySpecialCharactersInTerm_matching(self, manager_query: SharesManager, query: str, expected_items: list[str]):
+    def test_querySpecialCharactersInTerm_matching(
+        self,
+        manager_query: SharesManager,
+        query: str,
+        expected_items: list[str],
+    ):
+
         expected_items = [SHARED_ITEMS[item_name] for item_name in expected_items]
         actual_items, locked_items = manager_query.query(query)
         assert expected_items == unordered(actual_items)
@@ -223,9 +245,15 @@ class TestSharesManagerQuery:
             ('*album', ['item1', 'item2', 'item3']),
             # wildcard matching multiple distinct terms combined with another term
             ('*album mp3', ['item1', 'item3']),
-        ]
+        ],
     )
-    def test_queryWildcard_matching(self, manager_query: SharesManager, query: str, expected_items: list[str]):
+    def test_queryWildcard_matching(
+        self,
+        manager_query: SharesManager,
+        query: str,
+        expected_items: list[str],
+    ):
+
         expected_items = [SHARED_ITEMS[item_name] for item_name in expected_items]
         actual_items, locked_items = manager_query.query(query)
         assert expected_items == unordered(actual_items)
@@ -241,10 +269,16 @@ class TestSharesManagerQuery:
             # exclude, multiple end of line
             ('simple -mp3 -contributer', ['item2']),
             # exclude unicode characters
-            ('simple -片仮名', ['item1'])
-        ]
+            ('simple -片仮名', ['item1']),
+        ],
     )
-    def test_queryExcludeTerm(self, manager_query: SharesManager, query: str, expected_items: list[str]):
+    def test_queryExcludeTerm(
+        self,
+        manager_query: SharesManager,
+        query: str,
+        expected_items: list[str],
+    ):
+
         expected_items = [SHARED_ITEMS[item_name] for item_name in expected_items]
         actual_items, locked_items = manager_query.query(query)
         assert expected_items == unordered(actual_items)
@@ -252,10 +286,7 @@ class TestSharesManagerQuery:
 
     def test_queryExcludedSearchPhrases(self, manager_query: SharesManager):
         expected_items = [SHARED_ITEMS[item_name] for item_name in ['item3']]
-        actual_items, locked_items = manager_query.query(
-            'song',
-            excluded_search_phrases=['simple band']
-        )
+        actual_items, locked_items = manager_query.query('song', excluded_search_phrases=['simple band'])
         assert expected_items == unordered(actual_items)
         assert locked_items == []
 
@@ -268,9 +299,15 @@ class TestSharesManagerQuery:
             ('*inger)_-_don\'t', ['item2']),
             # exclude, something with loads of special characters between words
             ('simple -singer)_-_don\'t', ['item1', 'item3']),
-        ]
+        ],
     )
-    def test_edgeCases(self, manager_query: SharesManager, query: str, expected_items: list[str]):
+    def test_edgeCases(
+        self,
+        manager_query: SharesManager,
+        query: str,
+        expected_items: list[str],
+    ):
+
         expected_items = [SHARED_ITEMS[item_name] for item_name in expected_items]
         actual_items, locked_items = manager_query.query(query)
         assert expected_items == unordered(actual_items)
@@ -291,9 +328,15 @@ class TestSharesManagerQuery:
             ('song folk/folkalbum', []),
             # Slash exclusion
             ('song -folk/folkalbum', ['item1', 'item2', 'item3']),
-        ]
+        ],
     )
-    def test_queryTermsWithSlashes(self, manager_query: SharesManager, query: str, expected_items: list[str]):
+    def test_queryTermsWithSlashes(
+        self,
+        manager_query: SharesManager,
+        query: str,
+        expected_items: list[str],
+    ):
+
         expected_items = [SHARED_ITEMS[item_name] for item_name in expected_items]
         actual_items, locked_items = manager_query.query(query)
         assert expected_items == unordered(actual_items)
@@ -315,22 +358,19 @@ class TestSharesManagerQuery:
 
 
 class TestSharesManagerSharedDirectoryManagement:
-
     def test_loadFromSettings(self, manager: SharesManager):
         manager.load_from_settings()
         assert 1 == len(manager.shared_directories)
         assert manager.shared_directories[0].absolute_path == os.path.abspath(SHARED_DIR_PATH)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        'executor',
-        [
-            None,
-            ThreadPoolExecutor,
-            ProcessPoolExecutor
-        ]
-    )
-    async def test_scan(self, manager: SharesManager, executor: Optional[type[Executor]]):
+    @pytest.mark.parametrize('executor', [None, ThreadPoolExecutor, ProcessPoolExecutor])
+    async def test_scan(
+        self,
+        manager: SharesManager,
+        executor: Optional[type[Executor]],
+    ):
+
         manager.load_from_settings()
         manager.executor = executor() if executor else None
 
@@ -362,12 +402,8 @@ class TestSharesManagerSharedDirectoryManagement:
     @pytest.mark.asyncio
     async def test_scan_nestedDirectories(self, manager: SharesManager):
         manager._settings.shares.directories = [
-            SharedDirectorySettingEntry(
-                path=SHARED_DIR_PATH, share_mode=DirectoryShareMode.EVERYONE
-            ),
-            SharedDirectorySettingEntry(
-                path=SUBDIR_PATH, share_mode=DirectoryShareMode.FRIENDS
-            )
+            SharedDirectorySettingEntry(path=SHARED_DIR_PATH, share_mode=DirectoryShareMode.EVERYONE),
+            SharedDirectorySettingEntry(path=SUBDIR_PATH, share_mode=DirectoryShareMode.FRIENDS),
         ]
         manager.load_from_settings()
         assert len(manager.shared_directories) == 2
@@ -376,14 +412,13 @@ class TestSharesManagerSharedDirectoryManagement:
         assert len(manager.shared_directories[0].items) == 3
         assert len(manager.shared_directories[1].items) == 1
 
-    @pytest.mark.parametrize(
-        'directory_path',
-        [
-            ('/home/user/music'),
-            ('/home/user/music/something/../')
-        ]
-    )
-    def test_getSharedDirectory_returnObject(self, manager: SharesManager, directory_path: str):
+    @pytest.mark.parametrize('directory_path', [('/home/user/music'), ('/home/user/music/something/../')])
+    def test_getSharedDirectory_returnObject(
+        self,
+        manager: SharesManager,
+        directory_path: str,
+    ):
+
         path = '/home/user/music'
         expected_shared_dir = manager.add_shared_directory(path)
 
@@ -392,14 +427,14 @@ class TestSharesManagerSharedDirectoryManagement:
 
     @pytest.mark.parametrize(
         'directory_path',
-        [
-            ('/home/user/'),
-            ('/home/user'),
-            ('/home/user/music/some'),
-            ('/home/user/music/some/thing/..')
-        ]
+        [('/home/user/'), ('/home/user'), ('/home/user/music/some'), ('/home/user/music/some/thing/..')],
     )
-    def test_getSharedDirectory_raisesError(self, manager: SharesManager, directory_path: str):
+    def test_getSharedDirectory_raisesError(
+        self,
+        manager: SharesManager,
+        directory_path: str,
+    ):
+
         path = '/home/user/music'
         manager.add_shared_directory(path)
 
@@ -427,7 +462,11 @@ class TestSharesManagerSharedDirectoryManagement:
             manager.add_shared_directory('test/inbetween/../path')
 
     @pytest.mark.asyncio
-    async def test_addSharedDirectory_existingSubDirectory(self, manager: SharesManager):
+    async def test_addSharedDirectory_existingSubDirectory(
+        self,
+        manager: SharesManager,
+    ):
+
         manager.load_from_settings()
         await manager.scan()
         manager.add_shared_directory(SUBDIR_PATH, DirectoryShareMode.FRIENDS)
@@ -437,26 +476,16 @@ class TestSharesManagerSharedDirectoryManagement:
         assert len(manager.shared_directories[1].items) == 1
 
     def test_updateSharedDirectory(self, manager: SharesManager):
-        directory0 = manager.add_shared_directory(
-            'test/path',
-            share_mode=DirectoryShareMode.USERS,
-            users=['user1']
-        )
+        directory0 = manager.add_shared_directory('test/path', share_mode=DirectoryShareMode.USERS, users=['user1'])
 
-        directory1 = manager.update_shared_directory(
-            'test/path',
-            share_mode=None,
-            users=['user1', 'user2']
-        )
+        directory1 = manager.update_shared_directory('test/path', share_mode=None, users=['user1', 'user2'])
 
         assert directory1 == directory0
         assert directory1.share_mode == DirectoryShareMode.USERS
         assert directory1.users == ['user1', 'user2']
 
         directory2 = manager.update_shared_directory(
-            'test/path/test/../',
-            share_mode=DirectoryShareMode.EVERYONE,
-            users=None
+            'test/path/test/../', share_mode=DirectoryShareMode.EVERYONE, users=None
         )
 
         assert directory2 == directory0
@@ -464,18 +493,18 @@ class TestSharesManagerSharedDirectoryManagement:
         assert directory2.users == ['user1', 'user2']
 
     def test_removeSharedDirectory_usingPath(self, manager: SharesManager):
-        directory = manager.add_shared_directory(
-            'test/path',
-            share_mode=DirectoryShareMode.USERS,
-            users=['user1']
-        )
+        directory = manager.add_shared_directory('test/path', share_mode=DirectoryShareMode.USERS, users=['user1'])
 
         removed_directory = manager.remove_shared_directory('test/path')
 
         assert removed_directory == directory
         assert directory not in manager.shared_directories
 
-    def test_removeSharedDirectory_nonExisting_shouldRaise(self, manager: SharesManager):
+    def test_removeSharedDirectory_nonExisting_shouldRaise(
+        self,
+        manager: SharesManager,
+    ):
+
         directory = manager.add_shared_directory('test/path')
 
         manager.remove_shared_directory('test/path')
@@ -484,14 +513,14 @@ class TestSharesManagerSharedDirectoryManagement:
             manager.remove_shared_directory(directory)
 
     @pytest.mark.asyncio
-    async def test_removeSharedDirectory_withSubdir(self, manager: SharesManager):
+    async def test_removeSharedDirectory_withSubdir(
+        self,
+        manager: SharesManager,
+    ):
+
         manager._settings.shares.directories = [
-            SharedDirectorySettingEntry(
-                path=SHARED_DIR_PATH, share_mode=DirectoryShareMode.EVERYONE
-            ),
-            SharedDirectorySettingEntry(
-                path=SUBDIR_PATH, share_mode=DirectoryShareMode.FRIENDS
-            )
+            SharedDirectorySettingEntry(path=SHARED_DIR_PATH, share_mode=DirectoryShareMode.EVERYONE),
+            SharedDirectorySettingEntry(path=SUBDIR_PATH, share_mode=DirectoryShareMode.FRIENDS),
         ]
         manager.load_from_settings()
         await manager.scan()
@@ -509,7 +538,6 @@ class TestSharesManagerSharedDirectoryManagement:
 
 
 class TestManagerReplies:
-
     @pytest.mark.asyncio
     async def test_createSharesReply_everyone(self, manager: SharesManager):
         await _load_and_scan(manager)
@@ -531,7 +559,11 @@ class TestManagerReplies:
         assert locked == []
 
     @pytest.mark.asyncio
-    async def test_createSharesReply_friends_isFriend(self, manager: SharesManager):
+    async def test_createSharesReply_friends_isFriend(
+        self,
+        manager: SharesManager,
+    ):
+
         manager._settings = SETTINGS_SUBDIR_FRIENDS
         await _load_and_scan(manager)
         unlocked, locked = manager.create_shares_reply(FRIEND)
@@ -540,7 +572,11 @@ class TestManagerReplies:
         assert locked == []
 
     @pytest.mark.asyncio
-    async def test_createSharesReply_friends_isNotFriend(self, manager: SharesManager):
+    async def test_createSharesReply_friends_isNotFriend(
+        self,
+        manager: SharesManager,
+    ):
+
         manager._settings = SETTINGS_SUBDIR_FRIENDS
         await _load_and_scan(manager)
         unlocked, locked = manager.create_shares_reply('notfriend')
@@ -548,7 +584,11 @@ class TestManagerReplies:
         assert len(locked) == 1
 
     @pytest.mark.asyncio
-    async def test_createSharesReply_users_isInList(self, manager: SharesManager):
+    async def test_createSharesReply_users_isInList(
+        self,
+        manager: SharesManager,
+    ):
+
         manager._settings = SETTINGS_SUBDIR_USERS
         await _load_and_scan(manager)
         unlocked, locked = manager.create_shares_reply(USER)
@@ -556,7 +596,11 @@ class TestManagerReplies:
         assert locked == []
 
     @pytest.mark.asyncio
-    async def test_createSharesReply_users_isNotInList(self, manager: SharesManager):
+    async def test_createSharesReply_users_isNotInList(
+        self,
+        manager: SharesManager,
+    ):
+
         manager._settings = SETTINGS_SUBDIR_USERS
         await _load_and_scan(manager)
         unlocked, locked = manager.create_shares_reply('notuser')
@@ -572,7 +616,11 @@ class TestManagerReplies:
         assert len(directories[0].files) == 2
 
     @pytest.mark.asyncio
-    async def test_createDirectoryReply_emptyDirectory(self, manager: SharesManager):
+    async def test_createDirectoryReply_emptyDirectory(
+        self,
+        manager: SharesManager,
+    ):
+
         await _load_and_scan(manager)
         empty_dir = '\\'.join([manager.shared_directories[0].get_remote_path(), 'Hot_Test_Album'])
         directories = manager.create_directory_reply(empty_dir)
@@ -582,7 +630,11 @@ class TestManagerReplies:
         assert len(directories[0].files) == 0
 
     @pytest.mark.asyncio
-    async def test_createDirectoryReply_nonExistantDirectory(self, manager: SharesManager):
+    async def test_createDirectoryReply_nonExistantDirectory(
+        self,
+        manager: SharesManager,
+    ):
+
         await _load_and_scan(manager)
         empty_dir = '\\'.join([manager.shared_directories[0].get_remote_path(), 'Non_existant'])
         directories = manager.create_directory_reply(empty_dir)
@@ -616,9 +668,12 @@ class TestManagerReplies:
 
 
 class TestSharesManager:
-
     @pytest.mark.asyncio
-    async def test_getSharedItem_withUsername_notShared_shouldRaise(self, manager: SharesManager):
+    async def test_getSharedItem_withUsername_notShared_shouldRaise(
+        self,
+        manager: SharesManager,
+    ):
+
         manager._settings = SETTINGS_SUBDIR_FRIENDS
         await _load_and_scan(manager)
 
@@ -628,7 +683,11 @@ class TestSharesManager:
             await manager.get_shared_item(remote_path, 'notfriend')
 
     @pytest.mark.asyncio
-    async def test_getSharedItem_withUsername_shared_shouldReturn(self, manager: SharesManager):
+    async def test_getSharedItem_withUsername_shared_shouldReturn(
+        self,
+        manager: SharesManager,
+    ):
+
         manager._settings = SETTINGS_SUBDIR_FRIENDS
         await _load_and_scan(manager)
 
@@ -638,7 +697,11 @@ class TestSharesManager:
         assert item is not None
 
     @pytest.mark.asyncio
-    async def test_getSharedItem_notExistsOnDisk_shouldRaise(self, manager: SharesManager):
+    async def test_getSharedItem_notExistsOnDisk_shouldRaise(
+        self,
+        manager: SharesManager,
+    ):
+
         manager._settings = SETTINGS_SUBDIR_FRIENDS
         await _load_and_scan(manager)
 
@@ -655,10 +718,7 @@ class TestSharesManager:
             download_path = '/home/download'
         manager._settings.shares.download = download_path
 
-        manager.naming_strategies = [
-            DefaultNamingStrategy(),
-            KeepDirectoryStrategy()
-        ]
+        manager.naming_strategies = [DefaultNamingStrategy(), KeepDirectoryStrategy()]
 
         remote_path = '@@abcdef\\directory\\file.mp3'
         local_path, local_filename = manager.calculate_download_path(remote_path)
