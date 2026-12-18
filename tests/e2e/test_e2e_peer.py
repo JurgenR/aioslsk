@@ -5,6 +5,7 @@ from aioslsk.commands import (
     PeerGetUserInfoCommand,
 )
 from aioslsk.events import UserDirectoryEvent, UserSharesReplyEvent, UserInfoUpdateEvent
+from aioslsk.shares.model import DirectoryShareMode
 from .mock.server import MockServer
 from .fixtures import mock_server, client_1, client_2
 from .utils import (
@@ -107,3 +108,35 @@ class TestE2EPeer:
         assert event.user.name == username
         assert event.directory == directory_name
         assert len(event.directories) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'share_mode,expect_files',
+        [
+            (DirectoryShareMode.EVERYONE, True),
+            (DirectoryShareMode.FRIENDS, False),
+            (DirectoryShareMode.USERS, False),
+        ],
+    )
+    async def test_get_directory_respectsShareMode(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+        share_mode: DirectoryShareMode,
+        expect_files: bool,
+    ):
+
+        await wait_until_clients_initialized(mock_server, amount=2)
+
+        shared_directory = client_2.shares.shared_directories[0]
+        client_2.shares.update_shared_directory(shared_directory, share_mode=share_mode, users=[])
+        remote_directory = shared_directory.get_remote_path()
+
+        directories = await client_1.execute(
+            PeerGetDirectoryContentCommand(client_2.settings.credentials.username, remote_directory),
+            response=True,
+        )
+
+        files = [file for directory in directories for file in directory.files]
+        assert bool(files) is expect_files

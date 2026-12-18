@@ -889,6 +889,7 @@ class SharesManager(BaseManager):
     def create_directory_reply(
         self,
         remote_directory: str,
+        username: Optional[str] = None,
     ) -> list[DirectoryData]:
         """Lists directory data as a response to a directory request. This will
         not contain any information about subdirectories, only the files within
@@ -899,6 +900,10 @@ class SharesManager(BaseManager):
         does not exist and empty list is returned
 
         :param remote_directory: remote path of the directory
+        :param username: optional username of the user requesting the
+            directory. If given, files in shared directories that are locked
+            for this user are left out, and a directory that only contains
+            locked files is treated as not shared
         :return: list of directories. Empty if the directory is not shared, a
             list with one entry if the directory is found
         """
@@ -909,6 +914,9 @@ class SharesManager(BaseManager):
         is_shared = False
 
         for shared_dir in self._shared_directories:
+            if username is not None and self.is_directory_locked(shared_dir, username):
+                continue
+
             for item in shared_dir.items:
                 # Funny logic to determine if the directory is shared
                 if not is_shared:

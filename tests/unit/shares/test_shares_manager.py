@@ -651,6 +651,56 @@ class TestManagerReplies:
         assert len(directories[0].files) == 1
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'settings,username',
+        [
+            (SETTINGS_SUBDIR_FRIENDS, 'notfriend'),
+            (SETTINGS_SUBDIR_USERS, 'notuser'),
+        ],
+    )
+    async def test_createDirectoryReply_lockedDirectory_shouldReturnEmpty(
+        self, manager: SharesManager, settings: Settings, username: str
+    ):
+        manager._settings = settings
+        await _load_and_scan(manager)
+        locked_dir = manager.get_shared_directory(SUBDIR_PATH).get_remote_path()
+
+        directories = manager.create_directory_reply(locked_dir, username=username)
+
+        assert directories == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'settings,username',
+        [
+            (SETTINGS_SUBDIR_FRIENDS, FRIEND),
+            (SETTINGS_SUBDIR_USERS, USER),
+        ],
+    )
+    async def test_createDirectoryReply_lockedDirectory_userHasAccess_shouldReturnFiles(
+        self, manager: SharesManager, settings: Settings, username: str
+    ):
+        manager._settings = settings
+        await _load_and_scan(manager)
+        locked_dir = manager.get_shared_directory(SUBDIR_PATH).get_remote_path()
+
+        directories = manager.create_directory_reply(locked_dir, username=username)
+
+        assert len(directories) == 1
+        assert [file.filename for file in directories[0].files] == [SUBDIR_FILENAME]
+
+    @pytest.mark.asyncio
+    async def test_createDirectoryReply_publicParentOfLockedDirectory_shouldReturnFiles(self, manager: SharesManager):
+        manager._settings = SETTINGS_SUBDIR_FRIENDS
+        await _load_and_scan(manager)
+        root_dir = manager.get_shared_directory(SHARED_DIR_PATH).get_remote_path()
+
+        directories = manager.create_directory_reply(root_dir, username='notfriend')
+
+        assert len(directories) == 1
+        assert len(directories[0].files) == 2
+
+    @pytest.mark.asyncio
     async def test_query_friends_isNotFriend(self, manager: SharesManager):
         manager._settings = SETTINGS_SUBDIR_FRIENDS
         await _load_and_scan(manager)

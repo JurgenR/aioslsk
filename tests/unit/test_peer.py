@@ -139,7 +139,7 @@ class TestPeer:
             PeerDirectoryContentsRequest.Request(TICKET, DIRECTORY), connection
         )
 
-        manager._shares_manager.create_directory_reply.assert_called_once_with(DIRECTORY)
+        manager._shares_manager.create_directory_reply.assert_called_once_with(DIRECTORY, username=USER)
         connection.send_message.assert_called_once_with(
             PeerDirectoryContentsReply.Request(TICKET, DIRECTORY, DIRECTORY_DATA)
         )
