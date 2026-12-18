@@ -17,6 +17,7 @@ import os
 import sys
 from typing import Optional
 from unittest.mock import patch, AsyncMock
+import wave
 
 
 RESOURCES = os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'resources')
@@ -109,7 +110,14 @@ class TestFunctions:
 
         attributes = extract_attributes(filepath)
 
-        assert attributes == [(0, 128), (1, 15)]
+        assert attributes == [(0, 128), (1, 15), (2, 0)]
+
+    def test_extractAttributes_VBRMP3File_shouldReturnVBRAttribute(self):
+        filepath = os.path.join(SHARED_DIR_PATH, 'Hot_Test_Album', 'CD01', '01-Hot_Artist-Hot_Test_Song.mp3')
+
+        attributes = extract_attributes(filepath)
+
+        assert (2, 1) in attributes
 
     def test_extractAttributes_FLACFile_shouldReturnAttributes(self):
         filepath = os.path.join(SHARED_DIR_PATH, FLAC_FILENAME)
@@ -117,6 +125,32 @@ class TestFunctions:
         attributes = extract_attributes(filepath)
 
         assert attributes == [(1, 15), (4, 44100), (5, 16)]
+
+    def test_extractAttributes_MP3FileWithoutTags_shouldReturnAttributes(self):
+        filepath = os.path.join(SUBDIR_PATH, SUBDIR_FILENAME)
+        assert mutagen.File(filepath).tags is None
+
+        attributes = extract_attributes(filepath)
+
+        assert attributes == [(0, 256), (1, 6)]
+
+    def test_extractAttributes_WAVFileWithoutTags_shouldReturnAttributes(self, tmp_path):
+        filepath = str(tmp_path / 'untagged.wav')
+        with wave.open(filepath, 'wb') as wav_file:
+            wav_file.setnchannels(2)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(44100)
+            wav_file.writeframes(b'\x00\x00\x00\x00' * 44100 * 3)
+
+        attributes = extract_attributes(filepath)
+
+        assert attributes == [(1, 3), (4, 44100), (5, 16)]
+
+    def test_extractAttributes_notAudioFile_shouldReturnEmpty(self, tmp_path):
+        filepath = tmp_path / 'notes.txt'
+        filepath.write_text('not audio')
+
+        assert extract_attributes(str(filepath)) == []
 
     def test_extractAttributes_exception_shouldReturnEmpty(self):
         filepath = os.path.join(SHARED_DIR_PATH, FLAC_FILENAME)

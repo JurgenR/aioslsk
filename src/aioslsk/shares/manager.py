@@ -110,7 +110,9 @@ def extract_attributes(filepath: str) -> ItemAttributes:
     attributes = []
     try:
         mutagen_file = mutagen.File(filepath)
-        if not mutagen_file:
+        # Note: a mutagen file object without tags is falsy, explicitly check
+        # for None (= not a recognized format)
+        if mutagen_file is None:
             return []
 
         if mutagen_file.__class__.__name__ in _COMPRESSED_FORMATS:
@@ -126,7 +128,7 @@ def extract_attributes(filepath: str) -> ItemAttributes:
             ]
 
             # Figure out bitrate mode if applicable
-            bitrate_mode = getattr(mutagen_file, 'bitrate_mode', BitrateMode.UNKNOWN)
+            bitrate_mode = getattr(mutagen_file.info, 'bitrate_mode', BitrateMode.UNKNOWN)
             if bitrate_mode == BitrateMode.CBR:
                 attributes.append(
                     (
