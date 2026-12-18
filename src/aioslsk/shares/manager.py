@@ -78,12 +78,22 @@ def scan_directory(
     """
     children = children or []
     shared_items = set()
-    for directory, _, files in os.walk(shared_directory.absolute_path):
+    for directory, subdirectories, files in os.walk(shared_directory.absolute_path):
         # Check if the currently scanned directory is part of any of the given
         # child directories
         abs_dir = os.path.normpath(os.path.abspath(directory))
         if any(child_dir.is_parent_of(abs_dir) for child_dir in children):
             continue
+
+        # Names that are not valid UTF-8 cannot be sent over the protocol: a
+        # single one would make every shares reply containing it fail. Skip
+        # them (and do not descend into such directories)
+        for subdirectory in list(subdirectories):
+            if not _is_valid_utf8_name(subdirectory):
+                logger.warning(
+                    "skipping directory with a name that is not valid UTF-8 : %r", os.path.join(directory, subdirectory)
+                )
+                subdirectories.remove(subdirectory)
 
         subdir = os.path.relpath(directory, shared_directory.absolute_path)
 
@@ -92,6 +102,10 @@ def scan_directory(
 
         for filename in files:
             filepath = os.path.join(directory, filename)
+            if not _is_valid_utf8_name(filename):
+                logger.warning("skipping file with a name that is not valid UTF-8 : %r", filepath)
+                continue
+
             try:
                 modified = os.path.getmtime(os.path.join(directory, filename))
             except OSError:
@@ -100,6 +114,18 @@ def scan_directory(
                 shared_items.add(SharedItem(shared_directory, subdir, filename, modified))
 
     return shared_items
+
+
+def _is_valid_utf8_name(name: str) -> bool:
+    """Checks whether a file or directory name returned by the OS can be
+    encoded as UTF-8. Names that are not valid UTF-8 on disk are decoded with
+    surrogate escapes by Python and cannot be encoded back
+    """
+    try:
+        name.encode('utf8')
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def extract_attributes(filepath: str) -> ItemAttributes:

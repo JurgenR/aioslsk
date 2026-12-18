@@ -4,7 +4,7 @@ from aioslsk.exceptions import (
     FileNotSharedError,
     SharedDirectoryError,
 )
-from aioslsk.shares.manager import SharesManager, extract_attributes
+from aioslsk.shares.manager import SharesManager, extract_attributes, scan_directory
 from aioslsk.shares.model import DirectoryShareMode, SharedDirectory, SharedItem
 from aioslsk.naming import DefaultNamingStrategy, KeepDirectoryStrategy
 from aioslsk.settings import Settings, SharedDirectorySettingEntry
@@ -158,6 +158,22 @@ class TestFunctions:
             attributes = extract_attributes(filepath)
 
         assert [] == attributes
+
+    @pytest.mark.skipif(sys.platform != 'linux', reason="needs a filesystem that accepts non-UTF-8 names")
+    def test_scanDirectory_nonUTF8Names_shouldSkip(self, tmp_path):
+        root = os.fsencode(str(tmp_path))
+        os.makedirs(root + b'/good dir')
+        os.makedirs(root + b'/bad dir \xff')
+        for path in (b'/good.mp3', b'/bad \xfe.mp3', b'/good dir/track.mp3', b'/bad dir \xff/track.mp3'):
+            os.close(os.open(root + path, os.O_CREAT | os.O_WRONLY))
+
+        shared_directory = SharedDirectory('shared', str(tmp_path), 'abcde')
+        items = scan_directory(shared_directory)
+
+        assert sorted((item.subdir, item.filename) for item in items) == [
+            ('', 'good.mp3'),
+            ('good dir', 'track.mp3'),
+        ]
 
 
 class TestSharedDirectory:

@@ -12,7 +12,10 @@ from .utils import (
     wait_until_clients_initialized,
     wait_for_listener_awaited,
 )
+import asyncio
+import os
 import pytest
+import sys
 from unittest.mock import AsyncMock
 
 
@@ -140,3 +143,23 @@ class TestE2EPeer:
 
         files = [file for directory in directories for file in directory.files]
         assert bool(files) is expect_files
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(sys.platform != 'linux', reason="needs a filesystem that accepts non-UTF-8 names")
+    async def test_get_shares_withNonUTF8Filename(
+        self, mock_server: MockServer, client_1: SoulSeekClient, client_2: SoulSeekClient
+    ):
+
+        await wait_until_clients_initialized(mock_server, amount=2)
+        shared_directory = client_2.shares.shared_directories[0]
+        bad_path = os.fsencode(shared_directory.absolute_path) + b'/bad\xff name.mp3'
+        os.close(os.open(bad_path, os.O_CREAT | os.O_WRONLY))
+        await client_2.shares.scan()
+
+        directories, _ = await asyncio.wait_for(
+            client_1.execute(PeerGetSharesCommand(client_2.settings.credentials.username), response=True), timeout=5
+        )
+
+        filenames = [file.filename for directory in directories for file in directory.files]
+        assert len(filenames) > 0
+        assert not any('bad' in filename for filename in filenames)
