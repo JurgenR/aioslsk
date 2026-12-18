@@ -118,7 +118,7 @@ class PeerManager(BaseManager):
         if self._settings.users.is_blocked(connection.username, BlockingFlag.SHARES):
             return
 
-        directories = self._shares_manager.create_directory_reply(message.directory)
+        directories = self._shares_manager.create_directory_reply(message.directory, username=connection.username)
         await connection.send_message(
             PeerDirectoryContentsReply.Request(
                 ticket=message.ticket, directory=message.directory, directories=directories
