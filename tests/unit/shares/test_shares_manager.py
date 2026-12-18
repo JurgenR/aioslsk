@@ -14,6 +14,7 @@ import mutagen
 import pytest
 from pytest_unordered import unordered
 import os
+import shutil
 import sys
 from typing import Optional
 from unittest.mock import patch, AsyncMock
@@ -174,6 +175,42 @@ class TestFunctions:
             ('', 'good.mp3'),
             ('good dir', 'track.mp3'),
         ]
+
+    def test_scanDirectory_rootMissing_shouldRaise(self, tmp_path):
+        shared_directory = SharedDirectory('shared', str(tmp_path / 'missing'), 'abcde')
+
+        with pytest.raises(SharedDirectoryError):
+            scan_directory(shared_directory)
+
+    @pytest.mark.skipif(
+        sys.platform == 'win32' or os.geteuid() == 0, reason="needs POSIX permissions and a non-root user"
+    )
+    def test_scanDirectory_rootNotReadable_shouldRaise(self, tmp_path):
+        root = tmp_path / 'shared'
+        root.mkdir()
+        (root / 'file.mp3').write_bytes(b'')
+        root.chmod(0)
+        try:
+            with pytest.raises(SharedDirectoryError):
+                scan_directory(SharedDirectory('shared', str(root), 'abcde'))
+        finally:
+            root.chmod(0o755)
+
+    @pytest.mark.skipif(
+        sys.platform == 'win32' or os.geteuid() == 0, reason="needs POSIX permissions and a non-root user"
+    )
+    def test_scanDirectory_subdirectoryNotReadable_shouldSkipIt(self, tmp_path):
+        root = tmp_path / 'shared'
+        (root / 'locked').mkdir(parents=True)
+        (root / 'file.mp3').write_bytes(b'')
+        (root / 'locked' / 'other.mp3').write_bytes(b'')
+        (root / 'locked').chmod(0)
+        try:
+            items = scan_directory(SharedDirectory('shared', str(root), 'abcde'))
+        finally:
+            (root / 'locked').chmod(0o755)
+
+        assert [item.filename for item in items] == ['file.mp3']
 
 
 class TestSharedDirectory:
@@ -448,6 +485,23 @@ class TestSharesManagerSharedDirectoryManagement:
         assert len(directory.items) == TOTAL_DIRECTORIES
         for item in directory.items:
             assert item.attributes is not None
+
+    @pytest.mark.asyncio
+    async def test_scan_rootMissing_shouldKeepItems(self, manager: SharesManager, tmp_path):
+        root = tmp_path / 'shared'
+        shutil.copytree(SHARED_DIR_PATH, root)
+        manager._settings.shares.directories = [SharedDirectorySettingEntry(path=str(root))]
+        await _load_and_scan(manager)
+        shared_directory = manager.shared_directories[0]
+        items_before = set(shared_directory.items)
+        assert len(items_before) == TOTAL_FILES
+
+        root.rename(tmp_path / 'unmounted')
+        await manager.scan()
+
+        assert shared_directory.items == items_before
+        assert manager.get_stats() == (len({item.subdir for item in items_before}), TOTAL_FILES)
+        assert all(item.attributes is not None for item in shared_directory.items)
 
     @pytest.mark.asyncio
     async def test_scan_nestedDirectories(self, manager: SharesManager):

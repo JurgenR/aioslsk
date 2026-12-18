@@ -75,10 +75,27 @@ def scan_directory(
     :param children: list of :class:`.SharedDirectory` instances, the items in
         this list will not be returned and should be scanned individually
     :return: set of :class:`.SharedItem` objects found during the scan
+    :raise SharedDirectoryError: when the shared directory itself does not
+        exist, is not a directory or cannot be read. Without this an
+        unmounted disk would look like an empty directory and all its items
+        would be removed
     """
     children = children or []
     shared_items = set()
-    for directory, subdirectories, files in os.walk(shared_directory.absolute_path):
+    root_path = shared_directory.absolute_path
+
+    if not os.path.isdir(root_path):
+        raise SharedDirectoryError(f"shared directory does not exist or is not a directory : {root_path!r}")
+
+    root_errors: list[OSError] = []
+
+    def on_walk_error(error: OSError):
+        if error.filename is not None and os.path.normpath(error.filename) == os.path.normpath(root_path):
+            root_errors.append(error)
+        else:
+            logger.warning("failed to read directory, skipping : %r : %s", error.filename, error)
+
+    for directory, subdirectories, files in os.walk(root_path, onerror=on_walk_error):
         # Check if the currently scanned directory is part of any of the given
         # child directories
         abs_dir = os.path.normpath(os.path.abspath(directory))
@@ -112,6 +129,9 @@ def scan_directory(
                 logger.debug("could not get modified time for file : %r ", filepath)
             else:
                 shared_items.add(SharedItem(shared_directory, subdir, filename, modified))
+
+    if root_errors:
+        raise SharedDirectoryError(f"failed to read shared directory : {root_path!r}") from root_errors[0]
 
     return shared_items
 
