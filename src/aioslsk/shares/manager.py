@@ -55,6 +55,10 @@ _COMPRESSED_FORMATS = [
     'OggVorbis',
 ]
 _LOSSLESS_FORMATS = ['FLAC', 'WAVE']
+_RANDOM_NODE_BIT = 1 << 40
+"""Bit set by :func:`uuid.getnode` when it returns a random number instead of
+a hardware address (the multicast bit, never set in network card addresses)
+"""
 _QUERY_CLEAN_PATTERN = re.compile(r"[\W_]")
 """Pattern to remove all non-word/digit characters from a string"""
 
@@ -261,14 +265,25 @@ class SharesManager(BaseManager):
         in case such issue would occur. Example: 'abcde' is always generated for
         'C:\\' so the attacker could guess where a file is located.
 
+        If no hardware address can be found, :func:`uuid.getnode` returns a
+        random number that differs on every start of the process. In that case
+        the hardware address is left out so the alias stays the same between
+        restarts.
+
         :param path: the path for which to generate an alias
-        :param offset: offset for the value of the initial 5 bytes (default=0)
+        :param offset: offset for the value of the initial 5 bytes (default=0),
+            used to generate a different alias when the generated alias is
+            already in use. Must be between 0 and 255
         :return: a string of 5 alphabetic characters all lowercased
         """
         path_bytes = path.encode('utf8')
-        unique_id = uuid.getnode().to_bytes(6, sys.byteorder)
+        node = uuid.getnode()
+        if node & _RANDOM_NODE_BIT:
+            # Random node: no hardware address was found
+            node = 0
+        unique_id = node.to_bytes(6, sys.byteorder)
 
-        alias_bytearr = bytearray([unique_id[-1] | offset for _ in range(self._ALIAS_LENGTH)])
+        alias_bytearr = bytearray([unique_id[-1] ^ offset for _ in range(self._ALIAS_LENGTH)])
 
         # Chunk the path into pieces of 5
         for c_idx in range(0, len(path_bytes), self._ALIAS_LENGTH):
@@ -282,6 +297,20 @@ class SharesManager(BaseManager):
         alias_string = alias_bytes.decode('utf8')
 
         return alias_string
+
+    def _generate_unique_alias(self, path: str) -> str:
+        """Generates an alias for the given path that is not yet in use by one
+        of the other shared directories
+
+        :raise SharedDirectoryError: if no unique alias could be generated
+        """
+        aliases_in_use = {directory.alias for directory in self._shared_directories}
+        for offset in range(256):
+            alias = self.generate_alias(path, offset=offset)
+            if alias not in aliases_in_use:
+                return alias
+
+        raise SharedDirectoryError(f"failed to generate a unique alias for directory : {path}")
 
     async def start(self):
         if self.executor_factory:
@@ -471,7 +500,7 @@ class SharesManager(BaseManager):
 
         # Generate an absolute path, alias and create the object
         abs_directory = os.path.normpath(os.path.abspath(shared_directory))
-        alias = self.generate_alias(abs_directory)
+        alias = self._generate_unique_alias(abs_directory)
 
         directory_object = SharedDirectory(
             shared_directory, abs_directory, alias, share_mode=share_mode, users=users or []
