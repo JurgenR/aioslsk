@@ -1,18 +1,26 @@
 """The composition root
 
-Everything is built here and nothing does I/O until :meth:`Client.start`. For
-now it only goes as far as logging in and accepting and making peer
-connections: the services that use them come with later phases
+Everything is built here and nothing does I/O until :meth:`Client.start`. The
+services that use the connections come with later phases, for now the client
+goes as far as logging in, staying logged in and accepting and making peer
+connections
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
+import inspect
 import logging
 from types import TracebackType
 from typing import ClassVar, Self
 
+from ._api.bus import EventBus, Events
+from ._api.config_holder import ConfigHolder
+from ._core.session import Session
 from ._model.config import Config
+from ._model.enums import ClientState, StateReason
+from ._model.errors import ClientStoppedError
 from ._transport.connector import PeerConnector
 from ._transport.decoder import Decoder
 from ._transport.limits import RateLimits
@@ -22,45 +30,87 @@ from ._transport.requests import RequestRegistry
 from ._transport.router import Router
 from ._transport.server_link import ServerLink
 from ._transport.types import CloseReason, PeerKind
-from ._util.config_view import ConfigView
-from ._util.tasks import Once, TaskScope
+from ._util.clock import Clock, SystemClock
+from ._util.tasks import Once, ScopeClosedError, TaskScope
 from ._util.tickets import TicketGenerator
-from .protocol import messages as m
 
 __all__ = ["Client"]
 
 logger = logging.getLogger(__name__)
 
-STOP_TIMEOUT: float = 5
-"""Seconds that :meth:`Client.stop` gives the tasks to finish"""
+STARTUP_TIMEOUT: float = 5
+"""Seconds that :meth:`Client.stop` gives a start that is in progress to end"""
+LISTENER_TIMEOUT: float = 5
+"""Seconds that :meth:`Client.stop` waits for the listening ports to close"""
+POOL_TIMEOUT: float = 5
+"""Seconds that :meth:`Client.stop` waits for the peer connections to close"""
+LINK_TIMEOUT: float = 5
+"""Seconds that :meth:`Client.stop` waits for the server connection to close"""
+TASKS_TIMEOUT: float = 5
+"""Seconds that :meth:`Client.stop` gives the tasks to finish before they are
+cancelled
+"""
+TASKS_MARGIN: float = 1
+"""Seconds that the step of the tasks is given on top of the above, for what
+cancelling takes
+"""
+DECODER_TIMEOUT: float = 5
+"""Seconds that :meth:`Client.stop` waits for the running decodes"""
+EVENT_DELIVERY_TIMEOUT: float = 5
+"""Seconds that :meth:`Client.stop` gives the event callbacks to receive what
+is queued
+"""
 
 
 class Client:
     """Entry point of the library
 
-    :param config: the configuration
+    The client is started with :meth:`start` or ``async with``, and stopped
+    with :meth:`stop` or by leaving the block. It can be started again after it
+    stopped
+
+    :param config: the configuration, change it with :meth:`update_config`
     """
 
     _strict: ClassVar[bool] = False
     """Raise what is only logged otherwise, tests switch this on"""
 
     def __init__(self, config: Config) -> None:
-        self._config: ConfigView[Config] = ConfigView.fixed(config)
-        self._started: bool = False
-        self._shutdown: Once = Once(self._close_everything, name='client/stop')
+        self._clock: Clock = self._make_clock()
+        self._bus: EventBus = EventBus(self._clock, strict=self._strict)
+        self._events: Events = Events(self._bus)
+        self._holder: ConfigHolder = ConfigHolder(config, self._bus.publish, strict=self._strict)
+        self._starting: bool = False
+        self._startup: asyncio.Task[Exception | None] | None = None
+        self._stop_reason: StateReason | None = None
+        self._build()
 
-        self._scope: TaskScope = TaskScope('client', strict=self._strict)
-        network = self._config.select(lambda c: c.network)
-        credentials = self._config.select(lambda c: c.credentials)
+    def _make_clock(self) -> Clock:
+        """The clock of every timer, tests replace it"""
+        return SystemClock()
+
+    def _build(self) -> None:
+        """Create the components that live for one run of the client"""
+        self._shutdown: Once = Once(self._close_everything, name='client/stop')
+        self._events_closed: Once = Once(self._close_events, name='client/stop/events')
+        self._steps: dict[str, Once] = {}
+        """The steps of the shutdown, by name, for the ones that overran"""
+        self._scope: TaskScope = TaskScope('client', strict=self._strict, clock=self._clock)
+        # Stopping because of a failure cannot be a task of the scope it closes
+        self._supervisor: TaskScope = TaskScope('client/supervisor', strict=self._strict, clock=self._clock)
+
+        effective = self._holder.effective
+        network = effective.select(lambda c: c.network)
+        credentials = effective.select(lambda c: c.credentials)
 
         self._requests: RequestRegistry = RequestRegistry(strict=self._strict)
         self._router: Router = Router(self._requests, strict=self._strict)
         self._decoder: Decoder = Decoder()
-        self._limits: RateLimits = RateLimits(network.select(lambda n: n.limits))
+        self._limits: RateLimits = RateLimits(network.select(lambda n: n.limits), self._clock)
         self._tickets: TicketGenerator = TicketGenerator()
 
         self._link: ServerLink = ServerLink(
-            network, self._router, self._requests, self._decoder, self._scope.child('server')
+            network, self._router, self._requests, self._decoder, self._scope.child('server'), self._clock
         )
         self._connector: PeerConnector = PeerConnector(
             network,
@@ -71,41 +121,156 @@ class Client:
             self._tickets,
             self._decoder,
             self._scope.child('connector'),
+            self._clock,
         )
-        self._listener: Listener = Listener(network, self._connector, self._link, self._scope.child('listener'))
+        self._listener: Listener = Listener(
+            network, self._connector, self._link, self._scope.child('listener'), self._clock
+        )
         self._pool: PeerPool = PeerPool(self._connector, self._router, self._requests, self._scope.child('pool'))
+        self._session: Session = Session(
+            self._link,
+            self._listener,
+            credentials,
+            network.select(lambda n: n.reconnect),
+            self._bus.publish,
+            self._scope.child('session'),
+            self._clock,
+            on_failure=self._fail,
+        )
 
         self._connector.register_handlers(self._router)
+        self._session.register_handlers(self._router)
         self._connector.set_acceptor(PeerKind.PEER, self._pool.adopt)
+        self._link.closed.connect(self._session.on_server_closed)
+        self._holder.set_hooks([self._limits])
+
+    # What the application can see
+
+    @property
+    def state(self) -> ClientState:
+        """Where the client is, see ``ClientStateChanged``"""
+        return self._session.state
+
+    @property
+    def config(self) -> Config:
+        """The configuration as it is now"""
+        return self._holder.current
+
+    @property
+    def events(self) -> Events:
+        """Subscriptions to what happens, see :class:`.Events`"""
+        return self._events
+
+    async def update_config(self, config: Config) -> None:
+        """Replace the configuration
+
+        The change is applied when this returns and ``ConfigChanged`` has been
+        published. What can only take effect when the client starts again
+        (the credentials and the listening ports) is applied then, the event
+        says so with ``restart_required``. The library never writes the
+        configuration anywhere, saving it is for the application to do when
+        it receives ``ConfigChanged``
+
+        :raise TypeError: ``config`` is not a :class:`.Config`
+        """
+        await self._holder.update_config(config)
+
+    # Lifecycle
 
     async def start(self) -> None:
         """Open the listening ports, connect to the server and log in
 
+        When it fails, or this is cancelled, whatever was done is undone before
+        it raises
+
+        :raise ClientStoppedError: the client is stopping or was stopped
+            meanwhile, or something of the previous run is still busy
+        :raise RuntimeError: the client has been started already
         :raise AuthenticationError: the server refused the login
         :raise ConnectionLost: the server could not be reached
         :raise ListenError: the listening ports could not be opened
         """
-        if self._started:
+        if self.state is ClientState.STOPPING:
+            raise ClientStoppedError("the client is stopping")
+        if self.state is not ClientState.STOPPED or self._starting:
             raise RuntimeError("the client has been started already")
-        self._started = True
+        if self._shutdown.started:
+            self._require_previous_run_finished()
+            self._build()
 
+        self._starting = True
+        try:
+            self._holder.capture()
+            # A task of its own, so that stop() can end it while this waits
+            task = self._supervisor.spawn(self._start(), name='client/start')
+            self._startup = task
+            try:
+                await asyncio.wait([task])
+            except BaseException:
+                task.cancel()
+                try:
+                    await asyncio.wait([task])
+                finally:
+                    await self._stop(None)
+                raise
+
+            if task.cancelled():
+                raise ClientStoppedError("the client was stopped while it was starting")
+
+            failure = task.result()
+            if failure is not None:
+                await self._stop(None)
+                raise failure
+        finally:
+            self._startup = None
+            self._starting = False
+
+    async def _start(self) -> Exception | None:
+        """The steps of :meth:`start`, the failure is the result"""
         try:
             await self._listener.bind()
-            await self._link.connect()
-            await self._link.login(self._config().credentials)
-
-            # Before anything that makes a peer connect to us
-            port, obfuscated_port = self._listener.ports
-            self._link.send_nowait(
-                m.SetListenPort.Request(
-                    port, obfuscated_port_amount=1 if obfuscated_port else 0, obfuscated_port=obfuscated_port
-                )
-            )
-            self._link.start_reading()
+            await self._session.connect()
+            await self._session.login()
             self._listener.start_upnp()
-        except BaseException:
-            await self.stop()
-            raise
+        except Exception as exc:
+            return exc
+
+        return None
+
+    def _require_previous_run_finished(self) -> None:
+        """Refuse to start while anything of the previous run is busy: it
+        could still use what the new run opens
+        """
+        busy = [name for name, step in self._steps.items() if not step.done]
+        if self._scope.unfinished_owning:
+            busy.append('the tasks that own a resource')
+        if not self._events_closed.done:
+            busy.append('the event delivery')
+        if busy:
+            raise ClientStoppedError(f"the previous run has not finished stopping: {', '.join(busy)}")
+
+    async def connect(self) -> None:
+        """Connect to the server again after the client became
+        ``DISCONNECTED``, with :meth:`login` as the next step
+
+        :raise ClientStoppedError: the client is stopped or stopping
+        :raise RuntimeError: the client is not ``DISCONNECTED``
+        :raise ConnectionLost: the server could not be reached
+        """
+        self._require_running()
+        await self._session.connect()
+
+    async def login(self) -> None:
+        """Log in on the connection that :meth:`connect` opened
+
+        :raise ClientStoppedError: the client is stopped or stopping
+        :raise RuntimeError: the client has not just connected
+        :raise AuthenticationError: the server refused the login
+        :raise ConnectionLost: the server closed the connection before it
+            answered
+        """
+        self._require_running()
+        await self._session.login()
 
     async def stop(self) -> None:
         """Close every connection and stop every task
@@ -115,33 +280,119 @@ class Client:
         fails to close does not keep the others from closing: the failure is
         raised when all of them are done
 
+        This also waits for the event callbacks to receive what is queued,
+        unless it is called from a callback: that one waits for the client
+        to be closed, not for itself
+
         :raise ExceptionGroup: more than one component failed to close
         """
-        await self._shutdown.run()
+        await self._stop(StateReason.REQUESTED)
+
+    def _require_running(self) -> None:
+        if self.state in (ClientState.STOPPED, ClientState.STOPPING):
+            raise ClientStoppedError("the client is not running")
+
+    async def _stop(self, reason: StateReason | None) -> None:
+        if not self._shutdown.started:
+            self._stop_reason = reason
+
+        failure: Exception | None = None
+        try:
+            await self._shutdown.run()
+        except Exception as exc:
+            failure = exc
+
+        # The callback that asked is what the delivery would wait for
+        if not self._bus.delivering():
+            await self._events_closed.run()
+
+        if failure is not None:
+            raise failure
+
+    def _fail(self, exc: BaseException | None) -> None:
+        """A task that the client cannot do without failed"""
+        logger.error("stopping the client because of an internal error", exc_info=exc)
+        try:
+            self._supervisor.spawn(self._stop(StateReason.INTERNAL_ERROR), name='stop')
+        except ScopeClosedError:
+            pass
 
     async def _close_everything(self) -> None:
+        """Close the components, every one of them within its own time
+
+        A component that is not done in time is not waited for any more, but
+        it is not given up either: its step goes on, the client does not start
+        again before it is done, and the client stops with ``STOP_INCOMPLETE``.
+        What a step owns is closed by that step, never by the deadline
+        """
         failures: list[Exception] = []
 
-        async def close(name: str, step: Callable[[], Awaitable[object] | None]) -> None:
-            try:
-                result = step()
-                if result is not None:
-                    await result
-            except Exception as exc:
-                logger.debug("closing %s failed : %r", name, exc)
-                failures.append(exc)
+        self._session.stopping(self._stop_reason)
+        try:
+            # The start first, or it opens what the next steps are closing
+            await self._step('the start', self._cancel_start, STARTUP_TIMEOUT, failures)
+            # Nothing new comes in, then what is there is closed, then what runs
+            await self._step('the listener', self._listener.close, LISTENER_TIMEOUT, failures)
+            await self._step('the peer pool', self._pool.close, POOL_TIMEOUT, failures)
+            await self._step('the server link', lambda: self._link.close(CloseReason.REQUESTED), LINK_TIMEOUT, failures)
+            await self._step(
+                'the tasks', lambda: self._scope.close(TASKS_TIMEOUT), TASKS_TIMEOUT + TASKS_MARGIN, failures
+            )
+            await self._step('the decoder', self._decoder.close, DECODER_TIMEOUT, failures)
 
-        # Nothing new comes in, then what is there is closed, then what runs
-        await close('the listener', self._listener.close)
-        await close('the peer pool', self._pool.close)
-        await close('the server link', lambda: self._link.close(CloseReason.REQUESTED))
-        await close('the tasks', lambda: self._scope.close(STOP_TIMEOUT))
-        await close('the decoder', self._decoder.close)
+            # A step that is not done keeps what it owns open
+            incomplete = bool(self._scope.unfinished_owning) or any(not step.done for step in self._steps.values())
+            self._holder.release()
+            self._session.stopped(StateReason.STOP_INCOMPLETE if incomplete else self._stop_reason)
+        finally:
+            self._events_closed.start()
 
         if len(failures) == 1:
             raise failures[0]
         if failures:
             raise ExceptionGroup("failed to stop the client", failures)
+
+    async def _step(
+        self,
+        name: str,
+        operation: Callable[[], Awaitable[object] | None],
+        deadline: float,
+        failures: list[Exception],
+    ) -> None:
+        """Run a step of the shutdown, and stop waiting for it after
+        ``deadline`` seconds
+        """
+
+        async def run() -> None:
+            try:
+                result = operation()
+                if inspect.isawaitable(result):
+                    await result
+            except Exception as exc:
+                logger.debug("closing %s failed : %r", name, exc)
+                failures.append(exc)
+
+        step = Once(run, name=f'client/stop/{name}')
+        self._steps[name] = step
+        try:
+            async with self._clock.timeout(deadline):
+                await step.run()
+        except TimeoutError:
+            logger.warning("closing %s is not done after %s seconds, going on without waiting for it", name, deadline)
+
+    async def _cancel_start(self) -> None:
+        task = self._startup
+        if task is None or task.done() or task is asyncio.current_task():
+            return
+
+        task.cancel()
+        await asyncio.wait([task])
+
+    async def _close_events(self) -> None:
+        try:
+            await self._bus.close(EVENT_DELIVERY_TIMEOUT)
+        except Exception:
+            logger.exception("closing the event delivery failed")
 
     async def __aenter__(self) -> Self:
         await self.start()

@@ -15,6 +15,7 @@ __all__ = [
     'Credentials',
     'LimitsConfig',
     'NetworkConfig',
+    'Reconnect',
 ]
 
 DEFAULT_SERVER_HOST: str = 'server.slsknet.org'
@@ -22,6 +23,8 @@ DEFAULT_SERVER_PORT: int = 2416
 DEFAULT_LISTENING_PORT: int = 60000
 DEFAULT_OBFUSCATED_PORT: int = 60001
 MAX_PORT: int = 65535
+DEFAULT_RECONNECT_DELAY: float = 10.0
+DEFAULT_RECONNECT_MAX_DELAY: float = 600.0
 
 
 def _check_port(name: str, port: int | None) -> None:
@@ -50,6 +53,27 @@ class LimitsConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class Reconnect:
+    """Connecting again after the connection to the server is lost
+
+    The delay doubles with every attempt that fails, from ``initial_delay`` up
+    to ``max_delay``, and it varies by 20% either way
+    """
+
+    enabled: bool = True
+    initial_delay: float = DEFAULT_RECONNECT_DELAY
+    """Seconds before the first attempt"""
+    max_delay: float = DEFAULT_RECONNECT_MAX_DELAY
+    """Seconds between attempts, at most"""
+
+    def __post_init__(self) -> None:
+        if self.initial_delay <= 0:
+            raise ValueError(f"initial_delay must be above 0, got {self.initial_delay}")
+        if self.max_delay < self.initial_delay:
+            raise ValueError(f"max_delay ({self.max_delay}) cannot be below initial_delay ({self.initial_delay})")
+
+
+@dataclass(frozen=True, slots=True)
 class NetworkConfig:
     """Connections to the server and to peers"""
 
@@ -68,11 +92,14 @@ class NetworkConfig:
     obfuscate: bool = False
     """Prefer the obfuscated port of a peer that has both"""
     limits: LimitsConfig = field(default_factory=LimitsConfig)
+    reconnect: Reconnect = field(default_factory=Reconnect)
 
     def __post_init__(self) -> None:
         _check_port('server_port', self.server_port)
         _check_port('listening_port', self.listening_port)
         _check_port('obfuscated_port', self.obfuscated_port)
+        if self.listening_port is not None and self.listening_port != 0 and self.listening_port == self.obfuscated_port:
+            raise ValueError(f"listening_port and obfuscated_port are both {self.listening_port}")
 
 
 @dataclass(frozen=True, slots=True)

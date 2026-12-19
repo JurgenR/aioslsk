@@ -5,6 +5,7 @@ import pytest
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.ratelimit import (
     INTERVAL,
+    AdjustableRateLimiter,
     LimitedRateLimiter,
     RateLimiter,
     UnlimitedRateLimiter,
@@ -194,3 +195,125 @@ class TestLimited:
     def test_copy_from_an_unlimited_limiter_adds_nothing(self, limiter: LimitedRateLimiter):
         limiter.copy_tokens(UnlimitedRateLimiter())
         assert limiter.bucket == 0
+
+
+class TestAdjustableRateLimiter:
+    """A limit that changes while transfers are using the limiter"""
+
+    @pytest.fixture
+    def adjustable(self, clock: ManualClock) -> AdjustableRateLimiter:
+        return AdjustableRateLimiter(10, clock)  # 10 KiB/s
+
+    async def test_it_limits_like_the_fixed_one(self, adjustable: AdjustableRateLimiter, clock: ManualClock):
+        task = asyncio.ensure_future(adjustable.take_tokens())
+        await clock.advance(0.5)
+        assert task.done()
+        assert 0 < await task <= 10 * 1024
+
+    async def test_a_limit_of_zero_is_unlimited(self, clock: ManualClock):
+        limiter = AdjustableRateLimiter(0, clock)
+
+        assert limiter.unlimited
+        assert await limiter.take_tokens() == UnlimitedRateLimiter.CHUNK_SIZE
+        limiter.add_tokens(1000)
+        assert limiter.bucket == 0
+
+    async def test_a_negative_limit_is_refused(self, adjustable: AdjustableRateLimiter, clock: ManualClock):
+        with pytest.raises(ValueError):
+            AdjustableRateLimiter(-1, clock)
+        with pytest.raises(ValueError):
+            adjustable.set_limit(-1)
+
+    async def test_a_higher_limit_keeps_the_tokens_and_fills_faster(
+        self, adjustable: AdjustableRateLimiter, clock: ManualClock
+    ):
+        await clock.advance(0.5)
+        adjustable.refill()
+        before = adjustable.bucket
+
+        adjustable.set_limit(100)
+        assert adjustable.bucket == before
+        await clock.advance(0.5)
+        adjustable.refill()
+
+        assert adjustable.bucket == pytest.approx(before + 50 * 1024, abs=2)
+
+    async def test_the_time_before_the_change_counts_at_the_old_rate(
+        self, adjustable: AdjustableRateLimiter, clock: ManualClock
+    ):
+        await clock.advance(0.5)
+
+        adjustable.set_limit(100)
+
+        assert adjustable.bucket == pytest.approx(5 * 1024, abs=2)
+
+    async def test_a_lower_limit_cuts_the_tokens_to_the_new_capacity(
+        self, adjustable: AdjustableRateLimiter, clock: ManualClock
+    ):
+        await clock.advance(1)
+        adjustable.refill()
+        assert adjustable.bucket == 10 * 1024
+
+        adjustable.set_limit(2)
+
+        assert adjustable.bucket == 2 * 1024
+        assert adjustable.capacity == 2 * 1024
+
+    async def test_tokens_given_back_are_capped_at_the_new_capacity(
+        self, adjustable: AdjustableRateLimiter, clock: ManualClock
+    ):
+        await clock.advance(1)
+        taken = await adjustable.take_tokens()
+        adjustable.set_limit(1)
+
+        adjustable.add_tokens(taken)
+
+        assert adjustable.bucket == 1024
+
+    async def test_a_waiter_is_woken_by_a_higher_limit(self, clock: ManualClock):
+        limiter = AdjustableRateLimiter(1, clock)  # 1 KiB/s: the first chunk is 0.125 s away
+        waiter = asyncio.ensure_future(limiter.take_tokens())
+        await clock.settle()
+        assert not waiter.done()
+
+        limiter.set_limit(1000)
+        await clock.advance(0.011)  # the chunk of the new limit arrives in 10 ms, not in 125
+
+        assert waiter.done()
+        assert await waiter > 0
+
+    async def test_a_waiter_goes_on_without_a_limit(self, clock: ManualClock):
+        limiter = AdjustableRateLimiter(1, clock)
+        waiter = asyncio.ensure_future(limiter.take_tokens())
+        await clock.settle()
+
+        limiter.set_limit(0)
+        await clock.settle()
+
+        assert await waiter == UnlimitedRateLimiter.CHUNK_SIZE
+        assert clock.pending_timers == 0
+
+    async def test_a_limit_can_be_put_back(self, clock: ManualClock):
+        limiter = AdjustableRateLimiter(0, clock)
+        limiter.set_limit(10)
+        assert not limiter.unlimited
+
+        waiter = asyncio.ensure_future(limiter.take_tokens())
+        await clock.settle()
+        assert not waiter.done()  # it starts empty
+        await clock.advance(0.5)
+
+        assert 0 < await waiter <= 10 * 1024
+
+    async def test_every_waiter_is_served_after_a_change(self, clock: ManualClock):
+        limiter = AdjustableRateLimiter(1, clock)
+        waiters = [asyncio.ensure_future(limiter.take_tokens()) for _ in range(3)]
+        await clock.settle()
+
+        limiter.set_limit(10)
+        await clock.advance(1)
+        limiter.set_limit(100)
+        await clock.advance(1)
+
+        assert all(waiter.done() for waiter in waiters)
+        assert clock.pending_timers == 0

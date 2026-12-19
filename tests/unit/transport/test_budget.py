@@ -116,3 +116,35 @@ def test_releasing_more_than_was_reserved_does_not_go_negative():
     budget.release(50)
 
     assert budget.used == 0
+
+
+async def test_a_waiter_cancelled_while_another_reservation_is_released():
+    """The release drops the cancelled entry before the waiter runs again"""
+    budget = ByteBudget(10)
+    await budget.reserve(10)
+    task = asyncio.ensure_future(budget.reserve(1))
+    await let_the_loop_run()
+
+    task.cancel()
+    budget.release(10)
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert budget.used == 0
+    assert budget.waiting == 0
+
+
+async def test_a_cancelled_waiter_makes_room_for_the_next():
+    budget = ByteBudget(10)
+    await budget.reserve(10)
+    first = asyncio.ensure_future(budget.reserve(6))
+    second = asyncio.ensure_future(budget.reserve(4))
+    await let_the_loop_run()
+
+    first.cancel()
+    budget.release(10)
+
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await second
+    assert budget.used == 4

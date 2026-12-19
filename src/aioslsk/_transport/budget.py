@@ -59,7 +59,9 @@ class ByteBudget:
                 # Granted at the moment that the caller was cancelled
                 self.release(size)
             else:
-                self._waiting.remove(entry)
+                # _grant() may have dropped the entry already, now that the future is done
+                if entry in self._waiting:
+                    self._waiting.remove(entry)
                 self._grant()
             raise
 

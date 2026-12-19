@@ -266,6 +266,43 @@ class TestClosing:
             await pool.close()
 
 
+class TestOutgoingLimit:
+    async def test_connects_count_against_the_limit_of_the_pool(
+        self, pool: PeerPool, connector: FakeConnector, decoder: Decoder, clock: ManualClock,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.setattr(pool_module, 'MAX_POOL_CONNECTIONS', 2)
+        connector.release.clear()
+        first = asyncio.ensure_future(pool.get('alice'))
+        second = asyncio.ensure_future(pool.get('bob'))
+        await eventually(lambda: len(connector.calls) == 2)
+
+        with pytest.raises(PeerError):
+            await pool.get('carol')
+
+        assert connector.calls == ['alice', 'bob']
+        await pool.close()
+        await asyncio.gather(first, second, return_exceptions=True)
+
+    async def test_a_connection_that_arrives_when_the_pool_filled_up_meanwhile_is_closed(
+        self, pool: PeerPool, connector: FakeConnector, decoder: Decoder, clock: ManualClock,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.setattr(pool_module, 'MAX_POOL_CONNECTIONS', 1)
+        async with socket_pair() as (outgoing, _), socket_pair() as (arrived, _):
+            connector.make = lambda name: make_connection(outgoing, name, decoder, clock)
+            waiting = asyncio.ensure_future(pool.get('alice'))
+            await eventually(lambda: connector.calls)
+            pool.adopt(incoming(make_connection(arrived, 'bob', decoder, clock)))
+
+            connector.release.set()
+
+            with pytest.raises(PeerError):
+                await waiting
+            assert len(pool) == 1
+            await pool.close()
+
+
 class TestCloseIfIdle:
     @pytest_asyncio.fixture
     async def adopted(

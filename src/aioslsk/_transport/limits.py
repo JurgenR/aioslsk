@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from .._model.config import LimitsConfig
+from .._model.config import Config, LimitsConfig
 from .._util.clock import Clock, SystemClock
 from .._util.config_view import ConfigView
-from .._util.ratelimit import RateLimiter
+from .._util.ratelimit import AdjustableRateLimiter
 
 __all__ = ['RateLimits']
 
@@ -13,33 +13,33 @@ __all__ = ['RateLimits']
 class RateLimits:
     """Holds the limiters that file connections take their chunk size from
 
-    A file connection asks for :attr:`upload` or :attr:`download` for every
-    chunk and never keeps the limiter, so a new limit applies to the transfers
-    that are running. Tokens that were not used carry over to the new limiter
+    There is one limiter for each direction for as long as this lives. A new
+    limit is set on it, so a transfer that is waiting for tokens, or that hands
+    unused ones back, deals with the same limiter before and after the change
     """
 
     def __init__(self, config: ConfigView[LimitsConfig], clock: Clock | None = None) -> None:
         self._config: ConfigView[LimitsConfig] = config
-        self._clock: Clock = clock if clock is not None else SystemClock()
+        clock = clock if clock is not None else SystemClock()
         limits = config()
-        self._upload: RateLimiter = RateLimiter.create_limiter(limits.upload_kbps, self._clock)
-        self._download: RateLimiter = RateLimiter.create_limiter(limits.download_kbps, self._clock)
+        self._upload: AdjustableRateLimiter = AdjustableRateLimiter(limits.upload_kbps, clock)
+        self._download: AdjustableRateLimiter = AdjustableRateLimiter(limits.download_kbps, clock)
 
     @property
-    def upload(self) -> RateLimiter:
+    def upload(self) -> AdjustableRateLimiter:
         return self._upload
 
     @property
-    def download(self) -> RateLimiter:
+    def download(self) -> AdjustableRateLimiter:
         return self._download
 
     def reload(self) -> None:
-        """Replace the limiters by ones for the limits in the config now"""
+        """Set the limits that are in the config now"""
         limits = self._config()
-        self._upload = self._replace(self._upload, limits.upload_kbps)
-        self._download = self._replace(self._download, limits.download_kbps)
+        self._upload.set_limit(limits.upload_kbps)
+        self._download.set_limit(limits.download_kbps)
 
-    def _replace(self, old: RateLimiter, limit_kbps: int) -> RateLimiter:
-        new = RateLimiter.create_limiter(limit_kbps, self._clock)
-        new.copy_tokens(old)
-        return new
+    def config_changed(self, old: Config, new: Config) -> None:
+        """Set the new limits when the limits in the config changed"""
+        if old.network.limits != new.network.limits:
+            self.reload()

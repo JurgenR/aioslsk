@@ -6,14 +6,16 @@ anything that is not listed. ``aioslsk.protocol`` is public and provisional
 """
 
 from ._model.config import Config, Credentials
-from ._model.enums import UserStatus
+from ._model.enums import ClientState, StateReason, UserStatus
 from ._util.paths import StrPath
 from .client import Client
 
 __all__ = [
     'Client',
+    'ClientState',
     'Config',
     'Credentials',
+    'StateReason',
     'StrPath',
     'UserStatus',
 ]

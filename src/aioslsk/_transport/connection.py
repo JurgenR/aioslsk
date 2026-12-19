@@ -181,7 +181,9 @@ class MessageConnection:
 
                 self._touch()
                 try:
-                    return await self._decoder.decode(self.kind, frame, from_server=True)
+                    return await self._decoder.decode(
+                        self.kind, frame, from_server=True, release=self._hand_over_frame()
+                    )
                 except (ElementCountError, LimitExceededError) as exc:
                     self._abort(CloseReason.PROTOCOL_ERROR)
                     raise ConnectionLost(CloseReason.PROTOCOL_ERROR, str(exc)) from exc
@@ -303,6 +305,17 @@ class MessageConnection:
 
         self._reserved = length
         self._touch()
+
+    def _hand_over_frame(self) -> Callable[[], None] | None:
+        """Give the reservation of the frame to whoever decodes it, which
+        releases it when it has stopped using the frame
+        """
+        reserved, self._reserved = self._reserved, 0
+        budget = self._budget
+        if not reserved or budget is None:
+            return None
+
+        return lambda: budget.release(reserved)
 
     def _release_frame(self) -> None:
         if self._reserved and self._budget is not None:
@@ -441,8 +454,10 @@ class FileConnection:
                 if not data:
                     raise EOFError(f"the source ended {remaining} bytes before the end of the file")
 
-                await self._send(data)
+                self._put(data)
+                # The transport has the data now, whatever happens to the wait
                 sent = len(data)
+                await self._drain()
             finally:
                 self._limits.upload.add_tokens(allowed - sent)
 
@@ -490,8 +505,19 @@ class FileConnection:
         return data
 
     async def _send(self, data: bytes) -> None:
+        self._put(data)
+        await self._drain()
+
+    def _put(self, data: bytes) -> None:
+        """Hand data to the transport, which owns it from here on"""
         try:
             self._writer.write(data)
+        except OSError as exc:
+            self._writer.close()
+            raise ConnectionLost(CloseReason.WRITE_ERROR, str(exc)) from exc
+
+    async def _drain(self) -> None:
+        try:
             async with self._clock.timeout(self._timeout):
                 await self._writer.drain()
         except TimeoutError as exc:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .._model.errors import AioSlskError
+from .._model.errors import AioSlskError, ListenError
 from .types import CloseReason
 
 __all__ = [
@@ -30,7 +30,3 @@ class ConnectionOverloaded(ConnectionLost):
 
 class DuplicateOwnerError(RuntimeError):
     """A message type already has an owner"""
-
-
-class ListenError(AioSlskError):
-    """The listening ports could not be opened as the settings require"""

@@ -80,22 +80,42 @@ class Decoder:
         """Decodes that are running in a thread"""
         return len(self._in_flight)
 
-    async def decode(self, channel: Channel, frame: bytes, *, from_server: bool = True) -> MessageDataclass:
+    async def decode(
+        self,
+        channel: Channel,
+        frame: bytes,
+        *,
+        from_server: bool = True,
+        release: Callable[[], None] | None = None,
+    ) -> MessageDataclass:
         """Decode a complete frame, deobfuscated and with its length prefix
 
+        :param release: called once, when the decoder does not need the frame
+            any more. That is when the thread that decodes it has finished, also
+            if the caller gave up waiting for it before. Whatever the caller
+            reserved for the frame is given back here
         :raise ProtocolError: the frame is not a valid message, or a limit is
             exceeded
         :raise RuntimeError: the decoder is closed
         """
         if self._closed:
+            _call(release)
             raise RuntimeError("the decoder is closed")
 
-        decode = _decoder_for(channel, from_server)
+        try:
+            decode = _decoder_for(channel, from_server)
+            threaded = self._wants_thread(channel, frame, from_server)
+        except BaseException:
+            _call(release)
+            raise
 
-        if not self._wants_thread(channel, frame, from_server):
-            return decode(frame, self.limits)
+        if not threaded:
+            try:
+                return decode(frame, self.limits)
+            finally:
+                _call(release)
 
-        return await self._decode_in_thread(decode, frame)
+        return await self._decode_in_thread(decode, frame, release)
 
     async def close(self) -> None:
         """Wait for the running decodes and stop the threads"""
@@ -118,8 +138,14 @@ class Decoder:
         cls = codec.message_class(channel, message_id, from_server=from_server)
         return cls is not None and cls.COMPRESSED
 
-    async def _decode_in_thread(self, decode: Decode, frame: bytes) -> MessageDataclass:
+    async def _decode_in_thread(
+        self, decode: Decode, frame: bytes, release: Callable[[], None] | None
+    ) -> MessageDataclass:
+        """Run ``decode`` in a thread. ``release`` is called exactly once: when
+        the thread is done with the frame, or at once when it never gets it
+        """
         if self._closed:
+            _call(release)
             raise RuntimeError("the decoder is closed")
 
         if self._executor is None:
@@ -132,31 +158,44 @@ class Decoder:
 
         # A cancelled caller leaves its decode to finish in the thread, and the
         # slots are only given back when it has: that is what bounds the memory
-        await self._slots.acquire()
+        try:
+            await self._slots.acquire()
+        except BaseException:
+            _call(release)
+            raise
         try:
             await self._running.acquire()
         except BaseException:
             self._slots.release()
+            _call(release)
             raise
 
         if self._closed:
             # Closed while this one waited for a slot
             self._running.release()
             self._slots.release()
+            _call(release)
             raise RuntimeError("the decoder is closed")
 
         assert self._executor is not None
-        future = self._executor.submit(decode, frame, self.limits)
+        try:
+            future = self._executor.submit(decode, frame, self.limits)
+        except BaseException:
+            self._running.release()
+            self._slots.release()
+            _call(release)
+            raise
         self._in_flight.add(future)
         self._drained.clear()
 
         def finished(done: ConcurrentFuture[MessageDataclass]) -> None:
-            loop.call_soon_threadsafe(self._release, done)
+            loop.call_soon_threadsafe(self._release, done, release)
 
         future.add_done_callback(finished)
         return await asyncio.wrap_future(future)
 
-    def _release(self, future: ConcurrentFuture[MessageDataclass]) -> None:
+    def _release(self, future: ConcurrentFuture[MessageDataclass], release: Callable[[], None] | None) -> None:
+        _call(release)
         self._in_flight.discard(future)
         if not self._in_flight:
             self._drained.set()
@@ -165,6 +204,11 @@ class Decoder:
         assert self._slots is not None and self._running is not None
         self._running.release()
         self._slots.release()
+
+
+def _call(release: Callable[[], None] | None) -> None:
+    if release is not None:
+        release()
 
 
 def _decoder_for(channel: Channel, from_server: bool) -> Decode:

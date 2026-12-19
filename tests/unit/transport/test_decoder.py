@@ -232,3 +232,82 @@ class TestBudget:
     def test_the_limits_must_be_positive(self, budget: int, queue: int):
         with pytest.raises(ValueError):
             Decoder(budget=budget, queue=queue)
+
+
+class TestRelease:
+    """The caller's reservation for the frame is given back when the decoder is done with it"""
+
+    async def test_an_inline_decode_releases_at_once(self):
+        decoder = Decoder()
+        released: list[int] = []
+
+        await decoder.decode(Channel.PEER, PeerUserInfoRequest.Request().serialize(), release=lambda: released.append(1))
+
+        assert released == [1]
+
+    async def test_a_frame_that_cannot_be_decoded_is_released_too(self):
+        decoder = Decoder()
+        released: list[int] = []
+
+        with pytest.raises(ProtocolError):
+            await decoder.decode(Channel.PEER, b'\x01\x00', release=lambda: released.append(1))
+
+        assert released == [1]
+
+    async def test_a_thread_releases_when_it_is_done(self, blocking: Blocking):
+        decoder = Decoder(threshold=1)
+        released: list[int] = []
+        task = asyncio.create_task(decoder.decode(Channel.PEER, compressed_frame(), release=lambda: released.append(1)))
+        await wait_for_start(blocking)
+
+        assert released == []
+        blocking.release.set()
+        await task
+
+        assert released == [1]
+        await decoder.close()
+
+    async def test_a_caller_that_leaves_does_not_release_what_the_thread_still_uses(self, blocking: Blocking):
+        decoder = Decoder(threshold=1)
+        released: list[int] = []
+        task = asyncio.create_task(decoder.decode(Channel.PEER, compressed_frame(), release=lambda: released.append(1)))
+        await wait_for_start(blocking)
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await let_the_loop_run()
+        assert released == []  # the thread has the frame
+
+        blocking.release.set()
+        await decoder.close()
+        await let_the_loop_run()
+        assert released == [1]
+
+    async def test_a_decode_that_never_gets_a_thread_releases_when_it_leaves(self, blocking: Blocking):
+        decoder = Decoder(budget=1, queue=1, threshold=1)
+        running = asyncio.create_task(decoder.decode(Channel.PEER, compressed_frame()))
+        await wait_for_start(blocking)
+        queued = asyncio.create_task(decoder.decode(Channel.PEER, compressed_frame()))
+        released: list[int] = []
+        waiting = asyncio.create_task(decoder.decode(Channel.PEER, compressed_frame(), release=lambda: released.append(1)))
+        await let_the_loop_run()
+
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+
+        assert released == [1]
+        blocking.release.set()
+        await asyncio.gather(running, queued)
+        await decoder.close()
+
+    async def test_a_closed_decoder_releases(self):
+        decoder = Decoder()
+        await decoder.close()
+        released: list[int] = []
+
+        with pytest.raises(RuntimeError):
+            await decoder.decode(Channel.PEER, b'', release=lambda: released.append(1))
+
+        assert released == [1]
