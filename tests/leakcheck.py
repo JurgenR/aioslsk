@@ -4,6 +4,7 @@ After each test, nothing may be left behind:
 
 * no task still running on the test's loop
 * no thread that the test started
+* no event loop that the test created and did not close
 * no open file descriptor (Linux and macOS, elsewhere ``ResourceWarning`` is
   the only net) and no socket or file that is garbage collected unclosed
 * nothing left in the registries a test tracked with ``leaks.track()``, and
@@ -17,13 +18,14 @@ is reported. Fix the leak, do not loosen the fixture
 from __future__ import annotations
 
 import asyncio
+from asyncio import base_events
 from collections.abc import AsyncIterator, Iterator
 import gc
 import inspect
 import os
 import threading
-from typing import Protocol
-import warnings
+from typing import Any, Protocol
+import weakref
 
 import pytest
 import pytest_asyncio
@@ -48,6 +50,26 @@ class Leaks:
 
     def problems(self) -> list[str]:
         return [f"{name} still holds {len(reg)} entries" for name, reg in self._registries if len(reg) != 0]
+
+
+_LOOPS: weakref.WeakSet[asyncio.AbstractEventLoop] = weakref.WeakSet()
+_ORIGINAL_LOOP_INIT = base_events.BaseEventLoop.__init__
+
+
+def _tracking_loop_init(self: base_events.BaseEventLoop, *args: Any, **kwargs: Any) -> None:
+    _ORIGINAL_LOOP_INIT(self, *args, **kwargs)
+    _LOOPS.add(self)
+
+
+# Every event loop is recorded when it is created. A loop that is kept alive
+# without being closed is not a ResourceWarning and, where the open file
+# descriptors cannot be listed (Windows), it would not be seen at all
+if base_events.BaseEventLoop.__init__ is _ORIGINAL_LOOP_INIT:
+    base_events.BaseEventLoop.__init__ = _tracking_loop_init  # type: ignore[method-assign]
+
+
+def _open_loops() -> set[asyncio.AbstractEventLoop]:
+    return {loop for loop in _LOOPS if not loop.is_closed()}
 
 
 def _open_fds() -> set[int] | None:
@@ -113,42 +135,12 @@ def _leak_guard(request: pytest.FixtureRequest) -> None:
         request.getfixturevalue('_task_leak_check')
 
 
-BASELINE = pytest.StashKey[tuple[set[threading.Thread], set[int] | None]]()
-DEFAULT_LOOP = pytest.StashKey[asyncio.AbstractEventLoop]()
-
-
-def _ensure_default_loop(config: pytest.Config) -> None:
-    """Create the default event loop before the first baseline is taken
-
-    Some versions of pytest-asyncio create the default loop of the main thread
-    while setting up the first async test and keep it until the process ends.
-    That loop would show up as a leak of that one test. Creating it here makes
-    every version behave the same. The loop of the test itself is not affected
-    and is still checked
-    """
-    if DEFAULT_LOOP in config.stash:
-        return
-
-    loop = asyncio.new_event_loop()
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', DeprecationWarning)
-        asyncio.set_event_loop(loop)
-    config.stash[DEFAULT_LOOP] = loop
-
-
-def pytest_sessionfinish(session: pytest.Session) -> None:
-    loop = session.config.stash.get(DEFAULT_LOOP, None)
-    if loop is not None:
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore', DeprecationWarning)
-            asyncio.set_event_loop(None)
-        loop.close()
+BASELINE = pytest.StashKey[tuple[set[threading.Thread], set[int] | None, set[asyncio.AbstractEventLoop]]]()
 
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_setup(item: pytest.Item) -> Iterator[None]:
-    _ensure_default_loop(item.config)
-    item.stash[BASELINE] = (_threads(), _open_fds())
+    item.stash[BASELINE] = (_threads(), _open_fds(), _open_loops())
     return (yield)
 
 
@@ -164,12 +156,17 @@ def check_threads_and_files(item: pytest.Item) -> None:
     if BASELINE not in item.stash:
         return
 
-    threads_before, fds_before = item.stash[BASELINE]
+    threads_before, fds_before, loops_before = item.stash[BASELINE]
 
     leaked_threads = [
         thread for thread in _threads() - threads_before if thread.is_alive() and thread is not threading.main_thread()
     ]
     assert not leaked_threads, f"threads left running : {[thread.name for thread in leaked_threads]}"
+
+    leaked_loops = _open_loops() - loops_before
+    for loop in leaked_loops:
+        loop.close()  # so it does not show up again in the tests that follow
+    assert not leaked_loops, f"event loops left open : {len(leaked_loops)}"
 
     # A full collection costs more than most tests, so only do it when something is open.
     # Closing what was dropped without being closed raises the ResourceWarning now, inside
@@ -212,7 +209,6 @@ __all__ = [
     'clock',
     'leaks',
     'pytest_runtest_setup',
-    'pytest_sessionfinish',
     'pytest_runtest_teardown',
     'scope',
 ]

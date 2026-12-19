@@ -5,6 +5,5 @@ from tests.leakcheck import (  # noqa: F401
     leaks,
     pytest_runtest_setup,
     pytest_runtest_teardown,
-    pytest_sessionfinish,
     scope,
 )

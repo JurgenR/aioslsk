@@ -15,8 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 INNER_CONFTEST = """
 from tests.leakcheck import (
-    _leak_guard, _task_leak_check, clock, leaks, pytest_runtest_setup, pytest_runtest_teardown,
-    pytest_sessionfinish, scope,
+    _leak_guard, _task_leak_check, clock, leaks, pytest_runtest_setup, pytest_runtest_teardown, scope,
 )
 """
 
@@ -97,13 +96,24 @@ async def test_coroutine_never_awaited():
 '''
 
 
-@pytest.fixture
-def inner(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.RunResult:
+# What Windows looks like: the open file descriptors cannot be listed
+NO_FD_LISTING = """
+import tests.leakcheck
+tests.leakcheck._open_fds = lambda: None
+"""
+
+
+def run_inner(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, conftest: str) -> pytest.RunResult:
     monkeypatch.setenv('PYTHONPATH', os.pathsep.join([str(ROOT), str(ROOT / 'src')]))
     pytester.makeini(INNER_INI)
-    pytester.makeconftest(INNER_CONFTEST)
+    pytester.makeconftest(conftest)
     pytester.makepyfile(test_inner=INNER_TESTS)
     return pytester.runpytest_subprocess('-p', 'no:cacheprovider', '-rfE', '-q', '--tb=line')
+
+
+@pytest.fixture
+def inner(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.RunResult:
+    return run_inner(pytester, monkeypatch, INNER_CONFTEST)
 
 
 class TestLeakChecks:
@@ -137,7 +147,16 @@ class TestLeakChecks:
 
     def test_event_loop_left_open_is_reported(self, inner: pytest.RunResult):
         assert self.failed(inner, 'test_event_loop_left_open'), inner.stdout.str()
-        assert 'file descriptors left open' in inner.stdout.str()
+        assert 'event loops left open' in inner.stdout.str()
+
+    def test_event_loop_left_open_is_reported_without_an_fd_listing(
+        self, pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+    ):
+        result = run_inner(pytester, monkeypatch, INNER_CONFTEST + NO_FD_LISTING)
+
+        assert self.failed(result, 'test_event_loop_left_open'), result.stdout.str()
+        assert 'event loops left open' in result.stdout.str()
+        assert not self.failed(result, 'test_clean'), result.stdout.str()
 
     def test_unclosed_file_is_a_resource_warning_error(self, inner: pytest.RunResult):
         assert self.failed(inner, 'test_file_dropped_without_closing'), inner.stdout.str()
