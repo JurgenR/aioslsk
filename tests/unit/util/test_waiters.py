@@ -3,7 +3,8 @@ import asyncio
 import pytest
 
 from aioslsk._util.clock import ManualClock
-from aioslsk._util.waiters import KeyedWaiters
+from aioslsk._util.tasks import dispatch_active
+from aioslsk._util.waiters import HandlerAwaitError, KeyedWaiters, wait_first
 from tests.cancel_injection import cancel_at_every_step
 
 
@@ -199,3 +200,51 @@ class TestTimeoutEndsTheExpectation:
             async with waiter:
                 pass
         assert len(waiters) == 0
+
+
+class TestWaitFirst:
+    async def test_the_first_to_be_resolved_wins(self, clock: ManualClock):
+        waiters: KeyedWaiters[str, int] = KeyedWaiters(clock)
+
+        async with waiters.expect('a') as a, waiters.expect('b') as b:
+            waiters.resolve('b', 2)
+
+            winner, value = await wait_first(a, b, timeout=5)
+
+        assert (winner, value) == (b, 2)
+
+    async def test_a_failure_is_raised(self, clock: ManualClock):
+        waiters: KeyedWaiters[str, int] = KeyedWaiters(clock)
+
+        async with waiters.expect('a') as a, waiters.expect('b') as b:
+            waiters.fail('a', ConnectionError('lost'))
+
+            with pytest.raises(ConnectionError):
+                await wait_first(a, b, timeout=5)
+
+    async def test_timeout(self, clock: ManualClock):
+        waiters: KeyedWaiters[str, int] = KeyedWaiters(clock)
+
+        async with waiters.expect('a') as a, waiters.expect('b') as b:
+            task = asyncio.create_task(wait_first(a, b, timeout=5))
+            await clock.settle()
+            await clock.advance(5)
+
+            with pytest.raises(TimeoutError):
+                await task
+
+        assert len(waiters) == 0
+
+    async def test_a_handler_may_not_wait(self, clock: ManualClock):
+        waiters: KeyedWaiters[str, int] = KeyedWaiters(clock, strict=True)
+        token = dispatch_active.set(True)
+        try:
+            async with waiters.expect('a') as a:
+                with pytest.raises(HandlerAwaitError):
+                    await wait_first(a, timeout=5)
+        finally:
+            dispatch_active.reset(token)
+
+    async def test_needs_something_to_wait_for(self):
+        with pytest.raises(ValueError):
+            await wait_first()

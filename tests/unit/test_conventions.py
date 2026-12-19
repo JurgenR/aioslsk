@@ -43,6 +43,7 @@ def test_library_follows_the_conventions():
         ('_core/x.py', 'import asyncio\nasync with asyncio.timeout(3): pass\n', 'clock'),
         ('_core/x.py', 'import asyncio\nawait asyncio.wait_for(f(), 3)\n', 'clock'),
         ('_core/x.py', 'loop.call_later(3, f)\n', 'clock'),
+        ('_core/x.py', 'self._loop.call_later(3, f)\n', 'clock'),
         ('_core/x.py', 'import logging\nlogging.basicConfig()\n', 'global-state'),
         ('_core/x.py', 'loop.set_exception_handler(handler)\n', 'global-state'),
     ],
@@ -64,6 +65,7 @@ def test_violation_is_found(tmp_path: Path, path: str, source: str, rule: str):
         ('_util/tasks.py', 'import asyncio\nasyncio.create_task(f())\n'),
         ('_util/clock.py', 'import asyncio\nawait asyncio.sleep(1)\nloop.call_later(1, f)\n'),
         ('_core/x.py', '"""Mentions asyncio.create_task and asyncio.sleep in a docstring"""\n# asyncio.sleep(1)\n'),
+        ('_core/x.py', 'clock.call_later(3, f)\nself._clock.call_later(3, f)\n'),
         ('_core/x.py', 'await clock.sleep(1)\nasync with clock.timeout(3): pass\nscope.spawn(f(), name="x")\n'),
     ],
 )

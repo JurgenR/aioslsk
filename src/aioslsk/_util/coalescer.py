@@ -1,0 +1,76 @@
+"""One request in flight per key, later callers join it"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable, Coroutine, Hashable
+from dataclasses import dataclass
+import logging
+from typing import Any, Generic, TypeVar
+
+from .tasks import TaskScope
+
+__all__ = ['Coalescer']
+
+logger = logging.getLogger(__name__)
+
+K = TypeVar('K', bound=Hashable)
+T = TypeVar('T')
+
+
+@dataclass(frozen=True, slots=True)
+class _Failed:
+    """What a shared request raised, handed to every caller that joined it"""
+
+    error: Exception
+
+
+class Coalescer(Generic[K, T]):
+    """Runs a request once for all the callers that ask for the same key
+
+    The request runs in a task of the scope and not in the task of a caller:
+    a caller that is cancelled stops waiting and the others keep their
+    request. Nothing is kept once the request is done, the next call makes a
+    new one
+
+    An exception of the request is raised in every caller that joined it. It
+    does not count as a failure of the task, so a strict scope does not
+    report an expected error such as a timeout
+    """
+
+    def __init__(self, scope: TaskScope) -> None:
+        self._scope: TaskScope = scope
+        self._in_flight: dict[K, asyncio.Task[T | _Failed]] = {}
+
+    def __len__(self) -> int:
+        """Requests in flight, which is empty when idle"""
+        return len(self._in_flight)
+
+    async def run(self, key: K, make: Callable[[], Coroutine[Any, Any, T]]) -> T:
+        """Wait for the request of ``key``, starting it if none is in flight
+
+        :param make: creates the request, called only when none is in flight
+        """
+        task = self._in_flight.get(key)
+        if task is None:
+            task = self._scope.spawn(self._guard(make()), name=f'request-{key!r}')
+            self._in_flight[key] = task
+            task.add_done_callback(lambda done: self._forget(key, done))
+
+        outcome = await asyncio.shield(task)
+        if isinstance(outcome, _Failed):
+            raise outcome.error
+
+        return outcome
+
+    def _forget(self, key: K, task: asyncio.Task[T | _Failed]) -> None:
+        # A newer request for the key may have taken the place of this one
+        if self._in_flight.get(key) is task:
+            del self._in_flight[key]
+
+    @staticmethod
+    async def _guard(request: Coroutine[Any, Any, T]) -> T | _Failed:
+        try:
+            return await request
+        except Exception as exc:
+            return _Failed(exc)

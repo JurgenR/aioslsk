@@ -61,6 +61,13 @@ def _name_of(node: ast.expr) -> tuple[str | None, str | None]:
     return None, None
 
 
+def _on_a_clock(node: ast.Attribute) -> bool:
+    """The call is made on a ``Clock``, like ``self._clock.call_later``"""
+    value = node.value
+    name = value.attr if isinstance(value, ast.Attribute) else getattr(value, 'id', '')
+    return name.lstrip('_') == 'clock'
+
+
 def check_file(path: Path, relative: Path) -> Iterator[Violation]:
     tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
     in_util = relative.parts[:1] == (CLOCK_HOME,)
@@ -87,7 +94,7 @@ def check_file(path: Path, relative: Path) -> Iterator[Violation]:
             target = (owner, name) if owner else imported.get(name or '', ('', ''))
             if target in CLOCK_CALLS:
                 yield Violation(relative, node.lineno, 'clock', f"{target[0]}.{target[1]}: use the Clock")
-            if isinstance(node.func, ast.Attribute) and node.func.attr in CLOCK_METHODS:
+            if isinstance(node.func, ast.Attribute) and node.func.attr in CLOCK_METHODS and not _on_a_clock(node.func):
                 yield Violation(relative, node.lineno, 'clock', f"{node.func.attr}: use Clock.call_later")
 
 

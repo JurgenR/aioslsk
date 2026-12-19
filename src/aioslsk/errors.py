@@ -1,3 +1,10 @@
 """Public re-exports for ``aioslsk.errors``"""
 
-__all__: list[str] = []
+from ._model.errors import AioSlskError, AuthenticationError, PeerError, RequestTimeoutError
+
+__all__ = [
+    'AioSlskError',
+    'AuthenticationError',
+    'PeerError',
+    'RequestTimeoutError',
+]

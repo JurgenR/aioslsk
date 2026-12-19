@@ -1,11 +1,25 @@
 {
   "aioslsk": {
-    "Client": "class Client(object) init()",
+    "Client": "class Client(object) init(config: 'Config') -> 'None'",
+    "Config": "class Config(object) init(credentials: 'Credentials', network: 'NetworkConfig' = <factory>) -> None",
+    "Credentials": "class Credentials(object) init(username: 'str', password: 'str') -> None",
     "StrPath": "union(PathLike, str)",
     "UserStatus": "enum(OFFLINE, AWAY, ONLINE)"
   },
-  "aioslsk.config": {},
-  "aioslsk.errors": {},
+  "aioslsk.config": {
+    "Config": "class Config(object) init(credentials: 'Credentials', network: 'NetworkConfig' = <factory>) -> None",
+    "Credentials": "class Credentials(object) init(username: 'str', password: 'str') -> None",
+    "LimitsConfig": "class LimitsConfig(object) init(upload_kbps: 'int' = 0, download_kbps: 'int' = 0) -> None",
+    "ListenErrorMode": "enum(ALL, ANY, CLEAR)",
+    "NetworkConfig": "class NetworkConfig(object) init(server_host: 'str' = 'server.slsknet.org', server_port: 'int' = 2416, listening_port: 'int | None' = 60000, obfuscated_port: 'int | None' = 60001, listen_error_mode: 'ListenErrorMode' = <ListenErrorMode.CLEAR: 'clear'>, upnp: 'bool' = True, connect_mode: 'PeerConnectMode' = <PeerConnectMode.RACE: 'race'>, obfuscate: 'bool' = False, limits: 'LimitsConfig' = <factory>) -> None",
+    "PeerConnectMode": "enum(FALLBACK, RACE)"
+  },
+  "aioslsk.errors": {
+    "AioSlskError": "class AioSlskError(Exception)",
+    "AuthenticationError": "class AuthenticationError(AioSlskError) init(reason: 'str' = '') -> 'None'",
+    "PeerError": "class PeerError(AioSlskError)",
+    "RequestTimeoutError": "class RequestTimeoutError(AioSlskError) init(request: 'str') -> 'None'"
+  },
   "aioslsk.events": {},
   "aioslsk.protocol": {
     "DecompressedTooLargeError": "class DecompressedTooLargeError(LimitExceededError) init(limit: 'int') -> 'None'",
