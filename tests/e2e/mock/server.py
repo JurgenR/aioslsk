@@ -1,18 +1,18 @@
 from collections import Counter
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from dataclasses import fields
 from functools import partial
 from typing import Optional, TypeVar
 import argparse
 import asyncio
+import inspect
 import logging
 import re
 import socket
 import sys
 import time
 
-from aioslsk.events import build_message_map
-from aioslsk.user.model import UserStatus
+from aioslsk._model.enums import UserStatus
 from aioslsk.protocol.primitives import (
     calc_md5,
     PotentialParent,
@@ -142,6 +142,18 @@ def remove_0_values(counter: Counter[str]):
     recommendations_to_remove = [key for key, value in counter.items() if value == 0]
     for to_remove in recommendations_to_remove:
         del counter[to_remove]
+
+
+def build_message_map(obj: object) -> dict[type[MessageDataclass], Callable]:
+    """Maps message classes to the methods of ``obj`` that are decorated with
+    :func:`on_message`
+    """
+    mapping: dict[type[MessageDataclass], Callable] = {}
+    for _, method in inspect.getmembers(obj, predicate=inspect.ismethod):
+        registered_message = getattr(method, '_registered_message', None)
+        if registered_message:
+            mapping[registered_message] = method
+    return mapping
 
 
 def on_message(

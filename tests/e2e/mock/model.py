@@ -2,7 +2,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from enum import auto, Enum
 from aioslsk.protocol.messages import PrivateChatMessage
-from aioslsk.user.model import UserStatus
+from aioslsk._model.enums import UserStatus
 import typing
 from typing import Optional
 from weakref import WeakValueDictionary

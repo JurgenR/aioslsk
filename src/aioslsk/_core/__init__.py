@@ -1,0 +1,9 @@
+"""The services
+
+The import contract in ``.importlinter`` orders the modules:
+
+``distributed`` > ``search | peer_info | rooms | chat | interests`` >
+``transfers`` > ``shares | users`` > ``session``
+
+A module imports only from the ones below it
+"""

@@ -39,7 +39,7 @@ class TestPrimitives:
 
 class TestMessageDataclass:
     def test_whenDeserialize_andHasUnparsedBytes_shouldWarn(self, caplog):
-        data = bytes.fromhex('0400000001000000ff')
+        data = bytes.fromhex('0500000001000000ff')
         SimpleMessage.deserialize(0, data)
         assert len(caplog.records) >= 1
         assert caplog.records[-1].levelname == 'WARNING'

@@ -3,7 +3,8 @@ import asyncio
 import logging
 from typing import Optional, TYPE_CHECKING
 from aioslsk.protocol.primitives import uint32
-from aioslsk.protocol.messages import MessageDataclass, ServerMessage
+from aioslsk.protocol import codec
+from aioslsk.protocol.primitives import MessageDataclass
 from tests.e2e.mock.constants import HEADER_SIZE
 from tests.e2e.mock.model import User
 
@@ -89,7 +90,7 @@ class Peer:
                     continue
 
                 try:
-                    message = ServerMessage.deserialize_request(message_data)
+                    message = codec.decode_server_request(message_data)
                 except Exception:
                     logger.exception(
                         f"{self.hostname}:{self.port} : failed to parse message data : {message_data.hex()}"

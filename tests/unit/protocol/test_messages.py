@@ -42,7 +42,6 @@ from aioslsk.protocol.messages import (
     DistributedBranchLevel,
     DistributedBranchRoot,
     DistributedChildDepth,
-    DistributedMessage,
     DistributedPing,
     DistributedSearchRequest,
     DistributedServerSearchRequest,
@@ -74,8 +73,6 @@ from aioslsk.protocol.messages import (
     PeerDirectoryContentsReply,
     PeerDirectoryContentsRequest,
     PeerInit,
-    PeerInitializationMessage,
-    PeerMessage,
     PeerPierceFirewall,
     PeerPlaceInQueueReply,
     PeerPlaceInQueueRequest,
@@ -116,7 +113,6 @@ from aioslsk.protocol.messages import (
     SendConnectTicket,
     SendDownloadSpeed,
     SendUploadSpeed,
-    ServerMessage,
     ServerSearchRequest,
     SetListenPort,
     SetStatus,
@@ -131,7 +127,8 @@ from aioslsk.protocol.messages import (
 
 import pytest
 import zlib
-from aioslsk.exceptions import UnknownMessageError
+from aioslsk.protocol import codec
+from aioslsk.protocol.errors import UnknownMessageError
 
 
 # The underlying zlib library changed in Python 3.14 and onward for Windows to
@@ -146,53 +143,53 @@ IS_ZLIB_NG = zlib.ZLIB_VERSION.endswith('zlib-ng')
 class TestMessageDeserializers:
     def test_whenDeserializeServerRequest_shouldDeserialize(self):
         data = bytes.fromhex('0400000020000000')
-        message = ServerMessage.deserialize_request(data)
+        message = codec.decode_server_request(data)
         assert isinstance(message, Ping.Request)
 
     def test_whenDeserializeServerResponse_shouldDeserialize(self):
         data = bytes.fromhex('080000005c000000e8030000')
-        message = ServerMessage.deserialize_response(data)
+        message = codec.decode_server_response(data)
         assert isinstance(message, CheckPrivileges.Response)
 
     def test_whenDeserializePeerInitializationRequest_shouldDeserialize(self):
         data = bytes.fromhex('0500000000e8030000')
-        message = PeerInitializationMessage.deserialize_request(data)
+        message = codec.decode_peer_init(data)
         assert isinstance(message, PeerPierceFirewall.Request)
 
     def test_whenDeserializePeerRequest_shouldDeserialize(self):
         data = bytes.fromhex('040000000f000000')
-        message = PeerMessage.deserialize_request(data)
+        message = codec.decode_peer(data)
         assert isinstance(message, PeerUserInfoRequest.Request)
 
     def test_whenDeserializeDistributedRequest_shouldDeserialize(self):
         data = bytes.fromhex('050000000405000000')
-        message = DistributedMessage.deserialize_request(data)
+        message = codec.decode_distributed(data)
         assert isinstance(message, DistributedBranchLevel.Request)
 
     def test_whenDeserializeServerRequest_unknownMessageId_shouldRaise(self):
         data = bytes.fromhex('04000000ff000000')
         with pytest.raises(UnknownMessageError):
-            ServerMessage.deserialize_request(data)
+            codec.decode_server_request(data)
 
     def test_whenDeserializeServerResponse_unknownMessageId_shouldRaise(self):
         data = bytes.fromhex('08000000ff000000e8030000')
         with pytest.raises(UnknownMessageError):
-            ServerMessage.deserialize_response(data)
+            codec.decode_server_response(data)
 
     def test_whenDeserializePeerInitializationRequest_unknownMessageId_shouldRaise(self):
         data = bytes.fromhex('05000000ffe8030000')
         with pytest.raises(UnknownMessageError):
-            PeerInitializationMessage.deserialize_request(data)
+            codec.decode_peer_init(data)
 
     def test_whenDeserializePeerRequest_unknownMessageId_shouldRaise(self):
         data = bytes.fromhex('04000000ff000000')
         with pytest.raises(UnknownMessageError):
-            PeerMessage.deserialize_request(data)
+            codec.decode_peer(data)
 
     def test_whenDeserializeDistributedRequest_unknownMessageId_shouldRaise(self):
         data = bytes.fromhex('05000000ff05000000')
         with pytest.raises(UnknownMessageError):
-            DistributedMessage.deserialize_request(data)
+            codec.decode_distributed(data)
 
 
 class TestLogin:
@@ -1912,7 +1909,7 @@ class TestPeerInit:
 
     def test_PeerInit_Request_deserialize_uint64(self):
         message = PeerInit.Request(username='user0', typ='D', ticket=1000)
-        data = bytes.fromhex('13000000010500000075736572300100000044e803000000000000')
+        data = bytes.fromhex('17000000010500000075736572300100000044e803000000000000')
         assert PeerInit.Request.deserialize(0, data) == message
 
 

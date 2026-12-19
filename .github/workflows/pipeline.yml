@@ -2,9 +2,9 @@ name: aioslsk library
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "v2" ]
   pull_request:
-    branches: [ "main" ]
+    branches: [ "main", "v2" ]
 
 jobs:
   linting:
@@ -21,13 +21,25 @@ jobs:
         run: |
           uv sync --locked
 
-      - name: Run ruff
+      - name: Run ruff (lint)
         run: |
           uv run ruff check src/aioslsk/ --output-format=github
+
+      - name: Run ruff (format)
+        run: |
+          uv run ruff format --check src/aioslsk/
 
       - name: Run ty
         run: |
           uv run ty check src/aioslsk/
+
+      - name: Check the import contracts (07 §2.3)
+        run: |
+          uv run lint-imports
+
+      - name: Check the source conventions (create_task only in _util/tasks.py, every timer on the clock)
+        run: |
+          uv run python tools/check_conventions.py
 
   tests:
     timeout-minutes: 15
