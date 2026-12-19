@@ -244,6 +244,8 @@ class SharesManager(BaseManager):
 
         self.naming_strategies: list[NamingStrategy] = [DefaultNamingStrategy(), NumberDuplicateStrategy()]
 
+        self._scan_lock = asyncio.Lock()
+
         self.register_listeners()
 
     def register_listeners(self):
@@ -728,7 +730,14 @@ class SharesManager(BaseManager):
 
         This method will emit a :class:`.ScanCompleteEvent` on the event bus
         and report the shares to the server
+
+        Only one scan runs at a time: if a scan is already running, this call
+        waits for it to finish before starting its own scan
         """
+        async with self._scan_lock:
+            await self._scan()
+
+    async def _scan(self):
         start_time = time.perf_counter()
 
         files_tasks = [self.scan_directory_files(shared_directory) for shared_directory in self._shared_directories]
