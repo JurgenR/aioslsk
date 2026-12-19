@@ -9,6 +9,7 @@ from aioslsk.shares.model import DirectoryShareMode, SharedDirectory, SharedItem
 from aioslsk.naming import DefaultNamingStrategy, KeepDirectoryStrategy
 from aioslsk.settings import Settings, SharedDirectorySettingEntry
 
+import asyncio
 from concurrent.futures import Executor, ProcessPoolExecutor, ThreadPoolExecutor
 import mutagen
 import pytest
@@ -502,6 +503,27 @@ class TestSharesManagerSharedDirectoryManagement:
         assert shared_directory.items == items_before
         assert manager.get_stats() == (len({item.subdir for item in items_before}), TOTAL_FILES)
         assert all(item.attributes is not None for item in shared_directory.items)
+
+    @pytest.mark.asyncio
+    async def test_scan_concurrentCalls_shouldRunOneAtATime(self, manager: SharesManager):
+        manager.load_from_settings()
+        running = 0
+        max_running = 0
+        original = manager.scan_directory_files
+
+        async def tracking_scan_directory_files(shared_directory):
+            nonlocal running, max_running
+            running += 1
+            max_running = max(max_running, running)
+            await asyncio.sleep(0.05)
+            await original(shared_directory)
+            running -= 1
+
+        with patch.object(manager, 'scan_directory_files', side_effect=tracking_scan_directory_files):
+            await asyncio.gather(manager.scan(), manager.scan())
+
+        assert max_running == 1
+        assert len(manager.shared_directories[0].items) == TOTAL_FILES
 
     @pytest.mark.asyncio
     async def test_scan_nestedDirectories(self, manager: SharesManager):
