@@ -10,6 +10,8 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 import logging
 import random
+import socket
+import sys
 
 import pytest
 import pytest_asyncio
@@ -287,7 +289,15 @@ class TestStartFailing:
 
     async def test_a_listening_port_that_is_taken(self, make_client):
         taken = free_port()
-        holder = await asyncio.start_server(lambda r, w: None, LOCALHOST, taken)
+        # On the address and with the options of the listener: the systems differ in
+        # what a wildcard bind next to a bind to one address is allowed to do
+        holder = await asyncio.start_server(
+            lambda r, w: None,
+            '0.0.0.0',
+            taken,
+            family=socket.AF_INET,
+            reuse_address=sys.platform != 'win32',
+        )
         try:
             alice = make_client(listening_port=taken, obfuscated_port=None)
 
