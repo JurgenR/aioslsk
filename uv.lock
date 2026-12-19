@@ -201,7 +201,7 @@ wheels = [
 
 [[package]]
 name = "aioslsk"
-version = "1.7.3"
+version = "1.7.4"
 source = { editable = "." }
 dependencies = [
     { name = "aiofiles" },

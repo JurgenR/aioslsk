@@ -1,6 +1,6 @@
 [project]
 name = "aioslsk"
-version = "1.7.3"
+version = "1.7.4"
 description = "Asyncio based SoulSeek client"
 authors = [{ name = "JurgenR", email = "1249228+JurgenR@users.noreply.github.com" }]
 readme = "README.rst"
