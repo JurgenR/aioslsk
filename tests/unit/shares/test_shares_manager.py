@@ -576,13 +576,24 @@ class TestSharesManagerSharedDirectoryManagement:
 
     @patch('uuid.getnode', return_value=0x001122334455)
     def test_addSharedDirectory_aliasCollision_shouldGenerateUniqueAlias(self, _getnode, manager: SharesManager):
-        # These two paths generate the same alias for this address
-        assert manager.generate_alias('/srv/music/aab') == manager.generate_alias('/srv/music/aax')
+        # The alias is generated from the absolute path, which differs per
+        # platform (eg.: drive letter on Windows). Look for two directory names
+        # that generate the same alias: only the last name character differs so
+        # only one alias character changes, with 26 possible values 27 names
+        # will always contain a collision
+        parent = os.path.abspath(os.path.join(os.sep, 'srv', 'music'))
+        paths_by_alias: dict[str, list[str]] = {}
+        for char in 'abcdefghijklmnopqrstuvwxyz0':
+            path = os.path.join(parent, 'aa' + char)
+            paths_by_alias.setdefault(manager.generate_alias(path), []).append(path)
+        first_path, second_path = next(paths for paths in paths_by_alias.values() if len(paths) >= 2)[:2]
 
-        first = manager.add_shared_directory('/srv/music/aab')
-        second = manager.add_shared_directory('/srv/music/aax')
+        first = manager.add_shared_directory(first_path)
+        second = manager.add_shared_directory(second_path)
 
-        assert first.alias == manager.generate_alias('/srv/music/aab')
+        assert first.absolute_path == first_path
+        assert second.absolute_path == second_path
+        assert first.alias == manager.generate_alias(first_path)
         assert second.alias != first.alias
 
     def test_addSharedDirectory_alreadyAdded(self, manager: SharesManager):
