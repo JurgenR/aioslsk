@@ -1,3 +1,13 @@
 """Public re-exports for ``aioslsk.config``"""
 
-__all__: list[str] = []
+from ._model.config import Config, Credentials, LimitsConfig, NetworkConfig
+from ._model.enums import ListenErrorMode, PeerConnectMode
+
+__all__ = [
+    'Config',
+    'Credentials',
+    'LimitsConfig',
+    'ListenErrorMode',
+    'NetworkConfig',
+    'PeerConnectMode',
+]

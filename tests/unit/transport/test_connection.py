@@ -1,0 +1,702 @@
+"""Message and file connections on real sockets"""
+
+import asyncio
+import struct
+import zlib
+
+import pytest
+import pytest_asyncio
+
+from aioslsk._transport.constants import DISCONNECT_TIMEOUT, FRAME_READ_CHUNK
+from aioslsk._transport.connection import FileConnection, MessageConnection
+from aioslsk._transport.decoder import Decoder
+from aioslsk._transport.errors import ConnectionLost, ConnectionOverloaded
+from aioslsk._transport.limits import RateLimits
+from aioslsk._transport.types import CloseReason
+from aioslsk._util.clock import ManualClock
+from aioslsk._util.config_view import ConfigView
+from aioslsk._model.config import LimitsConfig
+from aioslsk.protocol import obfuscation
+from aioslsk.protocol.codec import Channel, ProtocolLimits
+from aioslsk.protocol.messages import PeerPlaceInQueueRequest, PeerUserInfoRequest
+from aioslsk.protocol.primitives import uint32
+
+from tests.waiting import eventually, let_the_loop_run
+
+from .helpers import Streams, socket_pair
+
+
+DECODERS: list[Decoder] = []
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def close_decoders():
+    """A decoder starts its threads when it needs them, they have to be stopped"""
+    yield
+    while DECODERS:
+        await DECODERS.pop().close()
+
+
+def connection(streams: Streams, clock: ManualClock, **kwargs) -> MessageConnection:
+    decoder = kwargs.pop('decoder', None) or Decoder()
+    DECODERS.append(decoder)
+    return MessageConnection(
+        streams.reader, streams.writer, kwargs.pop('kind', Channel.PEER), decoder=decoder, clock=clock, **kwargs
+    )
+
+
+async def close_by_timeout(conn: MessageConnection | FileConnection, clock: ManualClock) -> None:
+    """Close a connection whose peer does not read: it takes the timeout"""
+    task = asyncio.create_task(conn.close())
+    await clock.settle()
+    await clock.advance(DISCONNECT_TIMEOUT)
+    async with asyncio.timeout(5):  # real time, only spent when the close hangs
+        await task
+
+
+async def collect(conn: MessageConnection, count: int) -> list:
+    messages = []
+    async for message in conn.messages():
+        messages.append(message)
+        if len(messages) == count:
+            break
+    return messages
+
+
+class TestMessages:
+    async def test_messages_arrive_in_order(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            left, right = connection(a, clock), connection(b, clock)
+
+            await left.send(PeerPlaceInQueueRequest.Request('one'), PeerUserInfoRequest.Request())
+            left.send_nowait(PeerPlaceInQueueRequest.Request('two'))
+
+            received = await collect(right, 3)
+            assert received == [
+                PeerPlaceInQueueRequest.Request('one'),
+                PeerUserInfoRequest.Request(),
+                PeerPlaceInQueueRequest.Request('two'),
+            ]
+            await left.close()
+            await right.close()
+
+    async def test_receive_reads_one_message(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            left, right = connection(a, clock), connection(b, clock)
+
+            await left.send(PeerUserInfoRequest.Request())
+
+            assert await right.receive() == PeerUserInfoRequest.Request()
+            await left.close()
+            await right.close()
+
+    async def test_the_stream_ends_when_the_peer_closes(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            left, right = connection(a, clock), connection(b, clock)
+            await left.send(PeerUserInfoRequest.Request())
+            await left.close()
+
+            assert await collect(right, 5) == [PeerUserInfoRequest.Request()]
+            assert await right.closed == CloseReason.EOF
+            await right.close()
+
+    async def test_closing_ends_the_iteration_quietly(self, clock: ManualClock):
+        async with socket_pair() as (a, _):
+            conn = connection(a, clock)
+            task = asyncio.create_task(collect(conn, 5))
+            await clock.settle()
+
+            await conn.close()
+
+            assert await task == []
+            assert conn.close_reason is CloseReason.REQUESTED
+
+    async def test_close_is_idempotent_and_the_first_reason_wins(self, clock: ManualClock):
+        async with socket_pair() as (a, _):
+            conn = connection(a, clock)
+
+            await conn.close(CloseReason.OVERLOADED)
+            await conn.close(CloseReason.REQUESTED)
+
+            assert conn.close_reason is CloseReason.OVERLOADED
+
+    async def test_sending_on_a_closed_connection_fails(self, clock: ManualClock):
+        async with socket_pair() as (a, _):
+            conn = connection(a, clock)
+            await conn.close()
+
+            with pytest.raises(ConnectionLost):
+                await conn.send(PeerUserInfoRequest.Request())
+            with pytest.raises(ConnectionLost):
+                conn.send_nowait(PeerUserInfoRequest.Request())
+
+    async def test_the_address_of_the_peer(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            conn = connection(a, clock, username='alice')
+
+            assert conn.host == '127.0.0.1'
+            assert conn.port == b.writer.get_extra_info('sockname')[1]
+            assert conn.local_host == '127.0.0.1'
+            assert conn.username == 'alice'
+            await conn.close()
+
+
+class TestObfuscation:
+    async def test_obfuscated_messages_arrive_and_are_not_plain_on_the_wire(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            left = connection(a, clock, obfuscated=True)
+
+            await left.send(PeerPlaceInQueueRequest.Request('secret-file-name'))
+
+            wire = await b.reader.read(1000)
+            assert b'secret-file-name' not in wire
+            frame = obfuscation.decode(wire)
+            assert b'secret-file-name' in frame
+            await left.close()
+
+    async def test_a_batch_has_a_key_for_every_message(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            left, right = connection(a, clock, obfuscated=True), connection(b, clock, obfuscated=True)
+
+            await left.send(PeerPlaceInQueueRequest.Request('one'), PeerUserInfoRequest.Request())
+            left.send_nowait(PeerPlaceInQueueRequest.Request('two'), PeerUserInfoRequest.Request())
+
+            async with asyncio.timeout(5):  # a lost frame is waited for forever
+                received = await collect(right, 4)
+            assert received == [
+                PeerPlaceInQueueRequest.Request('one'),
+                PeerUserInfoRequest.Request(),
+                PeerPlaceInQueueRequest.Request('two'),
+                PeerUserInfoRequest.Request(),
+            ]
+            await left.close()
+            await right.close()
+
+    async def test_both_ends_obfuscated(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            left, right = connection(a, clock, obfuscated=True), connection(b, clock, obfuscated=True)
+
+            await left.send(PeerUserInfoRequest.Request())
+
+            assert await right.receive() == PeerUserInfoRequest.Request()
+            await left.close()
+            await right.close()
+
+    async def test_switching_to_plain(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            left, right = connection(a, clock, obfuscated=True), connection(b, clock, obfuscated=True)
+            await left.send(PeerUserInfoRequest.Request())
+            assert await right.receive() == PeerUserInfoRequest.Request()
+
+            left.set_obfuscated(False)
+            right.set_obfuscated(False)
+            await left.send(PeerUserInfoRequest.Request())
+
+            assert await right.receive() == PeerUserInfoRequest.Request()
+            await left.close()
+            await right.close()
+
+
+class TestIdleTimeout:
+    async def test_a_silent_connection_is_closed(self, clock: ManualClock):
+        async with socket_pair() as (a, _):
+            conn = connection(a, clock, read_timeout=60)
+            task = asyncio.create_task(collect(conn, 1))
+            await clock.settle()
+
+            await clock.advance(60)
+
+            with pytest.raises(ConnectionLost) as info:
+                await task
+            assert info.value.reason is CloseReason.TIMEOUT
+            assert conn.close_reason is CloseReason.TIMEOUT
+            await conn.close()
+
+    async def test_sending_counts_as_activity(self, clock: ManualClock):
+        async with socket_pair() as (a, _):
+            conn = connection(a, clock, read_timeout=60)
+            task = asyncio.create_task(collect(conn, 1))
+            await clock.settle()
+
+            await clock.advance(50)
+            await conn.send(PeerUserInfoRequest.Request())
+            await clock.advance(50)
+
+            assert conn.close_reason is None
+            await clock.advance(10)
+            with pytest.raises(ConnectionLost) as info:
+                await task
+            assert info.value.reason is CloseReason.TIMEOUT
+            await conn.close()
+
+    async def test_receiving_counts_as_activity(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            conn, other = connection(a, clock, read_timeout=60), connection(b, clock)
+            task = asyncio.create_task(collect(conn, 2))
+            await clock.settle()
+
+            await clock.advance(50)
+            await other.send(PeerUserInfoRequest.Request())
+            await clock.settle()
+            await clock.advance(50)
+            assert conn.close_reason is None
+            await other.send(PeerUserInfoRequest.Request())
+
+            assert len(await task) == 2
+            await conn.close()
+            await other.close()
+
+    async def test_closing_leaves_no_timer_behind(self, clock: ManualClock):
+        async with socket_pair() as (a, _):
+            conn = connection(a, clock)
+            assert clock.pending_timers == 1
+
+            await conn.close()
+
+            assert clock.pending_timers == 0
+
+
+class TestProtocolViolations:
+    async def test_frame_over_the_limit_closes_the_connection(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            conn = connection(a, clock, decoder=Decoder(ProtocolLimits(peer_frame=100)))
+
+            b.writer.write(struct.pack('<I', 101) + b'x' * 101)
+            await b.writer.drain()
+
+            with pytest.raises(ConnectionLost) as info:
+                await conn.receive()
+            assert info.value.reason is CloseReason.PROTOCOL_ERROR
+            await conn.close()
+
+    async def test_four_gigabyte_announcement_closes_without_reading_the_body(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            conn = connection(a, clock)
+
+            b.writer.write(struct.pack('<I', 0xFFFFFFFF))
+            await b.writer.drain()
+
+            with pytest.raises(ConnectionLost):
+                await conn.receive()
+            await conn.close()
+
+    async def test_inflating_past_the_limit_closes_the_connection(self, clock: ManualClock):
+        bomb = zlib.compress(b'\0' * 100_000)
+        frame = uint32(4 + len(bomb)).serialize() + uint32(5).serialize() + bomb
+        async with socket_pair() as (a, b):
+            conn = connection(a, clock, decoder=Decoder(ProtocolLimits(max_decompressed=1000)))
+
+            b.writer.write(frame)
+            await b.writer.drain()
+
+            with pytest.raises(ConnectionLost) as info:
+                await conn.receive()
+            assert info.value.reason is CloseReason.PROTOCOL_ERROR
+            await conn.close()
+
+    async def test_a_message_that_cannot_be_decoded_is_skipped(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            conn = connection(a, clock)
+            unknown = uint32(4).serialize() + uint32(9999).serialize()
+            b.writer.write(unknown + PeerUserInfoRequest.Request().serialize())
+            await b.writer.drain()
+
+            assert await conn.receive() == PeerUserInfoRequest.Request()
+            assert conn.close_reason is None
+            await conn.close()
+
+    async def test_a_stream_that_ends_inside_a_frame(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            conn = connection(a, clock)
+            b.writer.write(struct.pack('<I', 100) + b'x' * 10)
+            await b.writer.drain()
+            b.writer.close()
+
+            with pytest.raises(ConnectionLost) as info:
+                await conn.receive()
+            assert info.value.reason is CloseReason.READ_ERROR
+            await conn.close()
+
+    async def test_the_init_messages_are_not_read_by_a_connection(self, clock: ManualClock):
+        async with socket_pair() as (a, _):
+            with pytest.raises(ValueError):
+                connection(a, clock, kind=Channel.PEER_INIT)
+
+
+class TestBackPressure:
+    async def test_send_nowait_refuses_when_the_peer_does_not_read(self, clock: ManualClock):
+        async with socket_pair() as (a, _):
+            conn = connection(a, clock, high_water=1)
+            message = PeerPlaceInQueueRequest.Request('x' * 500_000)
+
+            with pytest.raises(ConnectionOverloaded) as info:
+                for _ in range(200):  # the kernel takes a few MB, then it piles up here
+                    conn.send_nowait(message)
+
+            assert info.value.reason is CloseReason.OVERLOADED
+            assert conn.buffered > 1
+            await close_by_timeout(conn, clock)
+
+    async def test_a_send_that_does_not_drain_times_out(self, clock: ManualClock):
+        async with socket_pair() as (a, _):
+            conn = connection(a, clock, write_timeout=5)
+            message = PeerPlaceInQueueRequest.Request('x' * 500_000)
+
+            async def flood() -> None:
+                while True:
+                    await conn.send(message)
+
+            task = asyncio.create_task(flood())
+            await clock.settle()
+            await clock.advance(5)
+
+            with pytest.raises(ConnectionLost) as info:
+                await task
+            assert info.value.reason is CloseReason.TIMEOUT
+            await close_by_timeout(conn, clock)
+
+
+class TestFrameMemory:
+    """Frames that are read are held against the budget until they are decoded"""
+
+    async def test_a_reader_waits_for_memory_before_it_reads_the_body(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            decoder = Decoder(frame_memory=100)
+            left, right = connection(b, clock), connection(a, clock, decoder=decoder, budget=decoder.frames)
+            await decoder.frames.reserve(100)  # all the memory is taken
+
+            await left.send(PeerPlaceInQueueRequest.Request('hello'))
+            receiving = asyncio.ensure_future(right.receive())
+            await eventually(lambda: decoder.frames.waiting == 1)
+
+            assert not receiving.done()
+            assert decoder.frames.used == 100
+
+            decoder.frames.release(100)
+            assert await receiving == PeerPlaceInQueueRequest.Request('hello')
+            assert decoder.frames.used == 0
+            assert decoder.frames.waiting == 0
+            await left.close()
+            await right.close()
+
+    async def test_the_memory_is_given_back_when_the_frame_could_not_be_decoded(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            decoder = Decoder()
+            conn = connection(a, clock, decoder=decoder, budget=decoder.frames)
+            frame = struct.pack('<I', 5) + struct.pack('<I', 9999) + b'\x00'  # unknown message code
+            b.writer.write(frame + PeerUserInfoRequest.Request().serialize())
+
+            assert await conn.receive() == PeerUserInfoRequest.Request()
+
+            assert decoder.frames.used == 0
+            await conn.close()
+
+    async def test_the_memory_is_given_back_when_the_stream_ends_in_the_frame(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            decoder = Decoder()
+            conn = connection(a, clock, decoder=decoder, budget=decoder.frames)
+            b.writer.write(struct.pack('<I', 1000) + b'\x00' * 10)
+            await b.writer.drain()
+            b.writer.close()
+
+            with pytest.raises(ConnectionLost):
+                await conn.receive()
+
+            assert decoder.frames.used == 0
+            await conn.close()
+
+    async def test_the_memory_is_given_back_when_the_reader_is_cancelled(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            decoder = Decoder(frame_memory=100)
+            conn = connection(a, clock, decoder=decoder, budget=decoder.frames)
+            b.writer.write(struct.pack('<I', 1000) + b'\x00' * 10)
+            receiving = asyncio.ensure_future(conn.receive())
+            await eventually(lambda: decoder.frames.used == 1000)
+
+            receiving.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await receiving
+
+            assert decoder.frames.used == 0
+            await conn.close()
+
+    async def test_waiting_for_memory_is_not_idling(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            decoder = Decoder(frame_memory=100)
+            conn = connection(a, clock, decoder=decoder, budget=decoder.frames, read_timeout=60)
+            await decoder.frames.reserve(100)
+            b.writer.write(PeerUserInfoRequest.Request().serialize())
+            receiving = asyncio.ensure_future(conn.receive())
+            await eventually(lambda: decoder.frames.waiting == 1)
+
+            await clock.advance(300)  # five times the idle timeout
+            assert conn.close_reason is None
+
+            decoder.frames.release(100)
+            assert await receiving == PeerUserInfoRequest.Request()
+            await conn.close()
+
+    async def test_a_connection_without_a_budget_is_not_held_to_one(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            decoder = Decoder(frame_memory=1)
+            left, right = connection(b, clock), connection(a, clock, decoder=decoder)
+
+            await left.send(PeerPlaceInQueueRequest.Request('hello'))
+
+            assert await right.receive() == PeerPlaceInQueueRequest.Request('hello')
+            assert decoder.frames.used == 0
+            await left.close()
+            await right.close()
+
+
+class TestLargeFrames:
+    async def test_a_large_frame_that_keeps_arriving_is_not_idle(self, clock: ManualClock):
+        message = PeerPlaceInQueueRequest.Request('x' * (FRAME_READ_CHUNK * 3))
+        data = message.serialize()
+        async with socket_pair() as (a, b):
+            conn = connection(a, clock, read_timeout=60)
+            receiving = asyncio.ensure_future(conn.receive())
+
+            # The whole transfer takes much longer than the timeout, but
+            # something arrives all the time
+            step = len(data) // 6
+            for index in range(6):
+                b.writer.write(data[index * step : (index + 1) * step] if index < 5 else data[index * step :])
+                await b.writer.drain()
+                await let_the_loop_run()
+                await clock.advance(25)
+            assert conn.close_reason is None
+
+            assert await receiving == message
+            await conn.close()
+
+    async def test_a_frame_that_stops_arriving_is_idle(self, clock: ManualClock):
+        message = PeerPlaceInQueueRequest.Request('x' * (FRAME_READ_CHUNK * 3))
+        async with socket_pair() as (a, b):
+            conn = connection(a, clock, read_timeout=60)
+            receiving = asyncio.ensure_future(conn.receive())
+            b.writer.write(message.serialize()[: FRAME_READ_CHUNK + 100])
+            await b.writer.drain()
+            await let_the_loop_run()
+
+            await clock.advance(60)
+
+            with pytest.raises(ConnectionLost) as info:
+                await receiving
+            assert info.value.reason is CloseReason.TIMEOUT
+            await conn.close()
+
+
+class TestCloseWithUnsentData:
+    async def test_the_socket_is_dropped_when_the_peer_does_not_read(self, clock: ManualClock):
+        async with socket_pair() as (a, _):
+            conn = connection(a, clock, high_water=10**9)
+            for _ in range(128):  # far more than the kernel takes for a peer that does not read
+                conn.send_nowait(PeerPlaceInQueueRequest.Request('x' * 500_000))
+            assert conn.buffered > 10**7
+
+            await close_by_timeout(conn, clock)
+
+            assert a.writer.transport.is_closing()
+            assert a.writer.transport.get_write_buffer_size() == 0
+            assert conn.close_reason is CloseReason.REQUESTED
+
+    async def test_a_file_connection_drops_the_socket_too(self, clock: ManualClock):
+        async with socket_pair() as (a, _):
+            conn = file_connection(a, clock)
+            a.writer.write(b'x' * 50_000_000)
+            assert a.writer.transport.get_write_buffer_size()
+
+            await close_by_timeout(conn, clock)
+
+            assert a.writer.transport.get_write_buffer_size() == 0
+
+
+class CountingLimiter:
+    """A limiter that hands out small chunks and counts how often it is asked"""
+
+    def __init__(self, chunk: int) -> None:
+        self.chunk = chunk
+        self.asked = 0
+        self.returned = 0
+
+    async def take_tokens(self) -> int:
+        self.asked += 1
+        return self.chunk
+
+    def add_tokens(self, amount: int) -> None:
+        self.returned += amount
+
+
+class StubLimits:
+    def __init__(self, upload, download) -> None:
+        self.upload = upload
+        self.download = download
+
+
+class MemorySink:
+    def __init__(self) -> None:
+        self.data = bytearray()
+
+    async def write(self, data: bytes, /) -> int:
+        self.data.extend(data)
+        return len(data)
+
+
+class MemorySource:
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        self.pos = 0
+
+    async def read(self, size: int, /) -> bytes:
+        chunk = self.data[self.pos : self.pos + size]
+        self.pos += len(chunk)
+        return chunk
+
+
+def file_connection(streams: Streams, clock: ManualClock, limits=None, **kwargs) -> FileConnection:
+    limits = limits or RateLimits(ConfigView.fixed(LimitsConfig()), clock)
+    return FileConnection(streams.reader, streams.writer, username='alice', limits=limits, clock=clock, **kwargs)
+
+
+class TestFileConnection:
+    async def test_ticket_and_offset(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            uploader, downloader = file_connection(a, clock), file_connection(b, clock)
+
+            await uploader.send_ticket(0xFFFFFFFF)
+            assert await downloader.read_ticket(5) == 0xFFFFFFFF
+            await downloader.send_offset(2**40)
+            assert await uploader.read_offset() == 2**40
+            await uploader.close()
+            await downloader.close()
+
+    async def test_the_file_arrives_in_chunks_and_progress_is_reported(self, clock: ManualClock):
+        data = bytes(range(256)) * 100
+        async with socket_pair() as (a, b):
+            limiter = CountingLimiter(1000)
+            sender = file_connection(a, clock, StubLimits(CountingLimiter(1000), CountingLimiter(1000)))
+            receiver = file_connection(b, clock, StubLimits(CountingLimiter(1000), limiter))
+            sink, progress = MemorySink(), []
+
+            await asyncio.gather(
+                sender.send_from(MemorySource(data), len(data), lambda n: None),
+                receiver.receive_into(sink, len(data), progress.append),
+            )
+
+            assert bytes(sink.data) == data
+            assert sum(progress) == len(data)
+            assert max(progress) <= 1000
+            assert limiter.asked >= len(data) // 1000  # the limiter was asked for every chunk
+            await sender.close()
+            await receiver.close()
+
+    async def test_the_limiter_is_looked_up_for_every_chunk(self, clock: ManualClock):
+        data = b'x' * 3000
+        async with socket_pair() as (a, b):
+            first, second = CountingLimiter(1000), CountingLimiter(1000)
+            limits = StubLimits(CountingLimiter(1000), first)
+            sender = file_connection(a, clock)
+            receiver = file_connection(b, clock, limits)
+            sink = MemorySink()
+
+            task = asyncio.gather(
+                sender.send_from(MemorySource(data), len(data), lambda n: None),
+                receiver.receive_into(sink, len(data), lambda n: setattr(limits, 'download', second)),
+            )
+            await task
+
+            assert first.asked >= 1 and second.asked >= 1
+            await sender.close()
+            await receiver.close()
+
+    async def test_tokens_that_were_not_used_are_given_back(self, clock: ManualClock):
+        data = b'x' * 2500
+        async with socket_pair() as (a, b):
+            down, up = CountingLimiter(1000), CountingLimiter(1000)
+            sender = file_connection(a, clock, StubLimits(up, CountingLimiter(1000)))
+            receiver = file_connection(b, clock, StubLimits(CountingLimiter(1000), down))
+
+            await asyncio.gather(
+                sender.send_from(MemorySource(data), len(data), lambda n: None),
+                receiver.receive_into(MemorySink(), len(data), lambda n: None),
+            )
+
+            # What is taken and not transferred comes back: the last chunk is 500 bytes
+            assert down.asked * 1000 - down.returned == len(data)
+            assert up.asked * 1000 - up.returned == len(data)
+            await sender.close()
+            await receiver.close()
+
+    async def test_tokens_come_back_when_the_stream_fails(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            limiter = CountingLimiter(1000)
+            receiver = file_connection(b, clock, StubLimits(CountingLimiter(1000), limiter))
+            a.writer.close()
+
+            with pytest.raises(ConnectionLost):
+                await receiver.receive_into(MemorySink(), 100, lambda n: None)
+
+            assert limiter.asked == 1
+            assert limiter.returned == 1000
+            await receiver.close()
+
+    async def test_the_stream_ending_inside_the_file(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            receiver = file_connection(b, clock)
+            a.writer.write(b'x' * 10)
+            await a.writer.drain()
+            a.writer.close()
+
+            with pytest.raises(ConnectionLost) as info:
+                await receiver.receive_into(MemorySink(), 100, lambda n: None)
+
+            assert info.value.reason is CloseReason.EOF
+            await receiver.close()
+
+    async def test_a_stalled_transfer_times_out(self, clock: ManualClock):
+        async with socket_pair() as (_, b):
+            receiver = file_connection(b, clock, transfer_timeout=30)
+            task = asyncio.create_task(receiver.receive_into(MemorySink(), 100, lambda n: None))
+            await clock.settle()
+
+            await clock.advance(30)
+
+            with pytest.raises(ConnectionLost) as info:
+                await task
+            assert info.value.reason is CloseReason.TIMEOUT
+            await receiver.close()
+
+    async def test_no_ticket_in_time(self, clock: ManualClock):
+        async with socket_pair() as (_, b):
+            receiver = file_connection(b, clock)
+            task = asyncio.create_task(receiver.read_ticket(5))
+            await clock.settle()
+
+            await clock.advance(5)
+
+            with pytest.raises(ConnectionLost) as info:
+                await task
+            assert info.value.reason is CloseReason.TIMEOUT
+            await receiver.close()
+
+    async def test_a_source_that_ends_early(self, clock: ManualClock):
+        async with socket_pair() as (a, _):
+            sender = file_connection(a, clock)
+
+            with pytest.raises(EOFError):
+                await sender.send_from(MemorySource(b'abc'), 10, lambda n: None)
+
+            await sender.close()
+
+    async def test_sending_to_a_closed_peer_fails(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            sender = file_connection(a, clock)
+            b.writer.close()
+            await b.writer.wait_closed()
+
+            with pytest.raises(ConnectionLost):
+                for _ in range(100):
+                    await sender.send_from(MemorySource(b'x' * 100_000), 100_000, lambda n: None)
+
+            await sender.close()

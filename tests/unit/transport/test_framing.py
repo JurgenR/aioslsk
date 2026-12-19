@@ -5,6 +5,7 @@ import struct
 
 import pytest
 
+from aioslsk._transport.constants import FRAME_READ_CHUNK
 from aioslsk._transport.framing import read_frame
 from aioslsk.protocol import obfuscation
 from aioslsk.protocol.codec import DEFAULT_LIMITS, Channel, ProtocolLimits
@@ -159,3 +160,56 @@ class TestReaderThatStalls:
 
         with pytest.raises(TimeoutError):
             await task
+
+
+class TestAdmissionAndProgress:
+    async def test_admission_comes_after_the_header_and_before_the_body(self):
+        reader = RecordingReader(struct.pack('<I', 6) + b'\x00' * 6)
+        seen: list[tuple[int, list[int]]] = []
+
+        async def admit(length: int) -> None:
+            seen.append((length, list(reader.requests)))
+
+        await read_frame(reader, Channel.PEER, admit=admit)
+
+        assert seen == [(6, [4])]  # the body had not been asked for
+        assert reader.requests == [4, 6]
+
+    async def test_a_frame_that_is_too_large_is_never_admitted(self):
+        reader = RecordingReader(struct.pack('<I', DEFAULT_LIMITS.peer_frame + 1))
+        admitted: list[int] = []
+
+        async def admit(length: int) -> None:
+            admitted.append(length)
+
+        with pytest.raises(FrameTooLargeError):
+            await read_frame(reader, Channel.PEER, admit=admit)
+
+        assert admitted == []
+
+    async def test_a_large_body_is_read_in_pieces_with_progress(self):
+        length = FRAME_READ_CHUNK * 2 + 10
+        reader = RecordingReader(struct.pack('<I', length) + b'\x01' * length)
+        calls: list[int] = []
+
+        frame = await read_frame(reader, Channel.PEER, progress=lambda: calls.append(len(calls)))
+
+        assert frame == struct.pack('<I', length) + b'\x01' * length
+        assert reader.requests == [4, FRAME_READ_CHUNK, FRAME_READ_CHUNK, 10]
+        assert len(calls) == 3
+
+    async def test_a_small_body_is_read_at_once(self):
+        reader = RecordingReader(struct.pack('<I', 6) + b'\x00' * 6)
+
+        await read_frame(reader, Channel.PEER, progress=lambda: None)
+
+        assert reader.requests == [4, 6]
+
+    async def test_the_stream_ending_inside_a_large_body(self):
+        length = FRAME_READ_CHUNK * 2
+        reader = RecordingReader(struct.pack('<I', length) + b'\x01' * (FRAME_READ_CHUNK + 5))
+
+        with pytest.raises(IncompleteFrameError) as info:
+            await read_frame(reader, Channel.PEER, progress=lambda: None)
+
+        assert info.value.received == FRAME_READ_CHUNK + 5

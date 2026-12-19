@@ -1,0 +1,502 @@
+"""Connections to the server and to peers
+
+:class:`MessageConnection` carries framed messages (the server, peer and
+distributed channels), :class:`FileConnection` carries a file and has no
+framing. Neither knows who owns it: the owner reads from it, watches
+:attr:`MessageConnection.closed` and closes it
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Callable
+import logging
+import struct
+from typing import Protocol
+
+from ..protocol import obfuscation
+from ..protocol.codec import Channel
+from ..protocol.errors import ElementCountError, IncompleteFrameError, LimitExceededError, ProtocolError
+from ..protocol.primitives import MessageDataclass
+from .._util.clock import Clock, SystemClock, TimerHandle
+from .budget import ByteBudget
+from .constants import (
+    CHUNK_SIZE,
+    DISCONNECT_TIMEOUT,
+    PEER_READ_TIMEOUT,
+    TRANSFER_TIMEOUT,
+    WRITE_HIGH_WATER,
+    WRITE_TIMEOUT,
+)
+from .decoder import Decoder
+from .errors import ConnectionLost, ConnectionOverloaded
+from .framing import read_frame
+from .limits import RateLimits
+from .types import CloseReason
+
+__all__ = [
+    'FileConnection',
+    'FileSink',
+    'FileSource',
+    'MessageConnection',
+]
+
+logger = logging.getLogger(__name__)
+
+TICKET_FORMAT: struct.Struct = struct.Struct('<I')
+OFFSET_FORMAT: struct.Struct = struct.Struct('<Q')
+
+# Reasons after which the end of the stream is the end of the story, and not
+# something that went wrong
+_QUIET_REASONS = frozenset({CloseReason.REQUESTED, CloseReason.EOF})
+
+
+def _peer_address(writer: asyncio.StreamWriter) -> tuple[str, int]:
+    peername = writer.get_extra_info('peername')
+    if isinstance(peername, tuple) and len(peername) >= 2:
+        return str(peername[0]), int(peername[1])
+    return '', 0
+
+
+def _drop(owner: object, writer: asyncio.StreamWriter) -> None:
+    logger.warning("%r : closing took too long, dropping %d bytes", owner, writer.transport.get_write_buffer_size())
+    writer.transport.abort()
+
+
+async def _finish_closing(owner: object, writer: asyncio.StreamWriter, clock: Clock) -> None:
+    """Wait for a closing writer, and drop what the peer does not take
+
+    ``writer.close()`` first sends what is buffered. A peer that does not read
+    keeps that from ever finishing, so after the timeout the transport is
+    aborted and the socket is closed. The abort is left standing when the
+    caller is cancelled, the socket has to close all the same
+    """
+    handle = clock.call_later(DISCONNECT_TIMEOUT, _drop, owner, writer)
+    try:
+        await writer.wait_closed()
+    except OSError as exc:
+        logger.debug("%r : error while closing : %r", owner, exc)
+
+    handle.cancel()
+
+
+class MessageConnection:
+    """A connection that carries framed messages
+
+    :param kind: the channel of the messages, which decides how they are decoded
+    :param username: the other end, for peer connections
+    :param obfuscated: whether the frames are obfuscated
+    :param read_timeout: idle time (nothing read and nothing sent) after which
+        the connection is closed with :attr:`.CloseReason.TIMEOUT`
+    :param high_water: bytes that may wait in the write buffer before
+        :meth:`send_nowait` refuses to write more
+    :param budget: where the memory for the frames that are read is reserved,
+        none for a connection that is not held to it
+    """
+
+    def __init__(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        kind: Channel,
+        *,
+        decoder: Decoder,
+        clock: Clock | None = None,
+        username: str | None = None,
+        obfuscated: bool = False,
+        read_timeout: float = PEER_READ_TIMEOUT,
+        write_timeout: float = WRITE_TIMEOUT,
+        high_water: int = WRITE_HIGH_WATER,
+        budget: ByteBudget | None = None,
+    ) -> None:
+        if kind is Channel.PEER_INIT:
+            raise ValueError("the init messages are read by the handshake, not by a connection")
+
+        self.kind: Channel = kind
+        self.username: str | None = username
+        self.obfuscated: bool = obfuscated
+        self.generation: int = 0
+        """Which connection to the server this is, counted by the server link"""
+        self.host: str
+        self.port: int
+        self.host, self.port = _peer_address(writer)
+        self.closed: asyncio.Future[CloseReason] = asyncio.get_running_loop().create_future()
+        self._reader: asyncio.StreamReader = reader
+        self._writer: asyncio.StreamWriter = writer
+        self._decoder: Decoder = decoder
+        self._clock: Clock = clock if clock is not None else SystemClock()
+        self._read_timeout: float = read_timeout
+        self._write_timeout: float = write_timeout
+        self._high_water: int = high_water
+        self._budget: ByteBudget | None = budget
+        self._reserved: int = 0
+        self._admitting: bool = False
+        self._last_activity: float = self._clock.monotonic()
+        self._idle: TimerHandle | None = self._clock.call_later(read_timeout, self._on_idle)
+
+    def __repr__(self) -> str:
+        return f"<MessageConnection {self.kind.value} {self.username or ''} {self.host}:{self.port}>"
+
+    @property
+    def close_reason(self) -> CloseReason | None:
+        """Why the connection is closed, ``None`` while it is open"""
+        return self.closed.result() if self.closed.done() else None
+
+    @property
+    def local_host(self) -> str:
+        """The address on our side of the connection"""
+        sockname = self._writer.get_extra_info('sockname')
+        return str(sockname[0]) if isinstance(sockname, tuple) else ''
+
+    @property
+    def buffered(self) -> int:
+        """Bytes that are written but not yet sent"""
+        return self._writer.transport.get_write_buffer_size()
+
+    async def messages(self) -> AsyncIterator[MessageDataclass]:
+        """The messages that arrive, until the connection ends
+
+        Ends when the stream ends or when the connection is closed on request.
+        A message that cannot be decoded is logged and skipped
+
+        :raise ConnectionLost: reading failed, the connection was idle for too
+            long, or the peer broke a limit of the protocol
+        """
+        while True:
+            message = await self.receive()
+            if message is None:
+                return
+            yield message
+
+    async def receive(self) -> MessageDataclass | None:
+        """Read one message, ``None`` if the stream has ended
+
+        :raise ConnectionLost: as for :meth:`messages`
+        """
+        while True:
+            try:
+                frame = await self._read_frame()
+                if frame is None:
+                    return None
+
+                self._touch()
+                try:
+                    return await self._decoder.decode(self.kind, frame, from_server=True)
+                except (ElementCountError, LimitExceededError) as exc:
+                    self._abort(CloseReason.PROTOCOL_ERROR)
+                    raise ConnectionLost(CloseReason.PROTOCOL_ERROR, str(exc)) from exc
+                except ProtocolError as exc:
+                    logger.warning("%r : skipping a message that cannot be decoded : %s", self, exc)
+            finally:
+                self._release_frame()
+
+    def send_nowait(self, *messages: MessageDataclass) -> None:
+        """Write into the buffer of the transport, in order
+
+        :raise ConnectionLost: the connection is closed
+        :raise ConnectionOverloaded: the peer is not reading what we send
+        """
+        data = self._encode(messages)
+        buffered = self.buffered
+        if buffered > self._high_water:
+            raise ConnectionOverloaded(buffered, self._high_water)
+
+        self._write(data)
+
+    async def send(self, *messages: MessageDataclass) -> None:
+        """Write and wait until the data has left the buffer
+
+        :raise ConnectionLost: the connection is closed, or writing failed or
+            took longer than the write timeout
+        """
+        self._write(self._encode(messages))
+        try:
+            async with self._clock.timeout(self._write_timeout):
+                await self._writer.drain()
+        except TimeoutError as exc:
+            self._abort(CloseReason.TIMEOUT)
+            raise ConnectionLost(CloseReason.TIMEOUT, "write timed out") from exc
+        except OSError as exc:
+            self._abort(CloseReason.WRITE_ERROR)
+            raise ConnectionLost(CloseReason.WRITE_ERROR, str(exc)) from exc
+
+    def set_obfuscated(self, obfuscated: bool) -> None:
+        """Switch obfuscation for the frames read and written from now on"""
+        self.obfuscated = obfuscated
+
+    async def close(self, reason: CloseReason = CloseReason.REQUESTED) -> None:
+        """Close the connection, it is not an error to close it twice"""
+        self._abort(reason)
+        await _finish_closing(self, self._writer, self._clock)
+
+    def abort(self, reason: CloseReason = CloseReason.REQUESTED) -> None:
+        """Close the connection without waiting for it to finish
+
+        For an owner that cannot await, such as a callback. What is buffered
+        is still sent first
+        """
+        self._abort(reason)
+
+    def _encode(self, messages: tuple[MessageDataclass, ...]) -> bytes:
+        # Every frame has a key of its own, so a batch is obfuscated per message
+        if self.obfuscated:
+            return b''.join(obfuscation.encode(message.serialize()) for message in messages)
+
+        return b''.join(message.serialize() for message in messages)
+
+    def _write(self, data: bytes) -> None:
+        if self.closed.done():
+            raise ConnectionLost(self.closed.result())
+
+        try:
+            self._writer.write(data)
+        except OSError as exc:
+            self._abort(CloseReason.WRITE_ERROR)
+            raise ConnectionLost(CloseReason.WRITE_ERROR, str(exc)) from exc
+
+        self._touch()
+
+    async def _read_frame(self) -> bytes | None:
+        try:
+            frame = await read_frame(
+                self._reader,
+                self.kind,
+                obfuscated=self.obfuscated,
+                limits=self._decoder.limits,
+                admit=self._admit if self._budget is not None else None,
+                progress=self._touch,
+            )
+        except LimitExceededError as exc:
+            self._abort(CloseReason.PROTOCOL_ERROR)
+            raise ConnectionLost(CloseReason.PROTOCOL_ERROR, str(exc)) from exc
+        except IncompleteFrameError as exc:
+            reason = self._failure_reason(CloseReason.READ_ERROR)
+            self._abort(reason)
+            raise ConnectionLost(reason, str(exc)) from exc
+        except OSError as exc:
+            reason = self._failure_reason(CloseReason.READ_ERROR)
+            self._abort(reason)
+            raise ConnectionLost(reason, str(exc)) from exc
+
+        if frame is None:
+            # The end of the stream, unless we ended it because of a failure
+            reason = self.close_reason
+            if reason is not None and reason not in _QUIET_REASONS:
+                raise ConnectionLost(reason)
+            self._abort(CloseReason.EOF)
+
+        return frame
+
+    def _failure_reason(self, default: CloseReason) -> CloseReason:
+        """What to report for a failed read: the reason we closed it for"""
+        reason = self.close_reason
+        return reason if reason is not None else default
+
+    async def _admit(self, length: int) -> None:
+        """Wait for memory for a frame of ``length`` bytes"""
+        assert self._budget is not None
+        self._admitting = True
+        try:
+            await self._budget.reserve(length)
+        finally:
+            self._admitting = False
+
+        self._reserved = length
+        self._touch()
+
+    def _release_frame(self) -> None:
+        if self._reserved and self._budget is not None:
+            self._budget.release(self._reserved)
+        self._reserved = 0
+
+    def _touch(self) -> None:
+        self._last_activity = self._clock.monotonic()
+
+    def _on_idle(self) -> None:
+        self._idle = None
+        if self._admitting:
+            # Waiting for memory is not the fault of the peer
+            self._idle = self._clock.call_later(self._read_timeout, self._on_idle)
+            return
+
+        remaining = self._last_activity + self._read_timeout - self._clock.monotonic()
+        if remaining > 0:
+            self._idle = self._clock.call_later(remaining, self._on_idle)
+            return
+
+        logger.debug("%r : idle for %s seconds", self, self._read_timeout)
+        self._abort(CloseReason.TIMEOUT)
+
+    def _abort(self, reason: CloseReason) -> None:
+        """Close the transport at once and record why, the first reason wins"""
+        if not self.closed.done():
+            self.closed.set_result(reason)
+
+        if self._idle is not None:
+            self._idle.cancel()
+            self._idle = None
+
+        if not self._writer.is_closing():
+            self._writer.close()
+
+
+class FileSink(Protocol):
+    """Where a received file goes"""
+
+    async def write(self, data: bytes, /) -> object: ...
+
+
+class FileSource(Protocol):
+    """Where a file that is sent comes from"""
+
+    async def read(self, size: int, /) -> bytes: ...
+
+
+class FileConnection:
+    """A connection that carries one file
+
+    It has no framing and no reader loop: the transfer calls the methods in
+    the order of the protocol. Every chunk asks :class:`.RateLimits` for the
+    current limiter, so a new limit applies to a running transfer
+    """
+
+    def __init__(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        *,
+        username: str,
+        limits: RateLimits,
+        clock: Clock | None = None,
+        transfer_timeout: float = TRANSFER_TIMEOUT,
+    ) -> None:
+        self.username: str = username
+        self.host: str
+        self.port: int
+        self.host, self.port = _peer_address(writer)
+        self._reader: asyncio.StreamReader = reader
+        self._writer: asyncio.StreamWriter = writer
+        self._limits: RateLimits = limits
+        self._clock: Clock = clock if clock is not None else SystemClock()
+        self._timeout: float = transfer_timeout
+
+    def __repr__(self) -> str:
+        return f"<FileConnection {self.username} {self.host}:{self.port}>"
+
+    @property
+    def is_closing(self) -> bool:
+        return self._writer.is_closing()
+
+    async def read_ticket(self, timeout: float) -> int:
+        """Read the ticket of the transfer, the first thing an uploader sends
+
+        :raise ConnectionLost: nothing came within ``timeout`` seconds, or
+            the stream ended
+        """
+        return int(TICKET_FORMAT.unpack(await self._read_exactly(TICKET_FORMAT.size, timeout))[0])
+
+    async def send_ticket(self, ticket: int) -> None:
+        await self._send(TICKET_FORMAT.pack(ticket))
+
+    async def read_offset(self) -> int:
+        """Read the offset to start the file at, which the downloader sends"""
+        return int(OFFSET_FORMAT.unpack(await self._read_exactly(OFFSET_FORMAT.size, self._timeout))[0])
+
+    async def send_offset(self, offset: int) -> None:
+        await self._send(OFFSET_FORMAT.pack(offset))
+
+    async def receive_into(self, sink: FileSink, nbytes: int, on_progress: Callable[[int], None]) -> None:
+        """Read ``nbytes`` bytes into ``sink``
+
+        :param on_progress: called with the size of every chunk that was written
+        :raise ConnectionLost: the stream ended or stalled before ``nbytes``
+        """
+        remaining = nbytes
+        while remaining > 0:
+            allowed = await self._limits.download.take_tokens()
+            data = b''
+            try:
+                data = await self._read_some(min(allowed, remaining, CHUNK_SIZE))
+            finally:
+                # Tokens are for bytes that were transferred, not asked for
+                self._limits.download.add_tokens(allowed - len(data))
+
+            await sink.write(data)
+            remaining -= len(data)
+            on_progress(len(data))
+
+    async def send_from(self, source: FileSource, nbytes: int, on_progress: Callable[[int], None]) -> None:
+        """Send ``nbytes`` bytes read from ``source``
+
+        :param on_progress: called with the size of every chunk that was sent
+        :raise ConnectionLost: sending failed or stalled
+        :raise EOFError: ``source`` ended before ``nbytes``
+        """
+        remaining = nbytes
+        while remaining > 0:
+            allowed = await self._limits.upload.take_tokens()
+            sent = 0
+            try:
+                data = await source.read(min(allowed, remaining, CHUNK_SIZE))
+                if not data:
+                    raise EOFError(f"the source ended {remaining} bytes before the end of the file")
+
+                await self._send(data)
+                sent = len(data)
+            finally:
+                self._limits.upload.add_tokens(allowed - sent)
+
+            remaining -= sent
+            on_progress(sent)
+
+    def abort(self) -> None:
+        """Close the connection without waiting for it to finish"""
+        if not self._writer.is_closing():
+            self._writer.close()
+
+    async def close(self, reason: CloseReason = CloseReason.REQUESTED) -> None:
+        self.abort()
+        await _finish_closing(self, self._writer, self._clock)
+
+    async def _read_exactly(self, size: int, timeout: float) -> bytes:
+        try:
+            async with self._clock.timeout(timeout):
+                return await self._reader.readexactly(size)
+        except TimeoutError as exc:
+            self._writer.close()
+            raise ConnectionLost(CloseReason.TIMEOUT, "read timed out") from exc
+        except asyncio.IncompleteReadError as exc:
+            self._writer.close()
+            raise ConnectionLost(CloseReason.EOF, "the stream ended") from exc
+        except OSError as exc:
+            self._writer.close()
+            raise ConnectionLost(CloseReason.READ_ERROR, str(exc)) from exc
+
+    async def _read_some(self, size: int) -> bytes:
+        try:
+            async with self._clock.timeout(self._timeout):
+                data = await self._reader.read(size)
+        except TimeoutError as exc:
+            self._writer.close()
+            raise ConnectionLost(CloseReason.TIMEOUT, "read timed out") from exc
+        except OSError as exc:
+            self._writer.close()
+            raise ConnectionLost(CloseReason.READ_ERROR, str(exc)) from exc
+
+        if not data:
+            self._writer.close()
+            raise ConnectionLost(CloseReason.EOF, "the stream ended inside the file")
+
+        return data
+
+    async def _send(self, data: bytes) -> None:
+        try:
+            self._writer.write(data)
+            async with self._clock.timeout(self._timeout):
+                await self._writer.drain()
+        except TimeoutError as exc:
+            self._writer.close()
+            raise ConnectionLost(CloseReason.TIMEOUT, "write timed out") from exc
+        except OSError as exc:
+            self._writer.close()
+            raise ConnectionLost(CloseReason.WRITE_ERROR, str(exc)) from exc

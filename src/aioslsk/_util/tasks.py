@@ -3,6 +3,8 @@
 * :class:`TaskScope`: every task of the library is spawned in a scope that
   cancels it on close. This module is the only one that calls
   ``asyncio.create_task``, which is checked in CI
+* :class:`Once`: an operation such as a shutdown that runs one time, for
+  every caller that asks for it
 * :func:`run_uninterruptible`: blocking work in a thread that a cancelled
   caller still waits for, so the lock it holds stays held until the thread
   is done
@@ -334,6 +336,43 @@ class TaskScope:
                 logger.exception("failure handler of task %s raised", task.get_name())
                 if self.strict:
                     self._failures.append(handler_exc)
+
+
+class Once:
+    """Runs an operation one time, whoever asks and however often
+
+    Every caller waits for the same run and gets its outcome, an exception
+    included. The run is a task of its own: a caller that is cancelled stops
+    waiting and the run goes on, so a later caller does not start over and is
+    not left with something that was half done
+
+    :param operation: the coroutine function to run
+    :param name: the name of the task
+    """
+
+    def __init__(self, operation: Callable[[], Coroutine[Any, Any, None]], *, name: str) -> None:
+        self._operation: Callable[[], Coroutine[Any, Any, None]] = operation
+        self._name: str = name
+        self._task: asyncio.Task[None] | None = None
+
+    @property
+    def started(self) -> bool:
+        """Whether the operation was asked for, it may still be running"""
+        return self._task is not None
+
+    @property
+    def done(self) -> bool:
+        return self._task is not None and self._task.done()
+
+    async def run(self) -> None:
+        """Start the operation if nobody did and wait until it is over"""
+        if self._task is None:
+            self._task = asyncio.create_task(self._operation(), name=self._name)
+            # Retrieved here, so that a run nobody waits for any more does not
+            # report its exception as one that was never retrieved
+            self._task.add_done_callback(lambda task: task.cancelled() or task.exception())
+
+        await asyncio.shield(self._task)
 
 
 class EssentialTaskExitedError(RuntimeError):
