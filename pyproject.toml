@@ -40,10 +40,11 @@ dev = [
     "pytest>=7.4.2,<10.0.0",
     "pytest-cov>=4.1,<8.0",
     "pytest-unordered>=0.5.2,<0.9.0",
-    "pytest-asyncio>=0.21.1,<1.6.0",
+    "pytest-asyncio>=1.5.0,<1.6.0",
     "sphinx>=7,<10",
     "sphinx-rtd-theme>=2,<4",
     "autodoc-pydantic>=2.2.0,<3",
+    "import-linter>=2.1,<3",
 ]
 tools = [
     "pyshark>=0.6,<0.7",
@@ -76,15 +77,28 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # Messages leave `MESSAGE_ID` unannotated to inherit the base class type: re-declaring it as
 # `ClassVar[uint8]` or `ClassVar[uint32]` is an incompatible override according to ty.
-"src/aioslsk/protocol/messages.py" = ["RUF045"]
+"src/aioslsk/protocol/{server,peer,distributed,init}.py" = ["RUF045"]
 # The e2e tests import pytest fixtures, which look unused (F401) and redefined (F811) to ruff
 "tests/e2e/*.py" = ["F401", "F811"]
 
-[tool.ruff.lint.flake8-bugbear]
-# Flag enums are immutable, so `flags: TrackingFlag = TrackingFlag(0)` is a safe dataclass default (RUF009).
-extend-immutable-calls = ["aioslsk.user.model.TrackingFlag"]
+[tool.ty.rules]
+# Strictest settings (CLAUDE.md): every rule is an error, including the ones that are off or warn by default
+all = "error"
+# `typing.override` is 3.12+ and the floor is 3.11; typing_extensions is not a dependency
+missing-override-decorator = "ignore"
 
 [tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+asyncio_default_test_loop_scope = "function"
+# asyncio debug mode: slow callbacks and blocking calls on the loop are reported
+asyncio_debug = true
+addopts = ["-p", "pytester"]
+filterwarnings = [
+    "error::ResourceWarning",
+    "error::pytest.PytestUnraisableExceptionWarning",
+    "error:coroutine .* was never awaited:RuntimeWarning",
+]
 log_cli_level = "DEBUG"
 log_cli_format = "%(asctime)s [%(levelname)8s] %(message)s (%(filename)s:%(lineno)s)"
 log_cli_date_format = "%Y-%m-%d %H:%M:%S"

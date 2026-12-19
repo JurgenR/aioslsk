@@ -8,7 +8,6 @@ of the rotation is then XOR'd with the next 4 bytes of the message and so forth
 """
 
 import secrets
-from typing import Optional
 
 
 KEY_SIZE: int = 4
@@ -129,7 +128,7 @@ def decode(data: bytes) -> bytes:
     return _xor(data[KEY_SIZE:], data[:KEY_SIZE])
 
 
-def encode(data: bytes, key: Optional[bytes] = None) -> bytes:
+def encode(data: bytes, key: bytes | None = None) -> bytes:
     """Obfuscate ``data``, generating a random key unless one is supplied"""
     if key is None:
         key = generate_key()

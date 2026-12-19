@@ -2,8 +2,8 @@
 
 Field metadata:
 
-During (de)serialization the ``metadata`` parameter of the ``dataclasses.field``
-function to control how to perform (de)serialization.
+During (de)serialization the ``metadata`` parameter of the
+``dataclasses.field`` function controls how to perform (de)serialization
 
 These metadata keys are implemented:
 
@@ -13,60 +13,71 @@ These metadata keys are implemented:
 
 * 'subtype': <type_class>
 
-    * used for arrays : the type of the elements contained in the array
+    * used for arrays: the type of the elements contained in the array
 
 * 'if_true': <field_name>
 
-    * serialization : only pack this field if the value of field with name <field_name> evaluates to True
-    * deserialization : only parse this field if the value of field with name <field_name> evaluates to True
+    * serialization: only pack this field if the value of the field with name
+      <field_name> evaluates to True
+    * deserialization: only parse this field if the value of the field with
+      name <field_name> evaluates to True
 
 * 'if_false': <field_name>
 
-    * serialization : only pack this field if the value of field with name <field_name> evaluates to False
-    * deserialization : only parse this field if the value of field with name <field_name> evaluates to False
+    * serialization: only pack this field if the value of the field with name
+      <field_name> evaluates to False
+    * deserialization: only parse this field if the value of the field with
+      name <field_name> evaluates to False
 
 * 'optional': True
-    * serialization : only pack this field if its value is anything other than None
-    * deserialization : during deserialization the code will determine if the message
-      has been fully parsed. If not it will parse this field
+
+    * serialization: only pack this field if its value is anything other than
+      None
+    * deserialization: the code determines if the message has been fully
+      parsed. If not it will parse this field
+
+Resource limits:
+
+* An array's count prefix is checked against the bytes that are left, given
+  the minimum size of its elements, before anything is allocated
+* A string or byte array whose length prefix does not fit in the data is
+  rejected
+* A compressed payload is inflated with an output limit
+
+Anything wrong with the data is raised as a :class:`.ProtocolError`
 """
 
+from __future__ import annotations
+
+from collections.abc import Callable
 from dataclasses import dataclass, field, Field, fields, is_dataclass
 import enum
 import hashlib
 import logging
 import socket
 import struct
-from typing import (
-    Any,
-    ClassVar,
-    Optional,
-    Protocol,
-    Self,
-    TypeVar,
-)
+from typing import Any, ClassVar, Protocol, Self, TypeVar, cast
 import zlib
+
+from .errors import (
+    DecompressedTooLargeError,
+    ElementCountError,
+    MalformedMessageError,
+    ProtocolError,
+)
 
 logger = logging.getLogger(__name__)
 
 
-T = TypeVar('T', bound='Deserializable')
+DEFAULT_MAX_DECOMPRESSED_SIZE: int = 512 * 1024 * 1024
+"""Default limit on the size of an inflated payload"""
+
+_UNPARSED_LOG_BYTES: int = 64
 
 
 class Deserializable(Protocol):
     @classmethod
-    def deserialize(cls, pos: int, data: bytes, /) -> tuple[int, Self]: ...
-
-
-class Serializable(Protocol):
-    def __init__(self, *args: Any, **kwargs: Any) -> None: ...
-
-    @classmethod
-    def deserialize(cls, pos: int, data: bytes) -> tuple[int, Self]: ...
-
-    def serialize(self, *args, **kwargs) -> bytes: ...
-
-    def serialize_into(self, buffer: bytearray, *args, **kwargs): ...
+    def deserialize(cls, pos: int, data: bytes, /) -> tuple[int, Any]: ...
 
 
 class AttributeKey(enum.Enum):
@@ -84,83 +95,130 @@ def decode_string(value: bytes) -> str:
         return value.decode('cp1252')
 
 
+def decompress_limited(data: bytes | memoryview, max_length: int = DEFAULT_MAX_DECOMPRESSED_SIZE) -> bytes:
+    """Inflate a zlib stream, refusing to produce more than ``max_length`` bytes
+
+    The output limit makes ``decompress`` stop early, so a payload that would
+    inflate to gigabytes is detected without inflating it
+
+    Bytes after the end of the zlib stream are ignored, as ``zlib.decompress``
+    does, because other clients are known to send them
+
+    :raise DecompressedTooLargeError: the output would be over ``max_length``
+    :raise MalformedMessageError: not a valid or not a complete zlib stream
+    """
+    if max_length < 1:
+        raise ValueError("max_length must be at least 1")
+
+    inflater = zlib.decompressobj()
+    try:
+        # Ask for one byte more than allowed: ``max_length=0`` would mean no limit
+        output = inflater.decompress(data, max_length + 1)
+        if len(output) > max_length:
+            raise DecompressedTooLargeError(max_length)
+
+        if inflater.unconsumed_tail:
+            # Output limit was reached with input left: more data would follow
+            raise DecompressedTooLargeError(max_length)
+
+        if not inflater.eof:
+            # All input consumed. Either the stream is cut short or zlib still
+            # holds output back, ask for one more byte to tell the two apart
+            if inflater.decompress(b'', 1):
+                raise DecompressedTooLargeError(max_length)
+
+            raise MalformedMessageError("compressed payload is incomplete")
+
+    except zlib.error as exc:
+        raise MalformedMessageError(f"invalid compressed payload : {exc}") from exc
+
+    return output
+
+
 class uint8(int):
-    STRUCT = struct.Struct('<B')
+    STRUCT: ClassVar[struct.Struct] = struct.Struct('<B')
+    MIN_SIZE: ClassVar[int] = 1
 
     def serialize(self) -> bytes:
         return self.STRUCT.pack(self)
 
-    def serialize_into(self, buffer: bytearray):
+    def serialize_into(self, buffer: bytearray) -> None:
         buffer.extend(self.STRUCT.pack(self))
 
     @classmethod
     def deserialize(cls, pos: int, data: bytes) -> tuple[int, int]:
-        return pos + cls.STRUCT.size, cls.STRUCT.unpack_from(data, offset=pos)[0]
+        return pos + cls.STRUCT.size, cls.STRUCT.unpack_from(data, offset=pos)[0]  # ty: ignore[unsound-return]
 
 
 class uint16(int):
-    STRUCT = struct.Struct('<H')
+    STRUCT: ClassVar[struct.Struct] = struct.Struct('<H')
+    MIN_SIZE: ClassVar[int] = 2
 
     def serialize(self) -> bytes:
         return self.STRUCT.pack(self)
 
-    def serialize_into(self, buffer: bytearray):
+    def serialize_into(self, buffer: bytearray) -> None:
         buffer.extend(self.STRUCT.pack(self))
 
     @classmethod
     def deserialize(cls, pos: int, data: bytes) -> tuple[int, int]:
-        return pos + cls.STRUCT.size, cls.STRUCT.unpack_from(data, offset=pos)[0]
+        return pos + cls.STRUCT.size, cls.STRUCT.unpack_from(data, offset=pos)[0]  # ty: ignore[unsound-return]
 
 
 class uint32(int):
-    STRUCT = struct.Struct('<I')
+    STRUCT: ClassVar[struct.Struct] = struct.Struct('<I')
+    MIN_SIZE: ClassVar[int] = 4
 
     def serialize(self) -> bytes:
         return self.STRUCT.pack(self)
 
-    def serialize_into(self, buffer: bytearray):
+    def serialize_into(self, buffer: bytearray) -> None:
         buffer.extend(self.STRUCT.pack(self))
 
     @classmethod
     def deserialize(cls, pos: int, data: bytes) -> tuple[int, int]:
-        return pos + cls.STRUCT.size, cls.STRUCT.unpack_from(data, offset=pos)[0]
+        return pos + cls.STRUCT.size, cls.STRUCT.unpack_from(data, offset=pos)[0]  # ty: ignore[unsound-return]
 
 
 class uint64(int):
-    STRUCT = struct.Struct('<Q')
+    STRUCT: ClassVar[struct.Struct] = struct.Struct('<Q')
+    MIN_SIZE: ClassVar[int] = 8
 
     def serialize(self) -> bytes:
         return self.STRUCT.pack(self)
 
-    def serialize_into(self, buffer: bytearray):
+    def serialize_into(self, buffer: bytearray) -> None:
         buffer.extend(self.STRUCT.pack(self))
 
     @classmethod
     def deserialize(cls, pos: int, data: bytes) -> tuple[int, int]:
-        return pos + cls.STRUCT.size, cls.STRUCT.unpack_from(data, offset=pos)[0]
+        return pos + cls.STRUCT.size, cls.STRUCT.unpack_from(data, offset=pos)[0]  # ty: ignore[unsound-return]
 
 
 class int32(int):
-    STRUCT = struct.Struct('<i')
+    STRUCT: ClassVar[struct.Struct] = struct.Struct('<i')
+    MIN_SIZE: ClassVar[int] = 4
 
     def serialize(self) -> bytes:
         return self.STRUCT.pack(self)
 
-    def serialize_into(self, buffer: bytearray):
+    def serialize_into(self, buffer: bytearray) -> None:
         buffer.extend(self.STRUCT.pack(self))
 
     @classmethod
     def deserialize(cls, pos: int, data: bytes) -> tuple[int, int]:
-        return pos + cls.STRUCT.size, cls.STRUCT.unpack_from(data, offset=pos)[0]
+        return pos + cls.STRUCT.size, cls.STRUCT.unpack_from(data, offset=pos)[0]  # ty: ignore[unsound-return]
 
 
 class string(str):
+    MIN_SIZE: ClassVar[int] = 4
+
     def serialize(self, encoding: str = 'utf-8') -> bytes:
         byte_string = self.encode(encoding)
 
         return uint32(len(byte_string)).serialize() + byte_string
 
-    def serialize_into(self, buffer: bytearray, encoding: str = 'utf-8'):
+    def serialize_into(self, buffer: bytearray, encoding: str = 'utf-8') -> None:
         byte_string = self.encode(encoding)
         uint32(len(byte_string)).serialize_into(buffer)
         buffer.extend(byte_string)
@@ -171,7 +229,7 @@ class string(str):
         end_pos = pos_after_len + length
         value = data[pos_after_len:end_pos]
         if len(value) != length:
-            raise Exception(f"expected string with length ({length}), got {len(value)}")
+            raise MalformedMessageError(f"expected string with length ({length}), got {len(value)}")
 
         try:
             return end_pos, value.decode('utf-8')
@@ -180,11 +238,13 @@ class string(str):
 
 
 class bytearr(bytes):
+    MIN_SIZE: ClassVar[int] = 4
+
     def serialize(self) -> bytes:
         length = len(self)
         return uint32(length).serialize() + bytes(self)
 
-    def serialize_into(self, buffer: bytearray):
+    def serialize_into(self, buffer: bytearray) -> None:
         uint32(len(self)).serialize_into(buffer)
         buffer.extend(self)
 
@@ -192,57 +252,74 @@ class bytearr(bytes):
     def deserialize(cls, pos: int, data: bytes) -> tuple[int, bytes]:
         pos_after_len, length = uint32.deserialize(pos, data)
         value = data[pos_after_len : pos_after_len + length]
+        if len(value) != length:
+            raise MalformedMessageError(f"expected byte array with length ({length}), got {len(value)}")
+
         return pos_after_len + length, value
 
 
 class ipaddr(str):
-    STRUCT = struct.Struct('<4s')
+    STRUCT: ClassVar[struct.Struct] = struct.Struct('<4s')
+    MIN_SIZE: ClassVar[int] = 4
 
     def serialize(self) -> bytes:
         ip_b = socket.inet_aton(self)
         return self.STRUCT.pack(bytes(reversed(ip_b)))
 
-    def serialize_into(self, buffer: bytearray):
+    def serialize_into(self, buffer: bytearray) -> None:
         ip_b = socket.inet_aton(self)
         buffer.extend(reversed(ip_b))
 
     @classmethod
     def deserialize(cls, pos: int, data: bytes) -> tuple[int, str]:
-        value = cls.STRUCT.unpack(data[pos : pos + 4])[0]
-        ip_addr = socket.inet_ntoa(bytes(reversed(value)))
+        (value,) = cls.STRUCT.unpack(data[pos : pos + 4])
+        ip_addr = socket.inet_ntoa(bytes(reversed(cast(bytes, value))))
         return pos + 4, ip_addr
 
 
 class boolean(int):
-    STRUCT = struct.Struct('<?')
+    STRUCT: ClassVar[struct.Struct] = struct.Struct('<?')
+    MIN_SIZE: ClassVar[int] = 1
 
     def serialize(self) -> bytes:
         return self.STRUCT.pack(self)
 
-    def serialize_into(self, buffer: bytearray):
+    def serialize_into(self, buffer: bytearray) -> None:
         buffer.extend(self.STRUCT.pack(self))
 
     @classmethod
     def deserialize(cls, pos: int, data: bytes) -> tuple[int, bool]:
-        return pos + cls.STRUCT.size, cls.STRUCT.unpack_from(data, offset=pos)[0]
+        return pos + cls.STRUCT.size, cls.STRUCT.unpack_from(data, offset=pos)[0]  # ty: ignore[unsound-return]
 
 
-class array(list):
-    def serialize(
-        self,
-        element_type: 'type[Serializable] | type[ProtocolDataclass]',
-    ) -> bytes:
+_MIN_SIZES: dict[Any, int] = {}
 
+
+def min_size_of(proto_type: Any) -> int:
+    """Smallest number of bytes a value of ``proto_type`` takes on the wire"""
+    try:
+        return _MIN_SIZES[proto_type]
+    except KeyError:
+        pass
+
+    if isinstance(proto_type, type) and issubclass(proto_type, _FieldCodec):
+        size = proto_type.min_size()
+    else:
+        size = int(proto_type.MIN_SIZE)
+
+    _MIN_SIZES[proto_type] = size
+    return size
+
+
+class array(list[Any]):
+    MIN_SIZE: ClassVar[int] = 4
+
+    def serialize(self, element_type: Any) -> bytes:
         buffer = bytearray()
         self.serialize_into(buffer, element_type)
         return bytes(buffer)
 
-    def serialize_into(
-        self,
-        buffer: bytearray,
-        element_type: 'type[Serializable] | type[ProtocolDataclass]',
-    ):
-
+    def serialize_into(self, buffer: bytearray, element_type: Any) -> None:
         uint32(len(self)).serialize_into(buffer)
         if is_dataclass(element_type):
             for value in self:
@@ -250,69 +327,78 @@ class array(list):
         else:
             for value in self:
                 # Only reached for primitives, which take the value to wrap
-                element_type(value).serialize_into(buffer)  # ty: ignore[too-many-positional-arguments]
+                element_type(value).serialize_into(buffer)
 
     @classmethod
-    def deserialize(
-        cls,
-        pos: int,
-        data: bytes,
-        element_type: type[T],
-    ) -> tuple[int, list[T]]:
+    def deserialize(cls, pos: int, data: bytes, element_type: Any) -> tuple[int, list[Any]]:
+        pos, array_len = uint32.deserialize(pos, data)
+
+        # The count is checked against what could possibly follow before
+        # anything is allocated: 4 billion announced elements in a 20 byte
+        # message are rejected here
+        if array_len == 0:
+            return pos, []
+
+        element_min_size = min_size_of(element_type)
+        if element_min_size > 0 and array_len * element_min_size > len(data) - pos:
+            raise ElementCountError(array_len, element_min_size, len(data) - pos)
 
         items = []
-        pos, array_len = uint32.deserialize(pos, data)
-        func = element_type.deserialize
+        func: Callable[[int, bytes], tuple[int, Any]] = element_type.deserialize
         for _ in range(array_len):
             pos, item = func(pos, data)
             items.append(item)
         return pos, items
 
 
-class ProtocolDataclass:
-    """The :class:`.ProtocolDataclass` defines a collection of primitives that
-    can be serialized or deserialized. Classes inheriting from this class should
-    use the ``@dataclass(order=True)`` decorator. The order needs to be kept as
-    the fields definitions will be evaluated during (de)serialization.
+_CONDITIONAL_KEYS = ('optional', 'if_true', 'if_false')
 
-    Example definition:
 
-    .. code-block:: python
-
-        @dataclass(order=True)
-        class CustomDataclass(ProtocolDataclass):
-            username: str = field(metadata={'type': string})
-            password: str = field(metadata={'type': string})
-            has_privileges: bool = field(metadata={'type': boolean})
+class _FieldCodec:
+    """Shared (de)serialization of the fields of a dataclass according to their
+    metadata. Not meant to be used directly: see :class:`.ProtocolDataclass` for
+    values that are part of a message and :class:`.MessageDataclass` for
+    messages
     """
 
-    _CACHED_FIELDS: Optional[tuple[Field, ...]] = None
-    """Cache version of the ``dataclasses.fields`` return for the current class
-    """
+    _CACHED_FIELDS: ClassVar[tuple[Field[Any], ...] | None] = None
+    """Cached version of the ``dataclasses.fields`` return for the current class"""
+    _MIN_SIZE: ClassVar[int | None] = None
+    """Cached result of :meth:`min_size`"""
 
-    def serialize(self) -> bytes:
-        buffer = bytearray()
-        self.serialize_into(buffer)
-        return bytes(buffer)
+    @classmethod
+    def _get_fields(cls) -> tuple[Field[Any], ...]:
+        # Looked up in the class dict: a subclass must not use its parent's cache
+        if '_CACHED_FIELDS' not in cls.__dict__:
+            # The intent of this class is to be inherited from by a dataclass.
+            # A check would impact performance
+            cls._CACHED_FIELDS = fields(cls)  # ty: ignore[invalid-argument-type]
+        return cast(tuple[Field[Any], ...], cls._CACHED_FIELDS)
 
-    def serialize_into(self, buffer: bytearray):
-        if self.__class__._CACHED_FIELDS is None:
-            # Ignoring the typing error because the intent of the class is to
-            # be inherited from by a class that is a dataclass. A check could
-            # impact performance and letting this class be a dataclass would
-            # cause too many issues
-            self.__class__._CACHED_FIELDS = fields(self)  # ty: ignore[invalid-argument-type]
+    @classmethod
+    def min_size(cls) -> int:
+        """Smallest number of bytes the fields of this class take on the wire.
+        Fields that can be absent do not count
+        """
+        if '_MIN_SIZE' not in cls.__dict__:
+            cls._MIN_SIZE = sum(
+                min_size_of(fld.metadata['type'])
+                for fld in cls._get_fields()
+                if not any(key in fld.metadata for key in _CONDITIONAL_KEYS)
+            )
+        return cast(int, cls._MIN_SIZE)
 
-        for obj_field in self.__class__._CACHED_FIELDS:
-            value = self._get_value_for_field(self, obj_field)
+    def _serialize_fields_into(self, buffer: bytearray) -> None:
+        for obj_field in self._get_fields():
+            value = self._get_value_for_field(obj_field)
             if value is None:
                 continue
 
             # Serialize
             try:
-                proto_type: type[Serializable] = obj_field.metadata['type']
+                proto_type = obj_field.metadata['type']
             except KeyError:
-                raise Exception(f"no 'type' for field {obj_field.name!r} defined") from None
+                raise ProtocolError(f"no 'type' for field {obj_field.name!r} defined") from None
 
             if is_dataclass(proto_type):
                 value.serialize_into(buffer)
@@ -322,30 +408,22 @@ class ProtocolDataclass:
                 proto_type(value).serialize_into(buffer)
 
     @classmethod
-    def deserialize(cls, pos: int, message: bytes):
-        if cls._CACHED_FIELDS is None:
-            # Ignoring the typing error because the intent of the class is to
-            # be inherited from by a class that is a dataclass. A check could
-            # impact performance and letting this class be a dataclass would
-            # cause too many issues
-            cls._CACHED_FIELDS = fields(cls)  # ty: ignore[invalid-argument-type]
-
+    def _deserialize_fields(cls, pos: int, message: bytes) -> tuple[int, Self]:
         field_map: dict[str, Any] = {}
-        for obj_field in cls._CACHED_FIELDS:
+        for obj_field in cls._get_fields():
             if not cls._field_needs_deserialization(obj_field, field_map, pos, message):
                 continue
 
             try:
-                proto_type: Serializable = obj_field.metadata['type']
+                proto_type: Any = obj_field.metadata['type']
             except KeyError:
-                raise Exception(f"no 'type' for field {obj_field.name!r} defined") from None
+                raise ProtocolError(f"no 'type' for field {obj_field.name!r} defined") from None
 
-            if isinstance(proto_type, ProtocolDataclass):
-                pos, value = proto_type.deserialize(pos, message)
-            elif 'subtype' in obj_field.metadata:
-                pos, value = proto_type.deserialize(pos, message, obj_field.metadata['subtype'])  # ty: ignore[too-many-positional-arguments]
+            deserialize: Callable[..., tuple[int, Any]] = proto_type.deserialize
+            if 'subtype' in obj_field.metadata:
+                pos, value = deserialize(pos, message, obj_field.metadata['subtype'])
             else:
-                pos, value = proto_type.deserialize(pos, message)
+                pos, value = deserialize(pos, message)
 
             field_map[obj_field.name] = value
 
@@ -354,11 +432,11 @@ class ProtocolDataclass:
     @classmethod
     def _field_needs_deserialization(
         cls,
-        field: Field,
+        field: Field[Any],
         field_map: dict[str, Any],
         pos: int,
         message: bytes,
-    ):
+    ) -> bool:
 
         # For if_true and if_false we need to return only if the condition is
         # is false as we still want to check the 'optional' field
@@ -375,8 +453,8 @@ class ProtocolDataclass:
 
         return True
 
-    def _get_value_for_field(self, obj, fld: Field) -> Optional[Serializable]:
-        value = getattr(obj, fld.name)
+    def _get_value_for_field(self, fld: Field[Any]) -> Any | None:
+        value = getattr(self, fld.name)
 
         # Order of checking the metadata is important
         if 'optional' in fld.metadata:
@@ -384,45 +462,84 @@ class ProtocolDataclass:
                 return None
 
         if 'if_true' in fld.metadata:
-            other_value = getattr(obj, fld.metadata['if_true'])
+            other_value = getattr(self, fld.metadata['if_true'])
             return value if bool(other_value) else None
 
         if 'if_false' in fld.metadata:
-            other_value = getattr(obj, fld.metadata['if_false'])
+            other_value = getattr(self, fld.metadata['if_false'])
             return value if not bool(other_value) else None
 
         return value
 
 
-class MessageDataclass(ProtocolDataclass):
+class ProtocolDataclass(_FieldCodec):
+    """A collection of primitives that can be serialized or deserialized
+
+    Classes inheriting from this class should use the
+    ``@dataclass(order=True)`` decorator. The order needs to be kept as the
+    field definitions are evaluated during (de)serialization
+
+    Example definition:
+
+    .. code-block:: python
+
+        @dataclass(order=True)
+        class CustomDataclass(ProtocolDataclass):
+            username: str = field(metadata={'type': string})
+            password: str = field(metadata={'type': string})
+            has_privileges: bool = field(metadata={'type': boolean})
+    """
+
+    def serialize(self) -> bytes:
+        buffer = bytearray()
+        self.serialize_into(buffer)
+        return bytes(buffer)
+
+    def serialize_into(self, buffer: bytearray) -> None:
+        self._serialize_fields_into(buffer)
+
+    @classmethod
+    def deserialize(cls, pos: int, message: bytes) -> tuple[int, Self]:
+        return cls._deserialize_fields(pos, message)
+
+
+class MessageDataclass(_FieldCodec):
     """Message data class for which protocol messages should inherit from. This
-    takes all behaviour from the :class:`.ProtocolDataclass` class but adds:
+    takes the field handling from :class:`.ProtocolDataclass` but adds:
 
     * Prepending the message with length and MESSAGE_ID
     * Optionally the message data will (de)compressed
+
+    Unlike :meth:`.ProtocolDataclass.deserialize` the :meth:`deserialize` method
+    of a message returns the message and not the position
     """
 
     MESSAGE_ID: ClassVar[uint8 | uint32] = uint32(0x00)
+    COMPRESSED: ClassVar[bool] = False
+    """Whether the payload (everything after the message id) is zlib compressed
 
-    def serialize(self, compress: bool = False) -> bytes:
+    Messages with this flag set should be decoded off the event loop
+    """
+
+    def serialize(self, compress: bool | None = None) -> bytes:
         """Serializes the current `MessageDataClass` object and prepends the
         message length and ``MESSAGE_ID``
 
-        In case the message needs to be compressed just override this method
-        in the subclass and simply call the super method with ``compress=True``
-
-        :param compress: use gzip compression on the message contents
+        :param compress: use zlib compression on the message contents, the
+            default is the :attr:`COMPRESSED` flag of the class
         """
         buffer = bytearray()
         self.serialize_into(buffer, compress=compress)
         return bytes(buffer)
 
-    def serialize_into(self, buffer: bytearray, compress: bool = False):
+    def serialize_into(self, buffer: bytearray, compress: bool | None = None) -> None:
+        if compress is None:
+            compress = self.COMPRESSED
+
         message_id = self.MESSAGE_ID.serialize()
 
         message = bytearray()
-        # Parametered super call due to issue: https://github.com/python/cpython/issues/90562
-        super(MessageDataclass, self).serialize_into(message)
+        self._serialize_fields_into(message)
 
         if compress:
             message = bytearray(zlib.compress(message))
@@ -436,39 +553,68 @@ class MessageDataclass(ProtocolDataclass):
         cls,
         pos: int,
         message: bytes,
-        decompress: bool = False,
+        *,
+        max_decompressed: int = DEFAULT_MAX_DECOMPRESSED_SIZE,
     ) -> Self:
-        """Deserializes the passed ``message`` into an object of the current type
+        """Deserialize ``message`` into an object of the current type
 
-        In case the message needs to be decompressed just override this method
-        in the subclass and simply call the super method with
-        ``decompress=True``
-
-        :param decompress: use gzip decompression on the message contents
-        :raise ValueError: if the message_id found the data does not match the
-            ``MESSAGE_ID`` defined in the current class
+        :param max_decompressed: limit on the size of the inflated payload of a
+            compressed message
+        :raise ProtocolError: for anything wrong with the data: a length prefix
+            that does not match the data, a different message id, truncated or
+            otherwise invalid data, a payload that inflates to more than
+            ``max_decompressed``
         :return: an object of the current class
         """
+        try:
+            return cls._deserialize_message(pos, message, max_decompressed)
+        except ProtocolError:
+            raise
+        except (struct.error, UnicodeDecodeError, ValueError, IndexError, OSError, OverflowError, TypeError) as exc:
+            # TypeError: a field type that cannot hold the value read
+            raise MalformedMessageError(f"{cls.__qualname__} : invalid data : {exc}") from exc
+
+    @classmethod
+    def _deserialize_message(cls, pos: int, message: bytes, max_decompressed: int) -> Self:
         # Parse length and header
-        pos, _ = uint32.deserialize(pos, message)
+        pos, length = uint32.deserialize(pos, message)
+        if length != len(message) - pos:
+            raise MalformedMessageError(
+                f"{cls.__qualname__} : length prefix is {length} but the message has {len(message) - pos} more bytes"
+            )
+
         pos, message_id = type(cls.MESSAGE_ID).deserialize(pos, message)
         if message_id != cls.MESSAGE_ID:
-            raise ValueError(f"message id mismatch {message_id} != {cls.MESSAGE_ID}")
+            raise MalformedMessageError(f"message id mismatch {message_id} != {cls.MESSAGE_ID}")
 
-        # Parametered super call due to issue: https://github.com/python/cpython/issues/90562
-        if decompress:
-            message = zlib.decompress(message[pos:])
-            pos, obj = super(MessageDataclass, cls).deserialize(0, message)
-        else:
-            pos, obj = super(MessageDataclass, cls).deserialize(pos, message)
+        if cls.COMPRESSED:
+            message = decompress_limited(memoryview(message)[pos:], max_decompressed)
+            pos = 0
+
+        pos, obj = cls._deserialize_fields(pos, message)
 
         if pos < len(message):  # check if there's any unparsed bytes left
-            logger.warning("message has %d unparsed bytes : %r", len(message[pos:]), message)
+            logger.warning(
+                "%s : message has %d unparsed bytes : %r...",
+                cls.__qualname__,
+                len(message) - pos,
+                message[pos : pos + _UNPARSED_LOG_BYTES],
+            )
 
         return obj
 
 
+class Serializable(Protocol):
+    """What a field's ``type`` needs to implement to be written"""
+
+    def serialize(self) -> bytes: ...
+
+    def serialize_into(self, buffer: bytearray) -> None: ...
+
+
 _ATTR_STRUCT = struct.Struct('<II')
+
+T = TypeVar('T', bound=Deserializable)
 
 
 @dataclass(frozen=True, order=True, slots=True)
@@ -477,7 +623,7 @@ class Attribute(ProtocolDataclass):
     value: int = field(metadata={'type': uint32})
 
     @classmethod
-    def deserialize(cls, pos: int, message: bytes):
+    def deserialize(cls, pos: int, message: bytes) -> tuple[int, Self]:
         key, value = _ATTR_STRUCT.unpack_from(message, pos)
         obj = object.__new__(cls)
         object.__setattr__(obj, 'key', key)
@@ -487,7 +633,7 @@ class Attribute(ProtocolDataclass):
     def serialize(self) -> bytes:
         return _ATTR_STRUCT.pack(self.key, self.value)
 
-    def serialize_into(self, buffer: bytearray):
+    def serialize_into(self, buffer: bytearray) -> None:
         buffer.extend(_ATTR_STRUCT.pack(self.key, self.value))
 
 
@@ -533,7 +679,7 @@ class FileData(ProtocolDataclass):
     attributes: list[Attribute] = field(metadata={'type': array, 'subtype': Attribute})
 
     @classmethod
-    def deserialize(cls, pos: int, message: bytes):
+    def deserialize(cls, pos: int, message: bytes) -> tuple[int, Self]:
         pos, unknown = uint8.deserialize(pos, message)
         pos, filename = string.deserialize(pos, message)
         pos, filesize = uint64.deserialize(pos, message)
@@ -558,7 +704,7 @@ class FileData(ProtocolDataclass):
             + array(self.attributes).serialize(Attribute)
         )
 
-    def serialize_into(self, buffer: bytearray):
+    def serialize_into(self, buffer: bytearray) -> None:
         uint8(self.unknown).serialize_into(buffer)
         string(self.filename).serialize_into(buffer)
         uint64(self.filesize).serialize_into(buffer)
@@ -585,7 +731,7 @@ class DirectoryData(ProtocolDataclass):
     files: list[FileData] = field(metadata={'type': array, 'subtype': FileData})
 
     @classmethod
-    def deserialize(cls, pos: int, message: bytes):
+    def deserialize(cls, pos: int, message: bytes) -> tuple[int, Self]:
         pos, name = string.deserialize(pos, message)
         pos, files = array.deserialize(pos, message, element_type=FileData)
         return pos, cls(name, files)

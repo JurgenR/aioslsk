@@ -1,0 +1,20 @@
+{
+  "aioslsk": {
+    "Client": "class Client(object) init()",
+    "StrPath": "union(PathLike, str)",
+    "UserStatus": "enum(OFFLINE, AWAY, ONLINE)"
+  },
+  "aioslsk.config": {},
+  "aioslsk.errors": {},
+  "aioslsk.events": {},
+  "aioslsk.protocol": {
+    "DecompressedTooLargeError": "class DecompressedTooLargeError(LimitExceededError) init(limit: 'int') -> 'None'",
+    "ElementCountError": "class ElementCountError(MalformedMessageError) init(count: 'int', minimum_size: 'int', available: 'int') -> 'None'",
+    "FrameTooLargeError": "class FrameTooLargeError(LimitExceededError) init(length: 'int', limit: 'int', channel: 'str') -> 'None'",
+    "IncompleteFrameError": "class IncompleteFrameError(ProtocolError) init(expected: 'int', received: 'int') -> 'None'",
+    "LimitExceededError": "class LimitExceededError(ProtocolError)",
+    "MalformedMessageError": "class MalformedMessageError(ProtocolError)",
+    "ProtocolError": "class ProtocolError(Exception)",
+    "UnknownMessageError": "class UnknownMessageError(ProtocolError) init(message_id: 'int', channel: 'str', data: 'bytes' = b'') -> 'None'"
+  }
+}
