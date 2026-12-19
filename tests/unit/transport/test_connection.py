@@ -504,8 +504,11 @@ class TestCloseWithUnsentData:
     async def test_a_file_connection_drops_the_socket_too(self, clock: ManualClock):
         async with socket_pair() as (a, _):
             conn = file_connection(a, clock)
-            a.writer.write(b'x' * 50_000_000)
-            assert a.writer.transport.get_write_buffer_size()
+            # Many writes: one big write is handed to the OS in one go on Windows,
+            # and the later ones wait in the buffer behind the one in flight
+            for _ in range(100):
+                a.writer.write(b'x' * 500_000)
+            assert a.writer.transport.get_write_buffer_size() > 10**7
 
             await close_by_timeout(conn, clock)
 
