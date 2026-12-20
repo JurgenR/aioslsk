@@ -7,6 +7,7 @@ together with the services that read them
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import timedelta
 from .enums import ListenErrorMode, PeerConnectMode
 from .paths import StrPath, to_path
 
@@ -16,6 +17,8 @@ __all__ = [
     'LimitsConfig',
     'NetworkConfig',
     'Reconnect',
+    'RetryPolicy',
+    'TransferConfig',
 ]
 
 DEFAULT_SERVER_HOST: str = 'server.slsknet.org'
@@ -25,6 +28,8 @@ DEFAULT_OBFUSCATED_PORT: int = 60001
 MAX_PORT: int = 65535
 DEFAULT_RECONNECT_DELAY: float = 10.0
 DEFAULT_RECONNECT_MAX_DELAY: float = 600.0
+DEFAULT_INITIAL_BACKOFF: timedelta = timedelta(seconds=10)
+DEFAULT_MAX_BACKOFF: timedelta = timedelta(minutes=10)
 
 
 def _check_port(name: str, port: int | None) -> None:
@@ -103,6 +108,45 @@ class NetworkConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class RetryPolicy:
+    """When a transfer that failed is tried again
+
+    A transfer that fails for a reason that can pass (the peer could not be
+    reached, the connection dropped) waits in the queue and is tried again
+    after a delay that doubles with every failure, from ``initial_backoff`` up
+    to ``max_backoff``, and varies by 20% either way, but never goes above
+    ``max_backoff``. A try that moved at least one byte starts the count over
+    """
+
+    max_failures_without_progress: int | None = None
+    """The failures in a row, without a byte moving in between, after which
+    the transfer fails with ``ATTEMPTS_EXHAUSTED``. ``None`` retries without
+    end
+    """
+    initial_backoff: timedelta = DEFAULT_INITIAL_BACKOFF
+    max_backoff: timedelta = DEFAULT_MAX_BACKOFF
+
+    def __post_init__(self) -> None:
+        if self.max_failures_without_progress is not None and self.max_failures_without_progress < 1:
+            raise ValueError(
+                f"max_failures_without_progress must be at least 1 or None, got {self.max_failures_without_progress}"
+            )
+        if self.initial_backoff <= timedelta(0):
+            raise ValueError(f"initial_backoff must be above 0, got {self.initial_backoff}")
+        if self.max_backoff < self.initial_backoff:
+            raise ValueError(
+                f"max_backoff ({self.max_backoff}) cannot be below initial_backoff ({self.initial_backoff})"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class TransferConfig:
+    """Downloads and uploads"""
+
+    retry: RetryPolicy = field(default_factory=RetryPolicy)
+
+
+@dataclass(frozen=True, slots=True)
 class Config:
     """Everything a user would see as a setting
 
@@ -114,6 +158,7 @@ class Config:
     credentials: Credentials
     network: NetworkConfig = field(default_factory=NetworkConfig)
     data_dir: StrPath | None = None
+    transfers: TransferConfig = field(default_factory=TransferConfig)
 
     def __post_init__(self) -> None:
         if self.data_dir is not None:

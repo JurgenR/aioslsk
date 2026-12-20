@@ -7,7 +7,6 @@ were given out
 """
 
 import asyncio
-from dataclasses import replace
 
 from hypothesis import settings
 from hypothesis import strategies as st
@@ -19,47 +18,16 @@ from aioslsk._core.transfers.service import StaleTransferError, TransferService,
 from aioslsk._model.enums import TransferDirection, TransferFailure, TransferState
 from aioslsk._model.events import Event, TransferAdded, TransferRemoved, TransferStateChanged
 from aioslsk._model.transfers import FailureInfo
-from aioslsk._store.transfer_store import MAX_INTEGER, StoredTransfer, TransferStore
+from aioslsk._store.transfer_store import MAX_INTEGER
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.tasks import TaskScope
+from tests.unit.core.transfers.helpers import MemoryStore
 from tests.unit.core.transfers.test_record import ALLOWED
 
 S = TransferState
 USERS = ('alice', 'bob')
 FILES = ('@@a\\one.flac', '@@a\\two.flac', '@@b\\three.mp3')
 FAILURE = FailureInfo(TransferFailure.INTERRUPTED, None, 'gone')
-
-
-class MemoryStore:
-    """The part of the transfer store that the service uses, kept in a dict
-
-    Ids go up and are not given out again, as with ``AUTOINCREMENT``
-    """
-
-    def __init__(self) -> None:
-        self.rows: dict[int, StoredTransfer] = {}
-        self.last_id: int = 0
-
-    check = staticmethod(TransferStore.check)
-
-    async def insert(self, transfer: StoredTransfer) -> StoredTransfer:
-        self.last_id += 1
-        row = replace(transfer, id=self.last_id)
-        self.rows[row.id] = row
-        return row
-
-    async def load(self) -> list[StoredTransfer]:
-        return sorted(self.rows.values(), key=lambda row: row.id)
-
-    def put(self, transfer: StoredTransfer) -> None:
-        assert transfer.id in self.rows, "a transfer that is not stored was written"
-        self.rows[transfer.id] = transfer
-
-    def delete(self, transfer_id: int) -> None:
-        del self.rows[transfer_id]
-
-    async def write_through(self, transfer: StoredTransfer) -> None:
-        self.put(transfer)
 
 
 class TransferMachine(RuleBasedStateMachine):

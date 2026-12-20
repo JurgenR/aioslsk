@@ -638,3 +638,35 @@ def test_a_record_survives_the_trip_through_a_row() -> None:
 
     for name in record.__slots__:
         assert getattr(again, name) == getattr(record, name), name
+
+
+class TestAddedAndSetters:
+    async def test_added_is_emitted_after_the_event(self, store: TransferStore, clock: ManualClock, scope: TaskScope):
+        order: list[str] = []
+        service = TransferService(store, lambda event: order.append(type(event).__name__), clock, scope, strict=True)
+        service.added.connect(lambda record: order.append(f'added {record.id}'))
+
+        record = await service.add_download('alice', FILE)
+
+        assert order == ['TransferAdded', f'added {record.id}']
+
+    async def test_the_setters_change_the_record(self, store: TransferStore, clock: ManualClock, scope: TaskScope):
+        service = TransferService(store, lambda event: None, clock, scope, strict=True)
+        record = await service.add_download('alice', FILE)
+
+        service.set_partial(record, Path('/incomplete/x'), 100, 40)
+        service.add_progress(record, 10)
+
+        assert (record.incomplete_path, record.partial_size, record.bytes_transferred) == (
+            Path('/incomplete/x'),
+            100,
+            50,
+        )
+
+    async def test_a_record_that_is_gone_is_refused(self, store: TransferStore, clock: ManualClock, scope: TaskScope):
+        service = TransferService(store, lambda event: None, clock, scope, strict=True)
+        record = await service.add_download('alice', FILE)
+        service.remove(record)
+
+        with pytest.raises(StaleTransferError):
+            service.add_progress(record, 1)

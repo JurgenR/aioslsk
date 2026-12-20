@@ -531,6 +531,29 @@ class TestWriteThrough:
         assert writes.synchronous == [2, 2, 1]
         assert (await store.load())[0].partial_size == 2
 
+    async def test_a_failed_write_through_does_not_strand_the_ones_after_it(
+        self, database: Database, store: TransferStore, writes: Writes
+    ):
+        first, second = await store.insert(make()), await store.insert(make(remote_path='b'))
+        gate, blocker = await hold_writer(database)
+        writes.fail_next()
+        one = asyncio.ensure_future(store.write_through(replace(first, partial_size=1)))
+        two = asyncio.ensure_future(store.write_through(replace(second, partial_size=2)))
+        await let_the_loop_run()
+        gate.release.set()
+        await blocker
+
+        # Nobody flushes: each caller is answered by itself
+        with pytest.raises(StoreError):
+            await asyncio.wait_for(one, 5)
+        with pytest.raises(StoreError):
+            await asyncio.wait_for(two, 5)
+
+        # The changes were not thrown away, and are written with the next one
+        await store.flush()
+        rows = {t.remote_path: t.partial_size for t in await store.load()}
+        assert rows == {'@@a\\x.flac': 1, 'b': 2}
+
     async def test_what_was_committed_before_a_failure_is_answered(
         self, database: Database, store: TransferStore, writes: Writes
     ):
