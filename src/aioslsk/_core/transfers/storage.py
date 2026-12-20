@@ -187,6 +187,20 @@ class FileSystemDownloadStorage:
 
         return Path(config.directory) / INCOMPLETE_DIRECTORY
 
+    def _incomplete_directory_of(self, transfer: TransferSnapshot) -> Path:
+        """Where the partial file of a download goes: the folder of the
+        settings, or when there is no download directory, a folder next to
+        where the file is going
+        """
+        try:
+            return self.incomplete_directory()
+
+        except OSError:
+            if transfer.destination is None:
+                raise
+
+            return transfer.destination.parent / INCOMPLETE_DIRECTORY
+
     def _name(self, transfer: TransferSnapshot) -> str:
         prefix = f"{self._install_id}-{transfer.id}-"
         parts = split_remote_path(transfer.remote_path)
@@ -200,7 +214,7 @@ class FileSystemDownloadStorage:
     # Partial data
 
     async def open_partial(self, transfer: TransferSnapshot, size: int, *, resume: bool) -> PartialWriter:
-        directory = self.incomplete_directory()
+        directory = self._incomplete_directory_of(transfer)
         stored = transfer.incomplete_path
         path = stored if resume and stored is not None else directory / self._name(transfer)
         minimum = self._config().min_free_space
@@ -307,7 +321,7 @@ class FileSystemDownloadStorage:
         if record is not None:
             paths.append(Path(record.staging) if record.staging is not None else None)
         try:
-            paths.append(self.incomplete_directory() / self._name(transfer))
+            paths.append(self._incomplete_directory_of(transfer) / self._name(transfer))
         except OSError:
             pass
 

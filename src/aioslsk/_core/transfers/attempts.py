@@ -31,7 +31,7 @@ from ..._transport.errors import ConnectionLost
 from ..._util.clock import Clock
 from ..._util.tasks import ScopeClosedError, TaskScope, run_to_completion
 from ...protocol import messages as m
-from .record import ACTIVE, TransferRecord, snapshot_of
+from .record import ACTIVE, TransferRecord
 from .service import StaleTransferError, TransferService
 
 __all__ = [
@@ -174,6 +174,7 @@ class AttemptRegistry:
         self._per_user: Counter[str] = Counter()
         self._max_active: int | None = max_active
         self._max_per_user: int | None = max_per_user
+        self._closed: bool = False
 
     def __len__(self) -> int:
         return len(self._attempts)
@@ -185,8 +186,15 @@ class AttemptRegistry:
     def find(self, username: str, ticket: int) -> TransferAttempt | None:
         return self._attempts.get((username, ticket))
 
+    def close(self) -> None:
+        """No attempt starts any more, the ones that run are not touched"""
+        self._closed = True
+
     def has_room(self, username: str) -> bool:
         """Whether an attempt with ``username`` may start now"""
+        if self._closed:
+            return False
+
         if self._max_active is not None and len(self._attempts) >= self._max_active:
             return False
 
@@ -205,7 +213,7 @@ class AttemptRegistry:
         :return: the attempt, ``None`` if it did not start
         """
         key = (record.username, ticket)
-        if key in self._attempts or record.id in self._by_transfer:
+        if self._closed or key in self._attempts or record.id in self._by_transfer:
             return None
 
         attempt = TransferAttempt(
@@ -504,11 +512,11 @@ class AttemptRegistry:
         the storage really holds decides the offset
         """
         resume = record.partial_size == size
-        writer = await self._storage.open_partial(snapshot_of(record), size, resume=resume)
+        writer = await self._storage.open_partial(self._service.snapshot(record), size, resume=resume)
         if writer.offset > size:
             # Longer than the file: whatever it is, it is not the start of it
             await _close(writer)
-            writer = await self._storage.open_partial(snapshot_of(record), size, resume=False)
+            writer = await self._storage.open_partial(self._service.snapshot(record), size, resume=False)
 
         return writer
 

@@ -1,0 +1,333 @@
+"""Downloading through a client, from a peer that is scripted
+
+Two real clients log in to the mock server. One is the downloader under test,
+the other uploads what the test gives it, over the real connections
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+import hashlib
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+
+from aioslsk import Client, ClientState, Config, Credentials
+from aioslsk._core.transfers.memory import MemoryDownloadStorage
+from aioslsk._model.config import DownloadConfig, NetworkConfig, RetryPolicy, TransferConfig
+from aioslsk._model.enums import PeerConnectMode, TransferFailure, TransferState
+from aioslsk.errors import ClientStoppedError, InvalidTransferOperation, TransferFailedError, TransferRemovedError
+from aioslsk.events import TransferAdded, TransferEvent, TransferStateChanged
+from tests.e2e.mock.server import MockServer
+from tests.e2e.scripted_uploader import ScriptedUploader
+from tests.e2e.test_mock_server import free_port
+from tests.waiting import eventually, let_the_loop_run
+
+LOCALHOST = '127.0.0.1'
+FILE = '@@music\\Artist\\Album\\01 - Track.flac'
+DATA = bytes((i * 31 + i // 251) % 256 for i in range(300_000))
+DEADLINE = 30
+
+
+class StrictClient(Client):
+    _strict = True
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+@pytest_asyncio.fixture
+async def mock_server() -> AsyncIterator[tuple[MockServer, int]]:
+    port = free_port()
+    server = MockServer(hostname=LOCALHOST, ports={port})
+    await server.connect(start_serving=True)
+    yield server, port
+    await server.disconnect()
+
+
+class World:
+    def __init__(self, root: Path, port: int) -> None:
+        self.root = root
+        self.port = port
+        self.clients: list[Client] = []
+
+    def config(self, name: str, *, backoff: float = 0.05, root: bool = True) -> Config:
+        return Config(
+            Credentials(name, 'secret'),
+            NetworkConfig(
+                server_host=LOCALHOST,
+                server_port=self.port,
+                listening_port=0,
+                obfuscated_port=0,
+                upnp=False,
+                connect_mode=PeerConnectMode.FALLBACK,
+            ),
+            data_dir=self.root / f'data-{name}',
+            transfers=TransferConfig(
+                download=DownloadConfig(directory=self.root / 'downloads' if root else None, min_free_space=0),
+                retry=RetryPolicy(
+                    initial_backoff=timedelta(seconds=backoff), max_backoff=timedelta(seconds=max(backoff, 1))
+                ),
+            ),
+        )
+
+    async def start(self, name: str, **kwargs: object) -> StrictClient:
+        client = StrictClient(self.config(name), **kwargs)  # type: ignore[arg-type]
+        self.clients.append(client)
+        await client.start()
+        return client
+
+    async def uploader(self, **kwargs: object) -> ScriptedUploader:
+        client = await self.start('alice')
+        return ScriptedUploader(client, {FILE: DATA}, **kwargs)  # type: ignore[arg-type]
+
+    @property
+    def target(self) -> Path:
+        return self.root / 'downloads' / '01 - Track.flac'
+
+
+@pytest_asyncio.fixture
+async def world(tmp_path: Path, mock_server: tuple[MockServer, int]) -> AsyncIterator[World]:
+    world = World(tmp_path, mock_server[1])
+    yield world
+    for client in world.clients:
+        await client.stop()
+
+
+async def finished(transfer_wait: Awaitable[object]) -> object:
+    async with asyncio.timeout(DEADLINE):
+        return await transfer_wait
+
+
+class TestDownload:
+    async def test_a_download_arrives_whole(self, world: World):
+        alice = await world.uploader()
+        bob = await world.start('bob')
+
+        transfer = await bob.transfers.download('alice', FILE)
+        snapshot = await finished(transfer.wait())
+
+        assert snapshot.state is TransferState.COMPLETE  # type: ignore[attr-defined]
+        assert digest(world.target.read_bytes()) == digest(DATA)
+        assert snapshot.local_path == world.target  # type: ignore[attr-defined]
+        assert snapshot.destination == world.target  # type: ignore[attr-defined]
+        assert snapshot.bytes_transferred == len(DATA)  # type: ignore[attr-defined]
+        assert alice.queued == [FILE]
+        assert list((world.root / 'downloads' / '.incomplete').iterdir()) == []
+
+    async def test_the_events_tell_the_story(self, world: World):
+        await world.uploader()
+        bob = await world.start('bob')
+        events: list[TransferEvent] = []
+        bob.events.on(TransferEvent, events.append)
+
+        transfer = await bob.transfers.download('alice', FILE)
+        await finished(transfer.wait())
+        await eventually(
+            lambda: (
+                events
+                and getattr(events[-1], 'snapshot', None) is not None
+                and events[-1].snapshot.state is TransferState.COMPLETE
+            )
+        )  # type: ignore[attr-defined]
+
+        assert isinstance(events[0], TransferAdded)
+        states = [e.snapshot.state for e in events if isinstance(e, TransferStateChanged)]
+        assert states == [TransferState.CONNECTING, TransferState.TRANSFERRING, TransferState.COMPLETE]
+
+    async def test_a_download_that_exists_is_returned(self, world: World):
+        await world.uploader()
+        bob = await world.start('bob')
+
+        first = await bob.transfers.download('alice', FILE)
+        second = await bob.transfers.download('alice', FILE)
+
+        assert first == second
+        assert len({first, second}) == 1
+        assert bob.transfers.get(first.id) == first
+        assert bob.transfers.list() == [first]
+        await finished(first.wait())
+
+    async def test_a_refusal_fails_the_transfer(self, world: World):
+        await world.uploader(refuse='File not shared.')
+        bob = await world.start('bob')
+
+        transfer = await bob.transfers.download('alice', FILE)
+        snapshot = await finished(transfer.wait())
+
+        assert snapshot.state is TransferState.FAILED  # type: ignore[attr-defined]
+        assert snapshot.failure.reason is TransferFailure.FILE_NOT_SHARED  # type: ignore[attr-defined]
+        with pytest.raises(TransferFailedError) as caught:
+            await transfer.wait(raise_on_failure=True)
+        assert caught.value.failure.reason is TransferFailure.FILE_NOT_SHARED
+        assert caught.value.transfer_id == transfer.id
+
+    async def test_a_download_in_a_folder_and_under_a_name(self, world: World):
+        await world.uploader()
+        bob = await world.start('bob')
+
+        transfer = await bob.transfers.download('alice', FILE, directory='albums/one', filename='renamed.flac')
+        snapshot = await finished(transfer.wait())
+
+        expected = world.root / 'downloads' / 'albums' / 'one' / 'renamed.flac'
+        assert snapshot.local_path == expected  # type: ignore[attr-defined]
+        assert digest(expected.read_bytes()) == digest(DATA)
+
+    async def test_a_cut_connection_is_resumed(self, world: World):
+        alice = await world.uploader(cut_at=120_000)
+        bob = await world.start('bob')
+
+        transfer = await bob.transfers.download('alice', FILE)
+        snapshot = await finished(transfer.wait())
+
+        assert snapshot.state is TransferState.COMPLETE  # type: ignore[attr-defined]
+        assert digest(world.target.read_bytes()) == digest(DATA)
+        assert [offer.offset for offer in alice.offers] == [0, 120_000]
+
+
+class TestHandle:
+    async def test_a_removed_transfer_says_so(self, world: World):
+        await world.uploader()
+        bob = await world.start('bob')
+        transfer = await bob.transfers.download('alice', FILE, paused=True)
+        assert transfer.state is TransferState.PAUSED
+
+        await transfer.remove()
+
+        with pytest.raises(TransferRemovedError):
+            transfer.snapshot()
+        with pytest.raises(TransferRemovedError):
+            await transfer.wait()
+        assert bob.transfers.get(transfer.id) is None
+
+    async def test_a_completed_download_cannot_be_aborted_and_its_file_stays(self, world: World):
+        await world.uploader()
+        bob = await world.start('bob')
+        transfer = await bob.transfers.download('alice', FILE)
+        await finished(transfer.wait())
+
+        with pytest.raises(InvalidTransferOperation):
+            await transfer.abort()
+        await transfer.remove()
+
+        assert world.target.exists()
+
+    async def test_a_paused_download_does_not_start_until_it_is_resumed(self, world: World):
+        alice = await world.uploader()
+        bob = await world.start('bob')
+
+        transfer = await bob.transfers.download('alice', FILE, paused=True)
+        # Once the server told us that alice is online, a queued download would have been asked for
+        await eventually(lambda: bob._users.status('alice') is not None)
+        assert alice.queued == []
+        await transfer.resume()
+        snapshot = await finished(transfer.wait())
+
+        assert snapshot.state is TransferState.COMPLETE  # type: ignore[attr-defined]
+
+    async def test_a_stopped_client_refuses_and_a_handle_reads(self, world: World):
+        await world.uploader()
+        bob = await world.start('bob')
+        transfer = await bob.transfers.download('alice', FILE, paused=True)
+
+        await bob.stop()
+
+        assert transfer.state is TransferState.PAUSED
+        with pytest.raises(ClientStoppedError):
+            await transfer.resume()
+        with pytest.raises(ClientStoppedError):
+            await bob.transfers.download('alice', FILE)
+
+
+class TestRestart:
+    async def test_a_download_goes_on_after_the_client_started_again(self, world: World):
+        alice = await world.uploader(cut_at=120_000)
+        # A long delay: the cut download waits, so it is stopped while it waits
+        bob = StrictClient(world.config('bob', backoff=600))
+        world.clients.append(bob)
+        await bob.start()
+        transfer = await bob.transfers.download('alice', FILE)
+        await eventually(lambda: alice.offers and alice.offers[0].sent == 120_000)
+        await eventually(lambda: transfer.snapshot().retry.next_attempt_at is not None)  # type: ignore[union-attr]
+        assert transfer.state is TransferState.QUEUED
+        partial = transfer.snapshot().incomplete_path
+        assert partial is not None
+
+        await bob.stop()
+        await bob.start()
+
+        again = bob.transfers.get(transfer.id)
+        assert again == transfer
+        assert again is not None and again.state is TransferState.QUEUED
+        await again.pause()
+        await again.resume()
+        snapshot = await finished(again.wait())
+
+        assert snapshot.state is TransferState.COMPLETE  # type: ignore[attr-defined]
+        assert alice.offers[1].offset == 120_000
+        assert digest(world.target.read_bytes()) == digest(DATA)
+
+
+class TestWithoutADownloadDirectory:
+    async def test_an_absolute_destination_is_enough(self, world: World):
+        await world.uploader()
+        bob = StrictClient(world.config('bob', root=False))
+        world.clients.append(bob)
+        await bob.start()
+        music = world.root / 'music'
+
+        transfer = await bob.transfers.download('alice', FILE, directory=music)
+        assert transfer.snapshot().destination == music / '01 - Track.flac'
+        snapshot = await finished(transfer.wait())
+
+        assert snapshot.state is TransferState.COMPLETE  # type: ignore[attr-defined]
+        assert digest((music / '01 - Track.flac').read_bytes()) == digest(DATA)
+        assert list((music / '.incomplete').iterdir()) == []
+
+
+class GatedStorage(MemoryDownloadStorage):
+    """A storage whose discard waits to be let go"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reached = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def discard(self, transfer, log):  # type: ignore[no-untyped-def]
+        self.reached.set()
+        await self.release.wait()
+        await super().discard(transfer, log)
+
+
+class TestStopWhileTheApplicationIsBusy:
+    async def test_the_client_waits_for_an_abort_that_is_under_way(self, world: World):
+        storage = GatedStorage()
+        client = StrictClient(world.config('bob'), download_storage=storage)
+        world.clients.append(client)
+        await client.start()
+        transfer = await client.transfers.download('alice', FILE, paused=True)
+
+        aborting = asyncio.ensure_future(transfer.abort())
+        await eventually(lambda: storage.reached.is_set() or aborting.done())
+        stopping = asyncio.ensure_future(client.stop())
+        await let_the_loop_run(200)
+        assert not stopping.done()
+
+        storage.release.set()
+        await aborting
+        await stopping
+
+        assert transfer.state is TransferState.ABORTED
+        assert client.state is ClientState.STOPPED
+
+    async def test_an_operation_after_stop_is_refused(self, world: World):
+        client = await world.start('bob')
+        transfer = await client.transfers.download('alice', FILE, paused=True)
+        await client.stop()
+
+        with pytest.raises(ClientStoppedError):
+            await transfer.abort()

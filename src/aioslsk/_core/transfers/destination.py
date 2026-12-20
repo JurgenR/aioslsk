@@ -121,14 +121,12 @@ class DestinationPlanner:
         after the whole file came in. Names only, nothing is looked up
         """
         try:
-            root = self.download_directory()
+            self._directory_of(plan)
         except OSError:
             return  # there is nothing to compare with yet, ``target()`` asks again
 
-        self._directory_of(plan, root)
-
     def _directory(self, directory: StrPath) -> str:
-        path = to_path(directory)
+        path = _as_path(directory, "directory")
         if path.is_absolute():
             return str(path)
 
@@ -143,7 +141,7 @@ class DestinationPlanner:
 
     def _from_policy(self, policy: DestinationPolicy, request: DestinationRequest) -> tuple[str, str | None]:
         result: Destination = policy(request)
-        path = to_path(result.directory)
+        path = _as_path(result.directory, "directory of the policy")
         if path.is_absolute():
             raise UnsafeDownloadPathError(str(path), "a policy gives a directory below the download directory")
 
@@ -206,11 +204,12 @@ class DestinationPlanner:
 
         return self.download_directory() / '.incomplete'
 
-    def _directory_of(self, plan: PlannedDestination, root: Path) -> Path:
+    def _directory_of(self, plan: PlannedDestination) -> Path:
         override = None if plan.directory_override is None else Path(plan.directory_override)
         if override is not None and override.is_absolute():
             return override  # the application chose it, it is not inside anything
 
+        root = self.download_directory()
         relative = plan.directory_override if plan.directory_override is not None else plan.layout_dir
         names = [part for part in relative.split(LAYOUT_SEPARATOR) if part]
         if any(os.path.splitdrive(name)[0] for name in names):
@@ -226,15 +225,13 @@ class DestinationPlanner:
         """The path a download is put at, before a number is added when the
         name is taken
 
-        :raise OSError: there is no download directory
+        :raise OSError: the plan is relative and there is no download directory
         :raise UnsafeDownloadPathError: the result leaves the download
             directory, which a stored plan cannot do unless the file was
             changed
         """
         config = self._config()
-        root = self.download_directory()
-
-        directory = self._directory_of(plan, root)
+        directory = self._directory_of(plan)
         if plan.filename_override is not None:
             name = plan.filename_override
         else:
@@ -242,3 +239,14 @@ class DestinationPlanner:
             name = remote_parts[-1] if remote_parts else ''
 
         return directory / sanitize_path_component(name, portable=config.portable_filenames, reserve=NAME_RESERVE)
+
+
+def _as_path(value: StrPath, what: str) -> Path:
+    """The path of a directory that a caller or a policy gave
+
+    :raise UnsafeDownloadPathError: it cannot be a path, it has a NUL in it
+    """
+    if '\0' in os.fspath(value):
+        raise UnsafeDownloadPathError(os.fspath(value), f"the {what} has a NUL in it")
+
+    return to_path(value)

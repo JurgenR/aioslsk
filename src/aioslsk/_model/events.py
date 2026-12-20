@@ -98,7 +98,9 @@ class TransferStateChanged(TransferEvent):
 
 @dataclass(frozen=True, slots=True)
 class TransfersProgressed(TransferEvent):
-    """Transfers that moved bytes since the last event, newest first"""
+    """The transfers that moved bytes since the last event, in the order that
+    they were created
+    """
 
     updates: tuple[TransferSnapshot, ...]
 

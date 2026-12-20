@@ -45,6 +45,11 @@ class Changed(Event):
     key: int
 
 
+@dataclass(frozen=True, slots=True)
+class Batch(Event):
+    keys: tuple[int, ...]
+
+
 @pytest.fixture
 def bus(clock: ManualClock) -> EventBus:
     bus = EventBus(clock, strict=True)
@@ -486,6 +491,30 @@ class TestCoalescing:
             received = [await anext(stream) for _ in range(2)]
 
         assert received == [Progress(1, 2), Changed(2)]
+
+    async def test_a_merge_keeps_what_the_replaced_event_held(self, bus: EventBus, events: Events):
+        bus.set_subject(Batch, lambda event: 'batch')
+        bus.set_coalescing(Batch)
+        bus.set_merge(Batch, lambda old, new: Batch(tuple(sorted({*old.keys, *new.keys}))))  # type: ignore[attr-defined]
+        async with events.stream(Batch, overflow=OverflowPolicy.COALESCE) as stream:
+            bus.publish(Batch((1, 2)))
+            bus.publish(Batch((2, 3)))
+
+            assert await anext(stream) == Batch((1, 2, 3))
+
+    async def test_a_merge_does_not_cross_a_change_of_the_subject(self, bus: EventBus, events: Events):
+        bus.set_subject(Batch, lambda event: 'batch')
+        bus.set_subject(Changed, lambda event: 'batch')
+        bus.set_coalescing(Batch)
+        bus.set_merge(Batch, lambda old, new: Batch(tuple(sorted({*old.keys, *new.keys}))))  # type: ignore[attr-defined]
+        async with events.stream(Batch, Changed, overflow=OverflowPolicy.COALESCE) as stream:
+            bus.publish(Batch((1,)))
+            bus.publish(Changed(1))
+            bus.publish(Batch((2,)))
+
+            received = [await anext(stream) for _ in range(3)]
+
+        assert received == [Batch((1,)), Changed(1), Batch((2,))]
 
     async def test_a_taken_event_is_not_replaced(self, bus: EventBus, events: Events):
         async with events.stream(Progress, overflow=OverflowPolicy.COALESCE) as stream:

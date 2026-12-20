@@ -4,17 +4,24 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .transfers import FailureInfo
+from .types import TransferId
+
 __all__ = [
     'AioSlskError',
     'AuthenticationError',
     'ClientStoppedError',
     'DataDirLockedError',
+    'InvalidTransferOperation',
     'ListenError',
     'PeerError',
     'RequestTimeoutError',
     'StoreError',
     'StoreVersionError',
     'SubscriptionOverflowError',
+    'TransferError',
+    'TransferFailedError',
+    'TransferRemovedError',
     'UnsafeDownloadPathError',
 ]
 
@@ -103,3 +110,42 @@ class UnsafeDownloadPathError(AioSlskError):
         super().__init__(f"unsafe download path {path!r} : {reason}")
         self.path: str = path
         self.reason: str = reason
+
+
+class TransferError(AioSlskError):
+    """Base class of the errors about one transfer
+
+    :param transfer_id: the transfer that it is about
+    """
+
+    def __init__(self, transfer_id: TransferId, message: str) -> None:
+        super().__init__(message)
+        self.transfer_id: TransferId = transfer_id
+
+
+class TransferFailedError(TransferError):
+    """The transfer ended as ``FAILED``, from ``wait(raise_on_failure=True)``
+
+    :param failure: why it failed
+    """
+
+    def __init__(self, transfer_id: TransferId, failure: FailureInfo) -> None:
+        detail = f" : {failure.message}" if failure.message else ''
+        super().__init__(transfer_id, f"transfer {transfer_id} failed ({failure.reason.value}){detail}")
+        self.failure: FailureInfo = failure
+
+
+class TransferRemovedError(TransferError):
+    """The transfer was removed, or the handle belongs to another database"""
+
+    def __init__(self, transfer_id: TransferId) -> None:
+        super().__init__(transfer_id, f"transfer {transfer_id} was removed")
+
+
+class InvalidTransferOperation(TransferError):
+    """The transfer is in a state, or is of a direction, that does not allow
+    what was asked, for example aborting a download that is ``COMPLETE``
+    """
+
+    def __init__(self, transfer_id: TransferId, message: str) -> None:
+        super().__init__(transfer_id, message)

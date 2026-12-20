@@ -304,3 +304,11 @@ class TestRefusedWhenQueued:
     def test_a_directory_on_a_drive_is_refused_at_once(self, root: Path):
         with pytest.raises(UnsafeDownloadPathError):
             planner(root).plan('alice', REMOTE, directory='C:music')
+
+
+class TestNulBeforeExpansion:
+    def test_a_nul_after_a_tilde_is_refused(self, root: Path):
+        with pytest.raises(UnsafeDownloadPathError):
+            planner(root).plan('alice', REMOTE, directory='~\0')
+        with pytest.raises(UnsafeDownloadPathError):
+            planner(root, policy=lambda request: Destination('~\0')).plan('alice', REMOTE)

@@ -50,6 +50,7 @@ E = TypeVar('E', bound=Event)
 Callback = Callable[[E], Awaitable[None] | None]
 Predicate = Callable[[E], bool]
 Subject = Callable[[Event], Hashable]
+Merge = Callable[[Event, Event], Event]
 
 
 @dataclass(slots=True)
@@ -148,7 +149,7 @@ class _QueuedSubscription(_Subscription):
             if previous is not None and previous.coalescing and type(previous.event) is type(event):
                 # Nothing about this subject was queued after it, so replacing
                 # keeps the order of everything that concerns the subject
-                previous.event = event
+                previous.event = self._bus.merged(previous.event, event)
                 return
 
         if len(self._entries) >= self.maxsize and not self._make_room():
@@ -353,6 +354,7 @@ class EventBus:
         self._mro: dict[type[Event], tuple[type[Event], ...]] = {}
         self._subjects: dict[type[Event], Subject] = {}
         self._coalescing: set[type[Event]] = set()
+        self._merges: dict[type[Event], Merge] = {}
         self._closing: bool = False
         self._runners: set[asyncio.Task[None]] = set()
         """The tasks that are calling callbacks"""
@@ -377,6 +379,19 @@ class EventBus:
         the same subject, for subscriptions that coalesce
         """
         self._coalescing.update(event_types)
+
+    def set_merge(self, event_type: type[Event], merge: Merge) -> None:
+        """Make an event that replaces a queued one of its class the sum of
+        both, ``merge(queued, new)``, instead of only the new one. For an
+        event that carries more than one subject, such as a batch of
+        progress updates
+        """
+        self._merges[event_type] = merge
+
+    def merged(self, queued: Event, new: Event) -> Event:
+        """What replaces ``queued`` when ``new`` takes its place"""
+        merge = self._merges.get(type(new))
+        return new if merge is None else merge(queued, new)
 
     def publish(self, event: Event) -> None:
         """Queue ``event`` with every subscription that listens to it
