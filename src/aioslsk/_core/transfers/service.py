@@ -13,9 +13,9 @@ from datetime import datetime, timezone
 import logging
 from pathlib import Path
 
-from ..._model.enums import TransferDirection, TransferState
+from ..._model.enums import AttemptStep, TransferDirection, TransferState
 from ..._model.events import Event, TransferAdded, TransferRemoved, TransferStateChanged
-from ..._model.transfers import FailureInfo, RetryInfo, TransferSnapshot
+from ..._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnapshot
 from ..._model.types import TransferId
 from ..._store.transfer_store import MAX_INTEGER, StoredTransfer, TransferStore
 from ..._util.clock import Clock
@@ -155,6 +155,8 @@ class TransferService:
         """A transfer went from a state to another, after the event is
         published. For the parts that react: requester, attempts, storage
         """
+        self.added: Signal[[TransferRecord]] = Signal('transfers.added', strict=strict)
+        """A transfer was created, after the event is published"""
         self.removed: Signal[[TransferRecord]] = Signal('transfers.removed', strict=strict)
         """A transfer was forgotten, the record is marked as removed"""
 
@@ -244,6 +246,7 @@ class TransferService:
             record.id = TransferId(stored.id)
             self._register(record)
             self._publish(TransferAdded(snapshot_of(record)))
+            self.added.emit(record)
 
         except BaseException as exc:
             self._settle(key, result, error=exc)
@@ -358,6 +361,36 @@ class TransferService:
             raise ValueError(f"size {size} cannot be stored")
 
         record.size = size
+
+    def set_step(self, record: TransferRecord, step: AttemptStep | None) -> None:
+        """Set the step of the try that is in progress, shown in the snapshot"""
+        self._require_owned(record)
+        record.step = step
+
+    def set_partial(self, record: TransferRecord, incomplete_path: Path | None, size: int, received: int) -> None:
+        """Set the identity of the partial data: where it is, the size of the
+        file it belongs to and how much of it there is. Store it with
+        :meth:`save_durable` before the first byte is written to it
+        """
+        self._require_owned(record)
+        record.incomplete_path = incomplete_path
+        record.partial_size = size
+        record.bytes_transferred = received
+
+    def add_progress(self, record: TransferRecord, count: int) -> None:
+        """Count bytes that were received and written. Not stored"""
+        self._require_owned(record)
+        record.bytes_transferred += count
+
+    def set_queue(self, record: TransferRecord, queue: QueueInfo | None) -> None:
+        """Set where the transfer waits and for what, not stored"""
+        self._require_owned(record)
+        record.queue = queue
+
+    def set_retry(self, record: TransferRecord, retry: RetryInfo) -> None:
+        """Set the retry accounting, it is stored with the next change"""
+        self._require_owned(record)
+        record.retry = retry
 
     def save(self, record: TransferRecord) -> None:
         """Store what changed of a record that is not its state

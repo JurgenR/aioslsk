@@ -381,6 +381,11 @@ class TransferStore:
             for waiter in error.waiters:
                 if not waiter.done():
                     waiter.set_exception(_translated(error.cause))
+
+            # What was asked after the failed change waits for a job that is
+            # not scheduled: the changes stay queued, and are written with the
+            # next change, but nobody may wait for them
+            self._fail_waiters(error.cause)
             return
 
         # The job did not run: the writer died or was closed. Nothing will

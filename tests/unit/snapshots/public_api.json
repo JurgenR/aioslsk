@@ -12,20 +12,22 @@
     "Client.stop": "async def(self) -> 'None'",
     "Client.update_config": "async def(self, config: 'Config') -> 'None'",
     "ClientState": "enum(STOPPED, CONNECTING, LOGGING_IN, READY, RECONNECTING, DISCONNECTED, STOPPING)",
-    "Config": "class Config(object) init(credentials: 'Credentials', network: 'NetworkConfig' = <factory>, data_dir: 'StrPath | None' = None) -> None",
+    "Config": "class Config(object) init(credentials: 'Credentials', network: 'NetworkConfig' = <factory>, data_dir: 'StrPath | None' = None, transfers: 'TransferConfig' = <factory>) -> None",
     "Credentials": "class Credentials(object) init(username: 'str', password: 'str') -> None",
     "StateReason": "enum(REQUESTED, KICKED, REFUSED, AUTHENTICATION_FAILED, CONNECTION_LOST, INTERNAL_ERROR, STOP_INCOMPLETE)",
     "StrPath": "union(PathLike, str)",
     "UserStatus": "enum(OFFLINE, AWAY, ONLINE)"
   },
   "aioslsk.config": {
-    "Config": "class Config(object) init(credentials: 'Credentials', network: 'NetworkConfig' = <factory>, data_dir: 'StrPath | None' = None) -> None",
+    "Config": "class Config(object) init(credentials: 'Credentials', network: 'NetworkConfig' = <factory>, data_dir: 'StrPath | None' = None, transfers: 'TransferConfig' = <factory>) -> None",
     "Credentials": "class Credentials(object) init(username: 'str', password: 'str') -> None",
     "LimitsConfig": "class LimitsConfig(object) init(upload_kbps: 'int' = 0, download_kbps: 'int' = 0) -> None",
     "ListenErrorMode": "enum(ALL, ANY, CLEAR)",
     "NetworkConfig": "class NetworkConfig(object) init(server_host: 'str' = 'server.slsknet.org', server_port: 'int' = 2416, listening_port: 'int | None' = 60000, obfuscated_port: 'int | None' = 60001, listen_error_mode: 'ListenErrorMode' = <ListenErrorMode.CLEAR: 'clear'>, upnp: 'bool' = True, connect_mode: 'PeerConnectMode' = <PeerConnectMode.RACE: 'race'>, obfuscate: 'bool' = False, limits: 'LimitsConfig' = <factory>, reconnect: 'Reconnect' = <factory>) -> None",
     "PeerConnectMode": "enum(FALLBACK, RACE)",
-    "Reconnect": "class Reconnect(object) init(enabled: 'bool' = True, initial_delay: 'float' = 10.0, max_delay: 'float' = 600.0) -> None"
+    "Reconnect": "class Reconnect(object) init(enabled: 'bool' = True, initial_delay: 'float' = 10.0, max_delay: 'float' = 600.0) -> None",
+    "RetryPolicy": "class RetryPolicy(object) init(max_failures_without_progress: 'int | None' = None, initial_backoff: 'timedelta' = datetime.timedelta(seconds=10), max_backoff: 'timedelta' = datetime.timedelta(seconds=600)) -> None",
+    "TransferConfig": "class TransferConfig(object) init(retry: 'RetryPolicy' = <factory>) -> None"
   },
   "aioslsk.errors": {
     "AioSlskError": "class AioSlskError(Exception)",
