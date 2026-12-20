@@ -165,9 +165,9 @@ class TestPolicy:
         assert plan.layout_dir == 'x'
 
     def test_what_the_policy_gives_is_not_sanitised(self, root: Path):
-        plan = planner(root, policy=lambda request: Destination('a:b')).plan('alice', REMOTE)
+        plan = planner(root, policy=lambda request: Destination('a?b')).plan('alice', REMOTE)
 
-        assert plan.layout_dir == 'a:b'
+        assert plan.layout_dir == 'a?b'
 
     @pytest.mark.parametrize('directory', ['..', 'a/../..', '../x'])
     def test_a_policy_cannot_leave_the_root(self, root: Path, directory: str):

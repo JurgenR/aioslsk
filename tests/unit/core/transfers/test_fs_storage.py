@@ -2,6 +2,7 @@
 
 import asyncio
 import errno
+import json
 import logging
 import os
 import threading
@@ -373,9 +374,15 @@ class TestDiscard:
         staging = tmp_path / 'target' / f'.{INSTALL}-1.tmp'
         staging.parent.mkdir()
         staging.write_bytes(b'copy')
-        record = (
-            '{"expected_size": 4, "phase": "STAGED", "source": "x", "staging": "%s", "strategy": "link",'
-            ' "target": null}' % staging
+        record = json.dumps(
+            {
+                'expected_size': 4,
+                'phase': 'STAGED',
+                'source': 'x',
+                'staging': str(staging),
+                'strategy': 'link',
+                'target': None,
+            }
         )
         log = FakeLog(record)
 

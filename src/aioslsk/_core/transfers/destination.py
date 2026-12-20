@@ -71,6 +71,9 @@ def _relative_parts(text: str, what: str) -> list[str]:
     if any('\0' in part for part in parts):
         raise UnsafeDownloadPathError(text, f"the {what} has a NUL in a name")
 
+    if any(os.path.splitdrive(part)[0] for part in parts):
+        raise UnsafeDownloadPathError(text, f"the {what} has a drive in it")
+
     return parts
 
 
@@ -129,7 +132,7 @@ class DestinationPlanner:
         if path.is_absolute():
             return str(path)
 
-        parts = _relative_parts(str(path), "directory")
+        parts = _relative_parts(os.fspath(directory), "directory")
         return LAYOUT_SEPARATOR.join(parts)
 
     def _layout(self, username: str, remote_path: str, size: int | None) -> tuple[str, str | None]:
@@ -144,7 +147,7 @@ class DestinationPlanner:
         if path.is_absolute():
             raise UnsafeDownloadPathError(str(path), "a policy gives a directory below the download directory")
 
-        parts = _relative_parts(str(path), "directory of the policy")
+        parts = _relative_parts(os.fspath(result.directory), "directory of the policy")
         filename = result.filename
         if filename is not None and (filename in ('', '.', '..') or any(c in filename for c in '/\\\0')):
             raise UnsafeDownloadPathError(filename, "the file name of the policy is not one name")
@@ -209,7 +212,11 @@ class DestinationPlanner:
             return override  # the application chose it, it is not inside anything
 
         relative = plan.directory_override if plan.directory_override is not None else plan.layout_dir
-        directory = root.joinpath(*[part for part in relative.split(LAYOUT_SEPARATOR) if part])
+        names = [part for part in relative.split(LAYOUT_SEPARATOR) if part]
+        if any(os.path.splitdrive(name)[0] for name in names):
+            raise UnsafeDownloadPathError(relative, "the directory has a drive in it")
+
+        directory = root.joinpath(*names)
         if not is_inside(directory, root):
             raise UnsafeDownloadPathError(str(directory), "the directory is not inside the download directory")
 

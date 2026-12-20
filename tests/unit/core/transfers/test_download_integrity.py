@@ -5,7 +5,9 @@ import errno
 import hashlib
 from pathlib import Path
 import struct
+import sys
 
+import pytest
 import pytest_asyncio
 
 from aioslsk._core.transfers.attempts import AttemptOutcome, AttemptRegistry, OutcomeKind
@@ -251,6 +253,7 @@ class TestFaults:
         assert outcome.kind is OutcomeKind.COMPLETED
         assert digest(w.target.read_bytes()) == digest(DATA)
 
+    @pytest.mark.skipif(sys.platform == 'win32', reason="Windows does not delete a file that is open")
     async def test_a_partial_file_that_was_deleted_during_the_download(self, w: World):
         record = await w.service.add_download('alice', FILE)
         async with socket_pair() as (ours, theirs):

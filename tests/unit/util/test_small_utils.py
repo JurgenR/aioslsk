@@ -1,5 +1,6 @@
 import os
 from pathlib import Path, PurePosixPath
+import sys
 
 import pytest
 
@@ -49,6 +50,7 @@ class TestToPath:
 
         assert to_path('~/Music') == tmp_path / 'Music'
 
+    @pytest.mark.skipif(sys.platform == 'win32', reason="Windows swaps the name in the home folder")
     def test_a_tilde_that_cannot_be_expanded_is_left_as_written(self):
         # No such user: the path is a folder with an odd name
         assert to_path('~no-such-user-0/x') == Path('~no-such-user-0/x')
