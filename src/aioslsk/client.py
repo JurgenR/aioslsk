@@ -2,8 +2,8 @@
 
 Everything is built here and nothing does I/O until :meth:`Client.start`. The
 services that use the connections come with later phases, for now the client
-goes as far as logging in, staying logged in and accepting and making peer
-connections
+goes as far as logging in, staying logged in, accepting and making peer
+connections and downloading
 """
 
 from __future__ import annotations
@@ -18,10 +18,18 @@ from typing import ClassVar, Self
 
 from ._api.bus import EventBus, Events
 from ._api.config_holder import ConfigHolder
+from ._api.transfers import Transfers as TransfersApi
 from ._core.session import Session
+from ._core.transfers.component import Transfers
+from ._core.transfers.progress import merge_progress
+from ._core.transfers.storage import FileSystemDownloadStorage
+from ._core.users.registry import UserRegistry
 from ._model.config import Config
 from ._model.enums import ClientState, StateReason
 from ._model.errors import ClientStoppedError
+from ._model.events import TransferEvent, TransfersProgressed
+from ._model.hooks import DestinationPolicy
+from ._model.storage import DownloadStorage
 from ._store.db import Database
 from ._store.transfer_store import TransferStore
 from ._transport.connector import PeerConnector
@@ -43,6 +51,10 @@ logger = logging.getLogger(__name__)
 
 STARTUP_TIMEOUT: float = 5
 """Seconds that :meth:`Client.stop` gives a start that is in progress to end"""
+TRANSFERS_TIMEOUT: float = 5
+"""Seconds that :meth:`Client.stop` gives the tries that run to end and their
+transfers to be queued again
+"""
 LISTENER_TIMEOUT: float = 5
 """Seconds that :meth:`Client.stop` waits for the listening ports to close"""
 POOL_TIMEOUT: float = 5
@@ -56,6 +68,10 @@ cancelled
 TASKS_MARGIN: float = 1
 """Seconds that the step of the tasks is given on top of the above, for what
 cancelling takes
+"""
+FILES_TIMEOUT: float = 5
+"""Seconds that :meth:`Client.stop` waits for the download storage to close,
+which waits for the tasks that own a file
 """
 STORE_TIMEOUT: float = 5
 """Seconds that :meth:`Client.stop` waits for the database to close, which
@@ -81,12 +97,24 @@ class Client:
     stopped
 
     :param config: the configuration, change it with :meth:`update_config`
+    :param destination_policy: decides where a download goes, in place of the
+        layout of the settings. Hooks are code, so they are not in ``Config``
+    :param download_storage: where the bytes of downloads go, the default
+        keeps files. The client does not close a storage that it was given
     """
 
     _strict: ClassVar[bool] = False
     """Raise what is only logged otherwise, tests switch this on"""
 
-    def __init__(self, config: Config) -> None:
+    def __init__(
+        self,
+        config: Config,
+        *,
+        destination_policy: DestinationPolicy | None = None,
+        download_storage: DownloadStorage | None = None,
+    ) -> None:
+        self._destination_policy: DestinationPolicy | None = destination_policy
+        self._download_storage: DownloadStorage | None = download_storage
         self._clock: Clock = self._make_clock()
         self._bus: EventBus = EventBus(self._clock, strict=self._strict)
         self._events: Events = Events(self._bus)
@@ -94,6 +122,18 @@ class Client:
         self._starting: bool = False
         self._startup: asyncio.Task[Exception | None] | None = None
         self._stop_reason: StateReason | None = None
+        self._transfers: Transfers | None = None
+        """The transfers of the run that started last, they stay for the handles
+        to read after the client stopped
+        """
+        self._store_id: str = ''
+        self._owned_storage: FileSystemDownloadStorage | None = None
+        self._transfers_api: TransfersApi = TransfersApi(self._current_transfers, self._is_running)
+        # Progress of transfers is merged in the queues that coalesce, and
+        # nothing about a transfer overtakes another event about transfers
+        self._bus.set_subject(TransferEvent, lambda event: 'transfers')
+        self._bus.set_coalescing(TransfersProgressed)
+        self._bus.set_merge(TransfersProgressed, merge_progress)
         self._build()
 
     def _make_clock(self) -> Clock:
@@ -141,6 +181,7 @@ class Client:
             network, self._connector, self._link, self._scope.child('listener'), self._clock
         )
         self._pool: PeerPool = PeerPool(self._connector, self._router, self._requests, self._scope.child('pool'))
+        self._users: UserRegistry = UserRegistry(self._link, strict=self._strict)
         self._session: Session = Session(
             self._link,
             self._listener,
@@ -154,6 +195,8 @@ class Client:
 
         self._connector.register_handlers(self._router)
         self._session.register_handlers(self._router)
+        self._users.register_handlers(self._router)
+        self._session.participants.append(self._users)
         self._connector.set_acceptor(PeerKind.PEER, self._pool.adopt)
         self._link.closed.connect(self._session.on_server_closed)
         self._holder.set_hooks([self._limits])
@@ -174,6 +217,17 @@ class Client:
     def events(self) -> Events:
         """Subscriptions to what happens, see :class:`.Events`"""
         return self._events
+
+    @property
+    def transfers(self) -> TransfersApi:
+        """Downloads, and the transfers that exist"""
+        return self._transfers_api
+
+    def _is_running(self) -> bool:
+        return self.state not in (ClientState.STOPPED, ClientState.STOPPING)
+
+    def _current_transfers(self) -> tuple[Transfers, str] | None:
+        return None if self._transfers is None else (self._transfers, self._store_id)
 
     async def update_config(self, config: Config) -> None:
         """Replace the configuration
@@ -243,6 +297,7 @@ class Client:
         """The steps of :meth:`start`, the failure is the result"""
         try:
             await self._database.open()
+            await self._open_transfers()
             await self._listener.bind()
             await self._session.connect()
             await self._session.login()
@@ -251,6 +306,52 @@ class Client:
             return exc
 
         return None
+
+    async def _open_transfers(self) -> None:
+        """Build the transfers, wire them and bring them up to date with the
+        database, before anything can start a try
+
+        This is the only place with all the wiring of the transfers. It runs
+        after the database opened because the files of the partial downloads
+        carry the id of this installation
+        """
+        storage = self._download_storage
+        if storage is None:
+            effective = self._holder.effective.select(lambda c: c.transfers.download)
+            self._owned_storage = default = FileSystemDownloadStorage(effective, self._database.install_id)
+            storage = default
+
+        transfers = Transfers(
+            self._transfer_store,
+            self._bus.publish,
+            self._clock,
+            self._scope.child('transfers'),
+            self._holder.effective.select(lambda c: c.transfers),
+            self._users,
+            self._pool,
+            self._requests,
+            storage,
+            self._destination_policy,
+            strict=self._strict,
+        )
+        service = transfers.service
+        # The attempts first: a transfer that leaves the active states ends
+        # its try before the requester decides what is next
+        service.changed.connect(transfers.attempts.on_changed)
+        service.changed.connect(transfers.requester.on_changed)
+        service.changed.connect(transfers.on_changed)
+        service.added.connect(transfers.requester.on_added)
+        service.removed.connect(transfers.attempts.on_removed)
+        service.removed.connect(transfers.requester.on_removed)
+        service.removed.connect(transfers.on_removed)
+        self._users.status_changed.connect(transfers.requester.on_user_status)
+        self._connector.set_acceptor(PeerKind.FILE, transfers.attempts.accept_file_connection)
+        transfers.register_handlers(self._router)
+        self._session.participants.append(transfers.requester)
+
+        self._transfers = transfers
+        self._store_id = self._database.store_id
+        await transfers.start()
 
     def _require_previous_run_finished(self) -> None:
         """Refuse to start while anything of the previous run is busy: it
@@ -346,6 +447,9 @@ class Client:
         try:
             # The start first, or it opens what the next steps are closing
             await self._step('the start', self._cancel_start, STARTUP_TIMEOUT, failures)
+            # The tries first: a connection that is closed under a try counts
+            # as a failure of it
+            await self._step('the transfers', self._stop_transfers, TRANSFERS_TIMEOUT, failures)
             # Nothing new comes in, then what is there is closed, then what runs
             await self._step('the listener', self._listener.close, LISTENER_TIMEOUT, failures)
             await self._step('the peer pool', self._pool.close, POOL_TIMEOUT, failures)
@@ -354,6 +458,7 @@ class Client:
                 'the tasks', lambda: self._scope.close(TASKS_TIMEOUT), TASKS_TIMEOUT + TASKS_MARGIN, failures
             )
             await self._step('the decoder', self._decoder.close, DECODER_TIMEOUT, failures)
+            await self._step('the download storage', self._close_storage, FILES_TIMEOUT, failures)
             # Last: nothing that uses the database is running any more, or the
             # step waits for it, see _close_store
             await self._step('the database', self._close_store, STORE_TIMEOUT, failures)
@@ -401,6 +506,22 @@ class Client:
                 await step.run()
         except TimeoutError:
             logger.warning("closing %s is not done after %s seconds, going on without waiting for it", name, deadline)
+
+    async def _stop_transfers(self) -> None:
+        if self._transfers is not None:
+            await self._transfers.stop()
+
+    async def _close_storage(self) -> None:
+        """Close the storage that the client made, once the tasks that own a
+        file are done. A storage that was given is its owner's
+        """
+        owning = self._scope.unfinished_owning
+        if owning:
+            await asyncio.wait(owning)
+
+        storage, self._owned_storage = self._owned_storage, None
+        if storage is not None:
+            await storage.close()
 
     async def _close_store(self) -> None:
         """Write what is queued and close the database

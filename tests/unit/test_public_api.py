@@ -28,7 +28,15 @@ SNAPSHOT = Path(__file__).parent / 'snapshots' / 'public_api.json'
 
 CONTEXT_MANAGER_METHODS = {'__aenter__', '__aexit__', '__aiter__', '__anext__', '__enter__', '__exit__'}
 
-PUBLIC_MODULES = ['aioslsk', 'aioslsk.config', 'aioslsk.errors', 'aioslsk.events', 'aioslsk.protocol']
+PUBLIC_MODULES = [
+    'aioslsk',
+    'aioslsk.config',
+    'aioslsk.errors',
+    'aioslsk.events',
+    'aioslsk.hooks',
+    'aioslsk.protocol',
+    'aioslsk.storage',
+]
 
 
 def describe(obj: Any) -> str:
@@ -61,7 +69,9 @@ def describe_members(cls: type) -> dict[str, str]:
         if isinstance(member, property):
             hints = typing.get_type_hints(member.fget) if member.fget else {}
             returned = hints.get('return')
-            members[name] = f"property -> {getattr(returned, '__name__', returned)}"
+            # A union is a class with a name on some Python versions and not on others
+            shown = returned.__name__ if isinstance(returned, type) else returned
+            members[name] = f"property -> {shown}"
         elif inspect.isfunction(member):
             kind = 'async def' if inspect.iscoroutinefunction(member) else 'def'
             members[name] = f"{kind}{inspect.signature(member)}"

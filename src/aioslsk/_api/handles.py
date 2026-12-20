@@ -1,0 +1,240 @@
+"""The handle of a transfer
+
+A handle is a name for a transfer, not the transfer: it holds the id and looks
+the transfer up each time it is used. It stays valid when the client stops and
+starts again on the same database, and says so when the transfer is gone
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from typing import Protocol
+
+from .._core.transfers.record import FINISHED, InvalidTransition, TransferRecord
+from .._core.transfers.service import StaleTransferError, TransferService
+from .._model.enums import TransferDirection, TransferState
+from .._model.errors import InvalidTransferOperation, TransferFailedError, TransferRemovedError
+from .._model.transfers import TransferSnapshot
+from .._model.paths import StrPath
+from .._model.types import TransferId
+
+__all__ = ['Transfer']
+
+
+class TransferComponent(Protocol):
+    """What the handles and ``client.transfers`` need of the transfers of
+    the core
+    """
+
+    service: TransferService
+
+    async def download(
+        self,
+        username: str,
+        remote_path: str,
+        *,
+        directory: StrPath | None = None,
+        filename: str | None = None,
+        paused: bool = False,
+    ) -> TransferRecord: ...
+    async def pause(self, record: TransferRecord) -> None: ...
+    async def resume(self, record: TransferRecord) -> None: ...
+    async def abort(self, record: TransferRecord) -> None: ...
+    async def remove(self, record: TransferRecord) -> None: ...
+    async def wait(self, record: TransferRecord) -> TransferSnapshot: ...
+    async def request_place_in_queue(self, record: TransferRecord) -> int: ...
+
+
+class _Source(Protocol):
+    """Where a handle finds its transfers, implemented by ``client.transfers``"""
+
+    def _records(self, store_id: str, transfer_id: TransferId, *, running: bool) -> TransferComponent: ...
+
+
+class Transfer:
+    """A download that the client holds
+
+    Handles are hashable and equal when they are for the same transfer. Reading
+    ``state`` and ``snapshot()`` works while the client is stopped, the other
+    methods need it to run
+    """
+
+    __slots__ = ('_direction', '_id', '_remote_path', '_source', '_store_id', '_username')
+
+    def __init__(self, source: _Source, store_id: str, record: TransferRecord) -> None:
+        self._source: _Source = source
+        self._store_id: str = store_id
+        self._id: TransferId = record.id
+        self._direction: TransferDirection = record.direction
+        self._username: str = record.username
+        self._remote_path: str = record.remote_path
+
+    def __repr__(self) -> str:
+        return f"<Transfer {self._id} {self._direction.value} {self._username!r} {self._remote_path!r}>"
+
+    def __hash__(self) -> int:
+        return hash((self._store_id, self._id))
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Transfer) and (other._store_id, other._id) == (self._store_id, self._id)
+
+    @property
+    def id(self) -> TransferId:
+        """Stable across restarts, it is the key in the database"""
+        return self._id
+
+    @property
+    def direction(self) -> TransferDirection:
+        return self._direction
+
+    @property
+    def username(self) -> str:
+        return self._username
+
+    @property
+    def remote_path(self) -> str:
+        return self._remote_path
+
+    @property
+    def state(self) -> TransferState:
+        """Where the transfer is now
+
+        :raise TransferRemovedError: the transfer was removed
+        """
+        return self._record(running=False).state
+
+    def snapshot(self) -> TransferSnapshot:
+        """Everything about the transfer at this moment
+
+        :raise TransferRemovedError: the transfer was removed
+        """
+        transfers = self._transfers(running=False)
+        return transfers.service.snapshot(self._find(transfers))
+
+    # Looking up
+
+    def _transfers(self, *, running: bool) -> TransferComponent:
+        return self._source._records(self._store_id, self._id, running=running)
+
+    def _find(self, transfers: TransferComponent) -> TransferRecord:
+        record = transfers.service.get(self._id)
+        if record is None or record.removed:
+            raise TransferRemovedError(self._id)
+
+        return record
+
+    def _record(self, *, running: bool) -> TransferRecord:
+        return self._find(self._transfers(running=running))
+
+    # Doing
+
+    async def pause(self) -> None:
+        """Stop and keep what was received, ``resume()`` goes on from there
+
+        :raise InvalidTransferOperation: the transfer is over
+        :raise ClientStoppedError: the client is stopped
+        :raise TransferRemovedError: the transfer was removed
+        """
+        transfers = self._transfers(running=True)
+        await self._do(transfers, transfers.pause)
+
+    async def resume(self) -> None:
+        """Queue a paused or failed transfer again, from what was received
+
+        A transfer whose file was being put in place when it stopped is
+        settled first: when the file is there, the transfer is complete
+
+        :raise InvalidTransferOperation: the transfer is complete or aborted,
+            or its file could not be settled and the transfer failed
+        :raise ClientStoppedError: the client is stopped
+        :raise TransferRemovedError: the transfer was removed
+        """
+        transfers = self._transfers(running=True)
+        await self._do(transfers, transfers.resume)
+
+    async def abort(self) -> None:
+        """Stop for good and delete what was received. A download that is
+        ``COMPLETE`` cannot be aborted: its file is yours
+
+        :raise InvalidTransferOperation: the transfer is ``COMPLETE``
+        :raise ClientStoppedError: the client is stopped
+        :raise TransferRemovedError: the transfer was removed
+        """
+        transfers = self._transfers(running=True)
+        await self._do(transfers, transfers.abort)
+
+    async def remove(self) -> None:
+        """Forget the transfer, after aborting it when it is not over. A file
+        that was completed is kept
+
+        :raise ClientStoppedError: the client is stopped
+        """
+        transfers = self._transfers(running=True)
+        try:
+            record = self._find(transfers)
+
+        except TransferRemovedError:
+            return  # it is gone, which is what was asked
+
+        await self._do(transfers, transfers.remove, record)
+
+    async def wait(self, *, raise_on_failure: bool = False) -> TransferSnapshot:
+        """Wait until the transfer is ``COMPLETE``, ``FAILED`` or ``ABORTED``
+
+        The first end after the call counts: the snapshot is the transfer as
+        it ended, also when it was resumed again before the caller ran. A
+        transfer that is retried does not end: wait with a deadline when that
+        matters, ``asyncio.timeout()`` does
+
+        :param raise_on_failure: raise instead of returning a failed transfer
+        :return: the transfer as it ended
+        :raise TransferFailedError: it failed and ``raise_on_failure`` is set
+        :raise TransferRemovedError: it was removed
+        :raise ClientStoppedError: the client stopped meanwhile
+        """
+        transfers = self._transfers(running=True)
+        record = self._find(transfers)
+        try:
+            snapshot = await transfers.wait(record)
+
+        except StaleTransferError:
+            raise TransferRemovedError(self._id) from None
+
+        if raise_on_failure and snapshot.state is TransferState.FAILED and snapshot.failure is not None:
+            raise TransferFailedError(self._id, snapshot.failure)
+
+        assert snapshot.state in FINISHED
+        return snapshot
+
+    async def request_place_in_queue(self) -> int:
+        """Ask the peer for the place of this download in its queue
+
+        :raise InvalidTransferOperation: the transfer is not waiting in a queue
+        :raise PeerError: the peer could not be reached
+        :raise TimeoutError: the peer did not answer in time
+        """
+        transfers = self._transfers(running=True)
+        record = self._find(transfers)
+        try:
+            return await transfers.request_place_in_queue(record)
+
+        except InvalidTransition as exc:
+            raise InvalidTransferOperation(self._id, str(exc)) from exc
+
+        except StaleTransferError:
+            raise TransferRemovedError(self._id) from None
+
+    async def _do(
+        self,
+        transfers: TransferComponent,
+        operation: Callable[[TransferRecord], Awaitable[None]],
+        record: TransferRecord | None = None,
+    ) -> None:
+        try:
+            await operation(record if record is not None else self._find(transfers))
+
+        except InvalidTransition as exc:
+            raise InvalidTransferOperation(self._id, str(exc)) from exc
+
+        except StaleTransferError:
+            raise TransferRemovedError(self._id) from None

@@ -130,6 +130,8 @@ class TransferService:
 
     :param publish: gives an event to the public bus, it never blocks
     :param scope: where the work that outlives a call runs
+    :param destination: works out the planned final path of a download from
+        the settings of the moment, ``None`` leaves it out of the snapshots
     """
 
     def __init__(
@@ -139,12 +141,14 @@ class TransferService:
         clock: Clock,
         scope: TaskScope,
         *,
+        destination: Callable[[TransferRecord], Path | None] | None = None,
         strict: bool = False,
     ) -> None:
         self._store: TransferStore = store
         self._publish: Callable[[Event], None] = publish
         self._clock: Clock = clock
         self._scope: TaskScope = scope
+        self._destination: Callable[[TransferRecord], Path | None] | None = destination
 
         self.records: dict[TransferId, TransferRecord] = {}
         self._by_key: dict[TransferKey, TransferRecord] = {}
@@ -185,7 +189,20 @@ class TransferService:
         return lock
 
     def snapshot(self, record: TransferRecord) -> TransferSnapshot:
-        return snapshot_of(record)
+        return snapshot_of(record, self._planned(record))
+
+    def _planned(self, record: TransferRecord) -> Path | None:
+        if self._destination is None or record.direction is not TransferDirection.DOWNLOAD:
+            return None
+
+        try:
+            return self._destination(record)
+
+        except Exception:
+            # What a policy or the settings make of it is not worth a failed
+            # snapshot: the transfer itself tells it when it is used
+            logger.debug("no destination for transfer %d", record.id, exc_info=True)
+            return None
 
     async def load(self) -> None:
         """Read the stored transfers
@@ -211,9 +228,12 @@ class TransferService:
         directory_override: str | None = None,
         filename_override: str | None = None,
         layout_dir: str | None = None,
+        paused: bool = False,
     ) -> TransferRecord:
         """Create a download, or return the one that exists for this file of
         this user without changing it
+
+        :param paused: the download starts ``PAUSED`` and waits for a resume
         """
         key: TransferKey = (username, remote_path, TransferDirection.DOWNLOAD)
         existing = self._by_key.get(key)
@@ -228,6 +248,7 @@ class TransferService:
                 username=username,
                 remote_path=remote_path,
                 created_at=self._clock.time(),
+                state=TransferState.PAUSED if paused else TransferState.QUEUED,
                 directory_override=directory_override,
                 filename_override=filename_override,
                 layout_dir=layout_dir,
@@ -257,7 +278,7 @@ class TransferService:
             stored = await self._store.insert(to_stored(record))
             record.id = TransferId(stored.id)
             self._register(record)
-            self._publish(TransferAdded(snapshot_of(record)))
+            self._publish(TransferAdded(self.snapshot(record)))
             self.added.emit(record)
 
         except BaseException as exc:
@@ -356,7 +377,7 @@ class TransferService:
         previous = transition(record, to, self._clock.time(), failure)
         self._store.put(to_stored(record))
         if publish:
-            self._publish(TransferStateChanged(snapshot_of(record), previous))
+            self._publish(TransferStateChanged(self.snapshot(record), previous))
 
         self.changed.emit(record, previous)
         return previous
@@ -393,6 +414,11 @@ class TransferService:
         """Count bytes that were received and written. Not stored"""
         self._require_owned(record)
         record.bytes_transferred += count
+
+    def set_speed(self, record: TransferRecord, speed: float) -> None:
+        """Set the smoothed speed, in bytes per second. Not stored"""
+        self._require_owned(record)
+        record.speed = speed
 
     def set_queue(self, record: TransferRecord, queue: QueueInfo | None) -> None:
         """Set where the transfer waits and for what, not stored"""
@@ -442,7 +468,7 @@ class TransferService:
         self._require_owned(record)
         _finished(record, local_path)
         previous = transition(record, TransferState.COMPLETE, now, recovering=recovering)
-        self._publish(TransferStateChanged(snapshot_of(record), previous))
+        self._publish(TransferStateChanged(self.snapshot(record), previous))
         self.changed.emit(record, previous)
 
     def forget_partial(self, record: TransferRecord) -> None:
@@ -486,7 +512,7 @@ class TransferService:
         self._unindex(record)
 
         self._store.delete(record.id)
-        self._publish(TransferRemoved(record.id, snapshot_of(record)))
+        self._publish(TransferRemoved(record.id, self.snapshot(record)))
         self.removed.emit(record)
 
 

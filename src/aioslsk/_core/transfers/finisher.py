@@ -22,7 +22,7 @@ from ..._model.storage import DownloadStorage, RecoveryKind
 from ..._model.transfers import FailureInfo
 from ..._util.config_view import ConfigView
 from .destination import DestinationPlanner, PlannedDestination
-from .record import TransferRecord, snapshot_of
+from .record import TransferRecord
 from .service import StaleTransferError, TransferService
 
 __all__ = ['StorageFinisher']
@@ -93,8 +93,12 @@ class StorageFinisher:
         async with self._service.lock(record):
             await self._complete_locked(record)
 
-    async def _complete_locked(self, record: TransferRecord, *, recovering: bool = False) -> None:
-        if record.removed or record.state not in FINALISABLE:
+    async def _complete_locked(
+        self, record: TransferRecord, *, recovering: bool = False, resuming: bool = False
+    ) -> None:
+        # What a paused or failed transfer was doing when it was cut short is
+        # finished when the caller asks for the transfer to go on, not before
+        if record.removed or record.state not in (RECOVERABLE if resuming else FINALISABLE):
             return
 
         size = record.partial_size
@@ -110,7 +114,7 @@ class StorageFinisher:
                 raise OSError(errno.EPERM, str(exc)) from exc
 
         log = _Log(self._service, record, recovering=recovering)
-        await self._storage.finalise(snapshot_of(record), size, target, self._config().on_exists, log)
+        await self._storage.finalise(self._service.snapshot(record), size, target, self._config().on_exists, log)
         if not log.committed:
             raise RuntimeError(f"the storage finalised transfer {record.id} without committing it")
 
@@ -122,7 +126,7 @@ class StorageFinisher:
             await self._discard_locked(record)
 
     async def _discard_locked(self, record: TransferRecord) -> None:
-        await self._storage.discard(snapshot_of(record), _Log(self._service, record))
+        await self._storage.discard(self._service.snapshot(record), _Log(self._service, record))
         try:
             self._service.forget_partial(record)
         except StaleTransferError:
@@ -136,9 +140,39 @@ class StorageFinisher:
             user's and stays
         """
         async with self._service.lock(record):
-            self._service.move(record, TransferState.ABORTED)
+            first = record.state is not TransferState.ABORTED
+            if first:
+                self._service.move(record, TransferState.ABORTED)
+
             await stop(record)
+            await self._finish_discard_locked(record, force=first)
+
+    async def _finish_discard_locked(self, record: TransferRecord, *, force: bool) -> None:
+        """Delete the partial data of an aborted transfer. When the transfer
+        was aborted before, an abort that was cut short or failed may have
+        left data: it keeps what it knows of the data until the data is gone
+        """
+        knows = record.incomplete_path is not None or record.partial_size is not None or record.finalisation is not None
+        if force or knows:
             await self._discard_locked(record)
+
+    async def remove(self, record: TransferRecord, stop: Callable[[TransferRecord], Awaitable[None]]) -> None:
+        """Forget a transfer. A download that is not over is aborted first and
+        its partial data deleted, a completed file is kept
+
+        :param stop: ends the attempt of the transfer and waits for it
+        """
+        async with self._service.lock(record):
+            if record.state is not TransferState.COMPLETE:
+                first = record.state is not TransferState.ABORTED
+                if first:
+                    self._service.move(record, TransferState.ABORTED)
+
+                await stop(record)
+                # The transfer is not forgotten before its data is gone
+                await self._finish_discard_locked(record, force=first)
+
+            self._service.remove(record)
 
     # After a crash
 
@@ -157,25 +191,42 @@ class StorageFinisher:
                 async with self._service.lock(record):
                     await self._recover_locked(record)
 
-    async def _recover_locked(self, record: TransferRecord) -> None:
+    async def settle_locked(self, record: TransferRecord) -> RecoveryKind:
+        """Settle a finalisation that was cut short of a transfer that is not
+        running, as the start of the client does. The caller holds the lock
+
+        :return: how it ended: ``COMPLETE`` (the file is in its place and the
+            transfer is complete), ``FAILED`` (it is not clear what happened
+            or the file could not be put in its place, the transfer is failed
+            and nothing is deleted), ``NOTHING`` (more data is needed)
+        """
+        return await self._recover_locked(record, resuming=True)
+
+    async def _recover_locked(self, record: TransferRecord, *, resuming: bool = False) -> RecoveryKind:
         if record.removed:
-            return
+            return RecoveryKind.NOTHING
 
         log = _Log(self._service, record, recovering=True)
-        verdict = await self._storage.recover(snapshot_of(record), record.partial_size, log)
+        verdict = await self._storage.recover(self._service.snapshot(record), record.partial_size, log)
+        kind = verdict.kind
 
-        if verdict.kind is RecoveryKind.COMPLETE:
+        if kind is RecoveryKind.COMPLETE:
             # The file is there: a paused or a failed transfer catches up
             await self._service.complete_download(record, verdict.local_path, recovering=True)
 
-        elif verdict.kind is RecoveryKind.FINALISE:
+        elif kind is RecoveryKind.FINALISE:
             try:
-                await self._complete_locked(record, recovering=True)
+                await self._complete_locked(record, recovering=True, resuming=resuming)
+                kind = RecoveryKind.COMPLETE if record.state is TransferState.COMPLETE else RecoveryKind.NOTHING
+
             except OSError as exc:
                 await self._fail(record, f"finalisation interrupted : {exc}")
+                kind = RecoveryKind.FAILED
 
-        elif verdict.kind is RecoveryKind.FAILED:
+        elif kind is RecoveryKind.FAILED:
             await self._fail(record, verdict.message)
+
+        return kind
 
     async def _fail(self, record: TransferRecord, message: str) -> None:
         logger.warning("transfer %d : %s", record.id, message)

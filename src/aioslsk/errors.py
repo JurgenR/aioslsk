@@ -10,7 +10,11 @@ from ._model.errors import (
     RequestTimeoutError,
     StoreError,
     StoreVersionError,
+    InvalidTransferOperation,
     SubscriptionOverflowError,
+    TransferError,
+    TransferFailedError,
+    TransferRemovedError,
     UnsafeDownloadPathError,
 )
 
@@ -19,11 +23,15 @@ __all__ = [
     'AuthenticationError',
     'ClientStoppedError',
     'DataDirLockedError',
+    'InvalidTransferOperation',
     'ListenError',
     'PeerError',
     'RequestTimeoutError',
     'StoreError',
     'StoreVersionError',
     'SubscriptionOverflowError',
+    'TransferError',
+    'TransferFailedError',
+    'TransferRemovedError',
     'UnsafeDownloadPathError',
 ]

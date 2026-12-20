@@ -34,6 +34,7 @@ DEFAULT_RECONNECT_MAX_DELAY: float = 600.0
 DEFAULT_INITIAL_BACKOFF: timedelta = timedelta(seconds=10)
 DEFAULT_MAX_BACKOFF: timedelta = timedelta(minutes=10)
 DEFAULT_MIN_FREE_SPACE: int = 256 * 2**20
+DEFAULT_PROGRESS_INTERVAL: float = 1.0
 LAYOUT_FIELDS: frozenset[str] = frozenset({'username', 'parent', 'path'})
 
 
@@ -196,10 +197,16 @@ class DownloadConfig:
 
 @dataclass(frozen=True, slots=True)
 class TransferConfig:
-    """Downloads and uploads"""
+    """Downloads and uploads
+
+    :param progress_interval: seconds between two ``TransfersProgressed``
+        events, which hold the transfers that moved bytes since the last one.
+        ``0`` or less turns the event off
+    """
 
     download: DownloadConfig = field(default_factory=DownloadConfig)
     retry: RetryPolicy = field(default_factory=RetryPolicy)
+    progress_interval: float = DEFAULT_PROGRESS_INTERVAL
 
 
 @dataclass(frozen=True, slots=True)

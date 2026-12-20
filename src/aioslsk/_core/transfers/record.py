@@ -199,8 +199,12 @@ def _datetime(value: float | None) -> datetime | None:
     return None if value is None else datetime.fromtimestamp(value, tz=timezone.utc)
 
 
-def snapshot_of(record: TransferRecord) -> TransferSnapshot:
-    """A copy of the record, as a handle or an event shows it"""
+def snapshot_of(record: TransferRecord, destination: Path | None = None) -> TransferSnapshot:
+    """A copy of the record, as a handle or an event shows it
+
+    :param destination: the planned final path, which the record does not
+        know: it depends on the settings of the moment
+    """
     created_at = _datetime(record.created_at)
     assert created_at is not None
     return TransferSnapshot(
@@ -212,7 +216,7 @@ def snapshot_of(record: TransferRecord) -> TransferSnapshot:
         size=record.size,
         bytes_transferred=record.bytes_transferred,
         speed=record.speed,
-        destination=None,
+        destination=destination,
         incomplete_path=record.incomplete_path,
         local_path=record.local_path,
         queue=record.queue,
