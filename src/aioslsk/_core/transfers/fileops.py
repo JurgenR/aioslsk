@@ -1,0 +1,186 @@
+"""The calls that touch the disk, in one place
+
+Every blocking call that a download makes goes through a :class:`FileOps`, so
+a test can make any of them fail, and a crash test can stop the process at a
+named point. The methods are plain blocking functions: the caller runs them
+in a thread. This is not a public hook
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+from pathlib import Path
+import shutil
+import sys
+
+__all__ = [
+    'COPY_CHUNK',
+    'FileOps',
+    'long_path',
+]
+
+COPY_CHUNK: int = 1024 * 1024
+LONG_PATH_LIMIT: int = 240
+"""Longer than this, Windows needs the ``\\\\?\\`` prefix"""
+FILE_ATTRIBUTE_HIDDEN: int = 0x2
+
+_OPEN_FLAGS: int = int(getattr(os, 'O_BINARY', 0)) | int(getattr(os, 'O_NOFOLLOW', 0))
+
+
+def long_path(path: Path) -> str:
+    """The path for a call: on Windows, one that is too long for the usual
+    limit gets the prefix that lifts it
+    """
+    text = os.fspath(path)
+    if sys.platform != 'win32' or text.startswith('\\\\?\\') or len(text) < LONG_PATH_LIMIT:
+        return text
+
+    absolute = os.path.abspath(text)
+    if absolute.startswith('\\\\'):
+        return '\\\\?\\UNC\\' + absolute[2:]
+
+    return '\\\\?\\' + absolute
+
+
+class FileOps:
+    """The blocking calls, as methods that can be replaced
+
+    ``checkpoint`` is called at the named points where a crash is of
+    interest, it does nothing here
+    """
+
+    def checkpoint(self, name: str) -> None:
+        """A named point of the finalisation, for tests"""
+
+    def makedirs(self, path: Path) -> None:
+        os.makedirs(long_path(path), exist_ok=True)
+
+    def hide(self, path: Path) -> None:
+        """Hide a folder on Windows, where a dot does not do it. Best effort"""
+        if sys.platform != 'win32':
+            return
+
+        try:
+            ctypes.windll.kernel32.SetFileAttributesW(long_path(path), FILE_ATTRIBUTE_HIDDEN)  # type: ignore[attr-defined]
+        except (AttributeError, OSError):
+            pass
+
+    def open_new(self, path: Path) -> int:
+        """Create a file that must not be there, for writing and appending"""
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL | _OPEN_FLAGS
+        return os.open(long_path(path), flags, 0o666)
+
+    def open_append(self, path: Path, *, truncate: bool = False) -> int:
+        """Open a file that is there, for appending. It is not a link"""
+        flags = os.O_WRONLY | os.O_APPEND | _OPEN_FLAGS | (os.O_TRUNC if truncate else 0)
+        return os.open(long_path(path), flags)
+
+    def write(self, fd: int, data: bytes | memoryview) -> int:
+        return os.write(fd, data)
+
+    def truncate(self, fd: int, size: int) -> None:
+        os.ftruncate(fd, size)
+
+    def fsync(self, fd: int) -> None:
+        os.fsync(fd)
+
+    def close(self, fd: int) -> None:
+        os.close(fd)
+
+    def fsync_path(self, path: Path) -> None:
+        """Make the content of a file that is closed durable"""
+        fd = os.open(long_path(path), os.O_RDONLY | getattr(os, 'O_BINARY', 0))
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def fsync_dir(self, path: Path) -> None:
+        """Make a change of the names in a folder durable, where that is a
+        thing: Windows cannot open a folder
+        """
+        if sys.platform == 'win32':
+            return
+
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def stat_size(self, path: Path) -> int | None:
+        """The size of a regular file, ``None`` when it is not there"""
+        try:
+            info = os.stat(long_path(path))
+        except FileNotFoundError:
+            return None
+
+        return info.st_size
+
+    def stamp(self, path: Path) -> list[int] | None:
+        """What identifies the data of a file as it is now: its size, when it
+        was last written and which file it is. ``None`` when it is not there
+        """
+        try:
+            info = os.stat(long_path(path))
+        except FileNotFoundError:
+            return None
+
+        return [info.st_size, info.st_mtime_ns, info.st_ino]
+
+    def identity(self, path: Path) -> list[int] | None:
+        """Which file a name is: the device and the number on it. ``None``
+        when it is not there
+        """
+        try:
+            info = os.stat(long_path(path), follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+
+        return [info.st_dev, info.st_ino]
+
+    def device(self, path: Path) -> int:
+        return os.stat(long_path(path)).st_dev
+
+    def free_space(self, path: Path) -> int:
+        return shutil.disk_usage(long_path(path)).free
+
+    def same_file(self, first: Path, second: Path) -> bool:
+        try:
+            return os.path.samefile(long_path(first), long_path(second))
+        except FileNotFoundError:
+            return False
+
+    def link(self, source: Path, candidate: Path) -> None:
+        os.link(long_path(source), long_path(candidate))
+
+    def rename(self, source: Path, candidate: Path) -> None:
+        os.rename(long_path(source), long_path(candidate))
+
+    def replace(self, source: Path, candidate: Path) -> None:
+        os.replace(long_path(source), long_path(candidate))
+
+    def unlink(self, path: Path) -> None:
+        os.unlink(long_path(path))
+
+    def create_placeholder(self, path: Path) -> None:
+        """Take a name with an empty file, which fails when it is taken"""
+        fd = os.open(long_path(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | _OPEN_FLAGS, 0o666)
+        os.close(fd)
+
+    def copy(self, source: Path, staging: Path) -> None:
+        """Copy a file to a file that is made new, in steps so a crash test
+        can stop it half way
+        """
+        with open(long_path(source), 'rb') as reader, open(long_path(staging), 'wb') as writer:
+            first = True
+            while chunk := reader.read(COPY_CHUNK):
+                writer.write(chunk)
+                if first:
+                    first = False
+                    writer.flush()
+                    self.checkpoint('during_copy')
+
+            writer.flush()
+            os.fsync(writer.fileno())

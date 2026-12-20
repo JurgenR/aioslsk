@@ -11,6 +11,7 @@ from ._model.errors import (
     StoreError,
     StoreVersionError,
     SubscriptionOverflowError,
+    UnsafeDownloadPathError,
 )
 
 __all__ = [
@@ -24,4 +25,5 @@ __all__ = [
     'StoreError',
     'StoreVersionError',
     'SubscriptionOverflowError',
+    'UnsafeDownloadPathError',
 ]

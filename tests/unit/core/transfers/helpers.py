@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from dataclasses import replace
 from pathlib import Path
+from collections.abc import Awaitable, Callable
+from typing import Any
 
+from aioslsk._core.transfers.fileops import FileOps
 from aioslsk._core.transfers.record import TransferRecord
 from aioslsk._core.transfers.service import TransferService
-from aioslsk._model.enums import TransferState
+from aioslsk._model.enums import TransferDirection, TransferState
 from aioslsk._model.storage import PartialWriter
 from aioslsk._model.transfers import TransferSnapshot
 from aioslsk._model.types import TransferId
@@ -28,6 +32,10 @@ class MemoryStore:
         self.durable: list[StoredTransfer] = []
         """What was written through, in order"""
         self.last_id: int = 0
+        self.write_through_hook: Callable[[StoredTransfer], Awaitable[None] | None] | None = None
+        """Runs after a row is queued and before the write returns: it can
+        wait, or raise to make the write fail, as the real store's waiter does
+        """
 
     check = staticmethod(TransferStore.check)
 
@@ -49,6 +57,11 @@ class MemoryStore:
 
     async def write_through(self, transfer: StoredTransfer) -> None:
         self.put(transfer)
+        if self.write_through_hook is not None:
+            result = self.write_through_hook(transfer)
+            if inspect.isawaitable(result):
+                await result
+
         self.durable.append(transfer)
 
 
@@ -157,3 +170,89 @@ class Finisher:
         record.local_path = Path(f'/downloads/{record.id}')
         self._service.move(record, TransferState.COMPLETE)
         self.completed.append(record.id)
+
+
+class Crash(BaseException):
+    """The process is gone at this point, as far as the code can tell"""
+
+
+class FaultyOps(FileOps):
+    """Real file operations that can be told to fail, or to stop at a
+    named point of the finalisation
+    """
+
+    def __init__(self) -> None:
+        self.faults: dict[str, list[list[Any]]] = {}
+        """``[calls to let through, error]`` for the next calls of an operation"""
+        self.calls: list[str] = []
+        self.crash_at: str | None = None
+        self.points: list[str] = []
+
+    def fail(self, operation: str, error: BaseException, times: int = 1, after: int = 0) -> None:
+        """Make ``times`` calls of ``operation`` raise ``error``, once ``after``
+        calls went through
+        """
+        self.faults.setdefault(operation, []).extend([[after, error] for _ in range(times)])
+
+    def __getattribute__(self, name: str) -> Any:
+        attribute = super().__getattribute__(name)
+        if name.startswith('_') or not callable(attribute) or name in ('fail',):
+            return attribute
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            self.calls.append(name)
+            if name == 'checkpoint':
+                self.points.append(args[0])
+                if args[0] == self.crash_at:
+                    raise Crash(args[0])
+            elif self.faults.get(name):
+                entry = self.faults[name][0]
+                if entry[0] > 0:
+                    entry[0] -= 1
+                else:
+                    raise self.faults[name].pop(0)[1]
+
+            return attribute(*args, **kwargs)
+
+        return call
+
+
+class FakeLog:
+    """The finalisation log, with what is stored kept in memory"""
+
+    def __init__(self, data: str | None = None) -> None:
+        self.data: str | None = data
+        self.stored: list[str | None] = []
+        self.committed: list[Path | None] = []
+        self.before_commit: Callable[[], Awaitable[None] | None] | None = None
+        """Runs when the storage asks to commit, before it is done"""
+
+    async def store(self, data: str | None) -> None:
+        self.data = data
+        self.stored.append(data)
+
+    async def commit(self, local_path: Path | None) -> None:
+        if self.before_commit is not None:
+            result = self.before_commit()
+            if inspect.isawaitable(result):
+                await result
+
+        self.data = None
+        self.committed.append(local_path)
+
+
+def make_record(
+    transfer_id: int = 1,
+    remote_path: str = '@@m\\Artist\\Album\\track.flac',
+    incomplete_path: Path | None = None,
+    username: str = 'alice',
+) -> TransferRecord:
+    record = TransferRecord(
+        id=TransferId(transfer_id),
+        direction=TransferDirection.DOWNLOAD,
+        username=username,
+        remote_path=remote_path,
+        created_at=0.0,
+    )
+    record.incomplete_path = incomplete_path
+    return record

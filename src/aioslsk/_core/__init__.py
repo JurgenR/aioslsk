@@ -1,6 +1,6 @@
 """The services
 
-The import contract in ``.importlinter`` orders the modules:
+The import contract in ``[tool.importlinter]`` in ``pyproject.toml`` orders the modules:
 
 ``distributed`` > ``search | peer_info | rooms | chat | interests`` >
 ``transfers`` > ``shares | users`` > ``session``

@@ -49,6 +49,10 @@ class TestToPath:
 
         assert to_path('~/Music') == tmp_path / 'Music'
 
+    def test_a_tilde_that_cannot_be_expanded_is_left_as_written(self):
+        # No such user: the path is a folder with an odd name
+        assert to_path('~no-such-user-0/x') == Path('~no-such-user-0/x')
+
     def test_relative_stays_relative_by_default(self):
         assert to_path('music') == Path('music')
         assert not to_path('music').is_absolute()

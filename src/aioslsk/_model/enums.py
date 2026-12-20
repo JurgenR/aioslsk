@@ -154,3 +154,12 @@ class AttemptStep(enum.StrEnum):
     """Waiting for the connection that carries the file"""
     EXCHANGING_OFFSET = 'exchanging_offset'
     TRANSFERRING = 'transferring'
+
+
+class OnExists(enum.StrEnum):
+    """What a finished download does when a file with its name is there"""
+
+    RENAME = 'rename'
+    """Take the next free name: ``name (1).ext``, ``name (2).ext``"""
+    OVERWRITE = 'overwrite'
+    """Replace the file"""

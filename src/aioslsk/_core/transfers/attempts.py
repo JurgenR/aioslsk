@@ -270,6 +270,18 @@ class AttemptRegistry:
             attempt.stop_reason = 'cancelled'
             attempt.task.cancel()
 
+    async def stop(self, record: TransferRecord) -> None:
+        """Stop the attempt of a transfer and wait until it is over, and what
+        it holds is closed
+        """
+        attempt = self._by_transfer.get(record.id)
+        if attempt is None or attempt.task is None:
+            return
+
+        task = attempt.task
+        self.cancel(record)
+        await asyncio.wait([task])
+
     def on_changed(self, record: TransferRecord, previous: TransferState) -> None:
         """The state of a transfer changed: an attempt of a transfer that is
         no longer active has nothing to do

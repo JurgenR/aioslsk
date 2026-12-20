@@ -8,12 +8,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import timedelta
-from .enums import ListenErrorMode, PeerConnectMode
+import string
+
+from .enums import ListenErrorMode, OnExists, PeerConnectMode
 from .paths import StrPath, to_path
 
 __all__ = [
     'Config',
     'Credentials',
+    'DownloadConfig',
     'LimitsConfig',
     'NetworkConfig',
     'Reconnect',
@@ -30,6 +33,8 @@ DEFAULT_RECONNECT_DELAY: float = 10.0
 DEFAULT_RECONNECT_MAX_DELAY: float = 600.0
 DEFAULT_INITIAL_BACKOFF: timedelta = timedelta(seconds=10)
 DEFAULT_MAX_BACKOFF: timedelta = timedelta(minutes=10)
+DEFAULT_MIN_FREE_SPACE: int = 256 * 2**20
+LAYOUT_FIELDS: frozenset[str] = frozenset({'username', 'parent', 'path'})
 
 
 def _check_port(name: str, port: int | None) -> None:
@@ -140,9 +145,60 @@ class RetryPolicy:
 
 
 @dataclass(frozen=True, slots=True)
+class DownloadConfig:
+    """Where downloads go and how their files are named
+
+    :param directory: where finished downloads are put, held as an absolute
+        ``Path``. Required to download, there is no default. Read when a
+        download finishes, so changing it redirects the downloads that are
+        not finished
+    :param layout: the directory below ``directory`` that a download goes in,
+        a template with the fields ``{username}``, ``{parent}`` (the remote
+        folder of the file) and ``{path}`` (the remote folders without the
+        share name), separated by ``/``. ``''`` puts every file directly in
+        ``directory``. It applies to the downloads that are queued after the
+        change
+    :param incomplete_directory: where unfinished downloads are kept, held as
+        an absolute ``Path``. ``None`` is ``.incomplete`` in ``directory``
+    :param on_exists: what to do when the file is there
+    :param portable_filenames: use the rules of Windows for file names on
+        every system. Without it only ``/`` and the NUL character are
+        replaced on Linux and macOS
+    :param min_free_space: bytes that stay free on the disk besides what the
+        downloads that are running still need
+    """
+
+    directory: StrPath | None = None
+    layout: str = ''
+    incomplete_directory: StrPath | None = None
+    on_exists: OnExists = OnExists.RENAME
+    portable_filenames: bool = True
+    min_free_space: int = DEFAULT_MIN_FREE_SPACE
+
+    def __post_init__(self) -> None:
+        for name in ('directory', 'incomplete_directory'):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, to_path(value, absolute=True))
+
+        if self.min_free_space < 0:
+            raise ValueError(f"min_free_space cannot be negative, got {self.min_free_space}")
+
+        try:
+            names = {name for _, name, _, _ in string.Formatter().parse(self.layout) if name is not None}
+        except ValueError as exc:
+            raise ValueError(f"layout {self.layout!r} is not a template : {exc}") from exc
+
+        unknown = names - LAYOUT_FIELDS
+        if unknown:
+            raise ValueError(f"layout has unknown fields {sorted(unknown)}, the fields are {sorted(LAYOUT_FIELDS)}")
+
+
+@dataclass(frozen=True, slots=True)
 class TransferConfig:
     """Downloads and uploads"""
 
+    download: DownloadConfig = field(default_factory=DownloadConfig)
     retry: RetryPolicy = field(default_factory=RetryPolicy)
 
 

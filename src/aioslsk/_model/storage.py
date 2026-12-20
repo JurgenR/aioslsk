@@ -10,16 +10,48 @@ implementations and the library have settled them
 
 from __future__ import annotations
 
+from collections.abc import Collection, Set
+from dataclasses import dataclass
+import enum
 from pathlib import Path
 from typing import Protocol
 
+from .enums import OnExists
 from .transfers import TransferSnapshot
 from .types import TransferId
 
 __all__ = [
     'DownloadStorage',
+    'FinalisationLog',
     'PartialWriter',
+    'Recovery',
+    'RecoveryKind',
 ]
+
+
+class RecoveryKind(enum.Enum):
+    """What the library does with a download that a crash left half way"""
+
+    NOTHING = 'nothing'
+    """Nothing is wrong, the download goes on as usual"""
+    FINALISE = 'finalise'
+    """All bytes are there: finalise without asking the peer"""
+    COMPLETE = 'complete'
+    """The file is in its final place: the transfer is complete"""
+    FAILED = 'failed'
+    """It cannot be told what happened and nothing was deleted: the transfer
+    fails, and starting it again is for the user to decide
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class Recovery:
+    """The verdict of the storage on a download after a crash"""
+
+    kind: RecoveryKind
+    local_path: Path | None = None
+    """Where the file is, for ``COMPLETE``"""
+    message: str = ''
 
 
 class PartialWriter(Protocol):
@@ -40,8 +72,32 @@ class PartialWriter(Protocol):
         """Flush and release, also after a failure"""
 
 
+class FinalisationLog(Protocol):
+    """What a storage uses to make finalising a download crash safe
+
+    The library keeps what is stored with the transfer. The storage decides
+    what it means: for the library it is text that it gives back after a
+    crash
+    """
+
+    @property
+    def data(self) -> str | None:
+        """What was stored last, ``None`` when there is nothing"""
+
+    async def store(self, data: str | None) -> None:
+        """Store ``data``, it is on disk when this returns"""
+
+    async def commit(self, local_path: Path | None) -> None:
+        """Make the transfer complete with ``local_path`` and drop what was
+        stored, it is on disk when this returns
+
+        A storage calls this once, at the moment the file is where it belongs
+        and before it removes what the download leaves behind
+        """
+
+
 class DownloadStorage(Protocol):
-    """Opens, and throws away, the partial data of downloads"""
+    """Opens, finalises and throws away the partial data of downloads"""
 
     async def open_partial(self, transfer: TransferSnapshot, size: int, *, resume: bool) -> PartialWriter:
         """Open the partial data of a transfer to append to it
@@ -57,5 +113,50 @@ class DownloadStorage(Protocol):
             space or permission
         """
 
-    async def discard(self, transfer_id: TransferId) -> None:
+    async def finalise(
+        self,
+        transfer: TransferSnapshot,
+        size: int,
+        target: Path | None,
+        on_exists: OnExists,
+        log: FinalisationLog,
+    ) -> Path | None:
+        """Put the data where it belongs, once all of it has come in
+
+        Either the transfer is complete afterwards, or the partial data is
+        still there. The storage calls ``log.commit()`` at the moment the data
+        is in place
+
+        :param size: the size that the partial data has to have
+        :param target: where it goes, a number is added when the name is
+            taken. ``None`` for a storage that declares ``needs_target = False``,
+            which then needs no download directory either
+        :return: the path of the file, ``None`` for storage without files
+        :raise OSError: it could not be done
+        """
+
+    async def recover(self, transfer: TransferSnapshot, size: int | None, log: FinalisationLog) -> Recovery:
+        """Look at a download that was running when the process died
+
+        :param size: the size that the partial data belongs to
+        """
+
+    async def discard(self, transfer: TransferSnapshot, log: FinalisationLog) -> None:
         """Throw away everything held for a transfer"""
+
+    async def cleanup(
+        self,
+        live: Set[TransferId],
+        directories: Collection[Path],
+        target_directories: Collection[Path] = (),
+    ) -> None:
+        """Throw away what is left of transfers that are not in ``live``
+
+        :param live: the downloads that are not over
+        :param directories: where the stored transfers keep partial data, to
+            be searched besides the usual place
+        :param target_directories: where finished downloads were put, only
+            searched for the copies that finalisation makes next to a target
+
+        A storage without files ignores both directories
+        """

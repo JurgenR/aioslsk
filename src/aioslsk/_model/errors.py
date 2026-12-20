@@ -15,6 +15,7 @@ __all__ = [
     'StoreError',
     'StoreVersionError',
     'SubscriptionOverflowError',
+    'UnsafeDownloadPathError',
 ]
 
 
@@ -89,3 +90,16 @@ class StoreVersionError(StoreError):
         )
         self.found: int = found
         self.supported: int = supported
+
+
+class UnsafeDownloadPathError(AioSlskError):
+    """A path that the application supplied for a download leaves the
+    directory it has to stay in, or is not a usable path
+
+    :param path: what the application supplied
+    """
+
+    def __init__(self, path: str, reason: str) -> None:
+        super().__init__(f"unsafe download path {path!r} : {reason}")
+        self.path: str = path
+        self.reason: str = reason

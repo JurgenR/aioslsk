@@ -1,0 +1,408 @@
+"""Download storage on the file system
+
+Unfinished downloads live in an incomplete folder, in files that are named
+``<install>-<transfer id>-<name>``. The install id and the transfer id make a
+name unique, also between two installations that share a folder. The name that
+the peer chose keeps the file recognisable. Nothing is written to the final
+path until the download is whole: then :mod:`.finalise` puts it there
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Set
+from concurrent.futures import ThreadPoolExecutor
+import errno
+import logging
+import os
+from pathlib import Path
+import re
+import sys
+from typing import Callable, TypeVar, TypeVarTuple
+
+from ..._model.config import DownloadConfig
+from ..._model.enums import OnExists
+from ..._model.paths import sanitize_path_component, split_remote_path
+from ..._model.storage import FinalisationLog, PartialWriter, Recovery
+from ..._model.transfers import TransferSnapshot
+from ..._model.types import TransferId
+from ..._util.config_view import ConfigView
+from ..._util.tasks import run_uninterruptible
+from .fileops import FileOps
+from .finalise import Finaliser, FinalisationRecord
+
+__all__ = ['FileSystemDownloadStorage']
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar('T')
+Ts = TypeVarTuple('Ts')
+
+INCOMPLETE_DIRECTORY: str = '.incomplete'
+IO_THREADS: int = 4
+WRITE_SIZE: int = 1024 * 1024
+
+
+class _Writer:
+    """The partial file of one transfer, appended to in threads"""
+
+    def __init__(
+        self, storage: FileSystemDownloadStorage, transfer_id: int, fd: int, path: Path, offset: int, size: int
+    ) -> None:
+        self._storage: FileSystemDownloadStorage = storage
+        self._id: int = transfer_id
+        self._fd: int | None = fd
+        self.incomplete_path: Path | None = path
+        self.offset: int = offset
+        self.size: int = size
+        self.position: int = offset
+        """The bytes that are in the file"""
+
+    @property
+    def remaining(self) -> int:
+        return max(self.size - self.position, 0)
+
+    async def write(self, data: bytes) -> None:
+        if self._fd is None:
+            raise ValueError("the partial data is closed")
+
+        await self._storage._io(self._write, data)
+
+    def _write(self, data: bytes) -> None:
+        """All of the chunk, or none of it: a chunk that stops half way is cut
+        off again, so the size of the file stays the bytes that were received
+        """
+        fd = self._fd
+        assert fd is not None
+        ops = self._storage._ops
+        view = memoryview(data)
+        written = 0
+        try:
+            while written < len(view):
+                written += ops.write(fd, view[written : written + WRITE_SIZE])
+        except BaseException:
+            try:
+                ops.truncate(fd, self.position)
+            except OSError:
+                logger.warning("could not cut %s back to %d bytes", self.incomplete_path, self.position)
+            raise
+
+        self.position += len(data)
+
+    async def flush(self) -> None:
+        """The writes go to the file as they come, readers see them at once"""
+
+    def abandon(self) -> None:
+        """Close a file that nobody was given, because the caller was
+        cancelled while it was opened. The descriptor of a new file is closed
+        at once, nothing is written to it yet
+        """
+        fd, self._fd = self._fd, None
+        if fd is not None:
+            try:
+                self._storage._ops.close(fd)
+            except OSError:
+                logger.warning("could not close %s", self.incomplete_path)
+
+    async def close(self) -> None:
+        fd, self._fd = self._fd, None
+        if fd is None:
+            return
+
+        self._storage._writers.pop(self._id, None)
+        await self._storage._io(self._close, fd)
+
+    def _close(self, fd: int) -> None:
+        """Synced, so that what stops here is not lost with the power"""
+        ops = self._storage._ops
+        try:
+            ops.fsync(fd)
+        finally:
+            ops.close(fd)
+
+
+class FileSystemDownloadStorage:
+    """The default storage: files in a folder
+
+    :param config: the download settings, read when they are used
+    :param install_id: the id of this installation, the start of the names of
+        the files that it owns
+    :param ops: the calls that touch the disk, replaced in tests
+    """
+
+    resumable: bool = True
+    """Partial data survives a pause and a retry"""
+    persistent: bool = True
+    """Partial data survives a restart"""
+
+    def __init__(
+        self,
+        config: ConfigView[DownloadConfig],
+        install_id: str,
+        *,
+        ops: FileOps | None = None,
+        platform: str = sys.platform,
+        use_links: bool = True,
+    ) -> None:
+        self._config: ConfigView[DownloadConfig] = config
+        self._install_id: str = install_id
+        self._ops: FileOps = ops if ops is not None else FileOps()
+        self._executor: ThreadPoolExecutor | None = None
+        self._writers: dict[int, _Writer] = {}
+        self._opening: dict[int, tuple[Path, int]] = {}
+        """The downloads that are being opened: the folder and what they will
+        need, so that two that start together do not both count on the same
+        free space
+        """
+        self._finaliser: Finaliser = Finaliser(self._ops, self._io, install_id, platform=platform, use_links=use_links)
+        escaped = re.escape(install_id)
+        self._partial = re.compile(rf'^{escaped}-(\d+)-')
+        self._staging = re.compile(rf'^\.{escaped}-(\d+)\.tmp$')
+        self._foreign = re.compile(r'^[A-Za-z0-9]{6}-\d+-')
+
+    def __len__(self) -> int:
+        """The partial files that are open"""
+        return len(self._writers)
+
+    async def close(self) -> None:
+        """Release the threads, after every writer is closed"""
+        executor, self._executor = self._executor, None
+        if executor is not None:
+            executor.shutdown(wait=True)
+
+    async def _io(self, fn: Callable[[*Ts], T], /, *args: *Ts) -> T:
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(max_workers=IO_THREADS, thread_name_prefix='aioslsk-files')
+
+        return await run_uninterruptible(self._executor, fn, *args)
+
+    # Where things are
+
+    def incomplete_directory(self) -> Path:
+        config = self._config()
+        if config.incomplete_directory is not None:
+            return Path(config.incomplete_directory)
+
+        if config.directory is None:
+            raise OSError(errno.ENOENT, "no download directory is set")
+
+        return Path(config.directory) / INCOMPLETE_DIRECTORY
+
+    def _name(self, transfer: TransferSnapshot) -> str:
+        prefix = f"{self._install_id}-{transfer.id}-"
+        parts = split_remote_path(transfer.remote_path)
+        name = sanitize_path_component(
+            parts[-1] if parts else '',
+            portable=self._config().portable_filenames,
+            reserve=len(prefix.encode('utf-8')),
+        )
+        return prefix + name
+
+    # Partial data
+
+    async def open_partial(self, transfer: TransferSnapshot, size: int, *, resume: bool) -> PartialWriter:
+        directory = self.incomplete_directory()
+        stored = transfer.incomplete_path
+        path = stored if resume and stored is not None else directory / self._name(transfer)
+        minimum = self._config().min_free_space
+        # What the other downloads still need, taken on the loop: the thread
+        # does not look at what the loop changes
+        others = [
+            (w.incomplete_path.parent, w.remaining)
+            for other_id, w in self._writers.items()
+            if other_id != transfer.id and w.incomplete_path is not None
+        ]
+        others.extend(entry for other_id, entry in self._opening.items() if other_id != transfer.id)
+
+        # Registered before anything is awaited, so the next one sees it. The
+        # whole file is counted, which is the most it can need
+        self._opening[transfer.id] = (path.parent, size)
+        made: list[_Writer] = []
+        try:
+            await self._io(self._open, made, transfer, directory, path, stored, size, resume, minimum, others)
+        except BaseException:
+            # A cancel waits for the thread and then leaves, and the file
+            # that it opened has no owner: it is closed here
+            for writer in made:
+                writer.abandon()
+
+            raise
+
+        finally:
+            self._opening.pop(transfer.id, None)
+
+        writer = made[0]
+        self._writers[transfer.id] = writer
+        return writer
+
+    def _open(
+        self,
+        made: list[_Writer],
+        transfer: TransferSnapshot,
+        directory: Path,
+        path: Path,
+        stored: Path | None,
+        size: int,
+        resume: bool,
+        minimum: int,
+        others: list[tuple[Path, int]],
+    ) -> None:
+        """Open the partial file and put the writer in ``made``"""
+        ops = self._ops
+        ops.makedirs(path.parent)
+        if path.parent == directory:
+            ops.hide(directory)
+
+        if not resume and stored is not None and stored != path:
+            _remove(ops, stored)
+
+        existing = ops.stat_size(path) if resume else None
+        if existing is not None and existing > size:
+            # Longer than the file is going to be: it was changed outside of
+            # the library, so it is not ours to continue with and is started
+            # again like any file that is in the way
+            existing = None
+
+        offset = existing if existing is not None else 0
+        self._check_space(path.parent, size - min(offset, size), minimum, others)
+
+        if existing is not None:
+            fd = ops.open_append(path)
+        else:
+            try:
+                fd = ops.open_new(path)
+            except FileExistsError:
+                # Something is there that is not ours to continue with: an
+                # orphan that cleanup did not find. It starts empty
+                fd = ops.open_append(path, truncate=True)
+
+        made.append(_Writer(self, transfer.id, fd, path, offset, size))
+
+    def _check_space(self, directory: Path, remaining: int, minimum: int, others: list[tuple[Path, int]]) -> None:
+        """Whether the disk has room for this download and the others that
+        are running on it. It is advice: the disk can still fill up
+        """
+        device = self._ops.device(directory)
+        busy = sum(need for folder, need in others if self._ops.device(folder) == device)
+        free = self._ops.free_space(directory)
+        if free < remaining + busy + minimum:
+            raise OSError(
+                errno.ENOSPC,
+                f"{free} bytes are free, {remaining} are needed, {busy} for the other downloads and {minimum} are to"
+                " stay free",
+            )
+
+    async def discard(self, transfer: TransferSnapshot, log: FinalisationLog) -> None:
+        writer = self._writers.get(transfer.id)
+        if writer is not None:
+            await writer.close()
+
+        record = None if log.data is None else _record_or_none(log.data)
+        await self._io(self._discard, transfer, record)
+        if log.data is not None:
+            await log.store(None)
+
+    def _discard(self, transfer: TransferSnapshot, record: FinalisationRecord | None) -> None:
+        ops = self._ops
+        paths = [transfer.incomplete_path]
+        if record is not None:
+            paths.append(Path(record.staging) if record.staging is not None else None)
+        try:
+            paths.append(self.incomplete_directory() / self._name(transfer))
+        except OSError:
+            pass
+
+        for path in paths:
+            if path is not None:
+                _remove(ops, path)
+
+        if record is not None:
+            self._finaliser._remove_own_placeholder(record)
+
+    # Finishing
+
+    async def finalise(
+        self,
+        transfer: TransferSnapshot,
+        size: int,
+        target: Path | None,
+        on_exists: OnExists,
+        log: FinalisationLog,
+    ) -> Path | None:
+        if target is None:
+            raise ValueError("files need a target")
+
+        if transfer.incomplete_path is None:
+            raise FileNotFoundError(errno.ENOENT, "there is no partial file")
+
+        writer = self._writers.get(transfer.id)
+        if writer is not None:
+            await writer.close()
+
+        return await self._finaliser.finalise(transfer.id, transfer.incomplete_path, size, target, on_exists, log)
+
+    async def recover(self, transfer: TransferSnapshot, size: int | None, log: FinalisationLog) -> Recovery:
+        return await self._finaliser.recover(transfer.id, transfer.incomplete_path, size, log)
+
+    async def cleanup(
+        self,
+        live: Set[TransferId],
+        directories: Collection[Path],
+        target_directories: Collection[Path] = (),
+    ) -> None:
+        partial_folders = set(directories)
+        try:
+            partial_folders.add(self.incomplete_directory())
+        except OSError:
+            pass
+
+        await self._io(self._cleanup, live, sorted(partial_folders), sorted(set(target_directories) - partial_folders))
+
+    def _cleanup(self, live: Set[TransferId], partial_folders: list[Path], target_folders: list[Path]) -> None:
+        """Delete what this installation left of downloads that are over
+
+        Files that start with another installation's id are not ours, they
+        are only counted. The folders of finished downloads are searched for
+        the copies of this installation only, as any other name there may be
+        somebody's own file
+        """
+        ops = self._ops
+        foreign = 0
+        for folders, patterns in (
+            (partial_folders, (self._partial, self._staging)),
+            (target_folders, (self._staging,)),
+        ):
+            for folder in folders:
+                try:
+                    entries = list(os.scandir(folder))
+                except OSError:
+                    continue
+
+                for entry in entries:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+
+                    match = next((m for pattern in patterns if (m := pattern.match(entry.name))), None)
+                    if match is not None:
+                        if TransferId(int(match.group(1))) not in live:
+                            logger.info("removing %s, its download is over", entry.path)
+                            _remove(ops, Path(entry.path))
+
+                    elif patterns[0] is self._partial and self._foreign.match(entry.name):
+                        foreign += 1
+
+        if foreign:
+            logger.info("%d files in the download folders belong to another installation, they are left alone", foreign)
+
+
+def _remove(ops: FileOps, path: Path) -> None:
+    try:
+        ops.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+def _record_or_none(data: str) -> FinalisationRecord | None:
+    try:
+        return FinalisationRecord.loads(data)
+    except ValueError:
+        return None

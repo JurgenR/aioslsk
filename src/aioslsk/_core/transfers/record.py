@@ -21,6 +21,7 @@ from ..._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnaps
 from ..._model.types import TransferId
 
 __all__ = [
+    'RECOVERABLE_COMPLETE',
     'TRANSITIONS',
     'InvalidTransition',
     'TransferRecord',
@@ -41,6 +42,10 @@ TRANSITIONS: dict[TransferState, frozenset[TransferState]] = {
 }
 """Where a transfer can go from each state"""
 
+RECOVERABLE_COMPLETE: frozenset[TransferState] = frozenset({S.PAUSED, S.FAILED})
+"""The states that a recovery may complete when it finds the file in its place.
+This is not a move of the user: the state only catches up with the disk
+"""
 RESTARTABLE: frozenset[TransferState] = frozenset({S.COMPLETE, S.ABORTED})
 """The states that go back to ``QUEUED`` by starting over, for downloads only"""
 ACTIVE: frozenset[TransferState] = frozenset({S.CONNECTING, S.TRANSFERRING})
@@ -119,6 +124,8 @@ def transition(
     to: TransferState,
     now: float,
     failure: FailureInfo | None = None,
+    *,
+    recovering: bool = False,
 ) -> TransferState:
     """Move ``record`` to ``to``, the only place that changes a state
 
@@ -127,11 +134,15 @@ def transition(
     published, that is up to the caller
 
     :param failure: why the transfer failed, required for ``FAILED``
+    :param recovering: a recovery found the finished file of a transfer that
+        is paused or failed: it may go to ``COMPLETE`` from there, and from
+        nowhere else than the table says
     :raise InvalidTransition: the table does not allow the change, the record
         is left as it was
     """
     previous = record.state
-    if to not in TRANSITIONS[previous]:
+    caught_up = recovering and to is S.COMPLETE and previous in RECOVERABLE_COMPLETE
+    if to not in TRANSITIONS[previous] and not caught_up:
         raise InvalidTransition(record, to)
 
     if previous in RESTARTABLE and record.direction is not TransferDirection.DOWNLOAD:
