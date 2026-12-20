@@ -83,11 +83,26 @@ class Writes:
 
         self._original(connection, batch)
 
-    def fail_next(self, *, message: str = "disk I/O error") -> None:
+    @staticmethod
+    def fail_action(message: str = "disk I/O error") -> Callable[[], None]:
         def fail() -> None:
             raise sqlite3.OperationalError(message)
 
-        self.failures.append(fail)
+        return fail
+
+    def fail_next(self, *, message: str = "disk I/O error") -> None:
+        self.failures.append(self.fail_action(message))
+
+    def pause_next(self) -> tuple[threading.Event, threading.Event]:
+        """The next batch waits, and then goes on"""
+        entered, release = threading.Event(), threading.Event()
+
+        def pause() -> None:
+            entered.set()
+            assert release.wait(10)
+
+        self.failures.append(pause)
+        return entered, release
 
     def block_next(self) -> tuple[threading.Event, threading.Event]:
         """The next batch waits, and then fails"""
@@ -176,6 +191,62 @@ class TestInsert:
         gate.release.set()
         await blocker
         await eventually(lambda: store.pending == 1 or not asyncio.get_running_loop().is_closed())
+        await store.flush()
+
+        assert await store.load() == []
+
+    async def test_flushing_deletes_the_row_of_a_caller_that_left(self, tmp_path: Path):
+        # What the client does when it stops: flush, then close
+        database = Database(ConfigView.fixed(tmp_path / 'data'))
+        await database.open()
+        store = TransferStore(database)
+        gate, blocker = await hold_writer(database)
+        inserting = asyncio.ensure_future(store.insert(make()))
+        await let_the_loop_run()
+        inserting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await inserting
+
+        flushing = asyncio.ensure_future(store.flush())
+        await let_the_loop_run()
+        gate.release.set()
+        await blocker
+        await flushing
+        await database.close()
+
+        reopened = Database(ConfigView.fixed(tmp_path / 'data'))
+        await reopened.open()
+        try:
+            assert await TransferStore(reopened).load() == []
+        finally:
+            await reopened.close()
+
+    async def test_a_caller_that_leaves_while_flushing_is_cleaned_up_too(
+        self, database: Database, store: TransferStore
+    ):
+        gate, blocker = await hold_writer(database)
+        inserting = asyncio.ensure_future(store.insert(make()))
+        await let_the_loop_run()
+        flushing = asyncio.ensure_future(store.flush())
+        await let_the_loop_run()
+
+        inserting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await inserting
+        gate.release.set()
+        await blocker
+        await flushing
+
+        assert [t.id for t in await committed(database)] == []
+
+    async def test_a_caller_that_leaves_after_the_insert_is_over_is_cleaned_up(
+        self, database: Database, store: TransferStore
+    ):
+        inserting = asyncio.ensure_future(store.insert(make()))
+        await let_the_loop_run(1)
+        inserting.cancel()
+        await asyncio.gather(inserting, return_exceptions=True)
+
         await store.flush()
 
         assert await store.load() == []
@@ -377,11 +448,105 @@ class TestWriteThrough:
         gate.release.set()
         await blocker
         await waiting
+        await store.flush()
 
-        # Both were written, in the order they were given, in one durable commit
-        assert [[row.partial_size for _, row in batch] for batch in writes.batches] == [[1, 2]]
-        assert writes.synchronous == [2]
+        # Both were written in the order they were given, and the write
+        # through was committed before the put was written
+        assert [[row.partial_size for _, row in batch] for batch in writes.batches] == [[1], [2]]
+        assert writes.synchronous == [2, 1]
         assert (await store.load())[0].partial_size == 2
+
+    async def test_what_is_committed_when_it_returns_is_the_row_that_was_given(
+        self, database: Database, store: TransferStore, writes: Writes
+    ):
+        stored = await store.insert(make())
+        gate, blocker = await hold_writer(database)
+        writes.failures.append(None)  # the write through is written as it is
+        entered, release = writes.pause_next()
+
+        waiting = asyncio.ensure_future(store.write_through(replace(stored, incomplete_path='/intent', partial_size=7)))
+        await let_the_loop_run()
+        store.put(replace(stored, incomplete_path='/other', partial_size=9))
+        gate.release.set()
+        await blocker
+        await waiting
+
+        # The later change is held back in its own transaction, which has not
+        # been committed
+        assert await asyncio.get_running_loop().run_in_executor(None, entered.wait, 10)
+        assert [(t.incomplete_path, t.partial_size) for t in await committed(database)] == [('/intent', 7)]
+        release.set()
+        await store.flush()
+        assert [(t.incomplete_path, t.partial_size) for t in await committed(database)] == [('/other', 9)]
+
+    async def test_two_write_throughs_of_one_transfer_are_two_commits(
+        self, database: Database, store: TransferStore, writes: Writes
+    ):
+        stored = await store.insert(make())
+        gate, blocker = await hold_writer(database)
+        first = asyncio.ensure_future(store.write_through(replace(stored, partial_size=1)))
+        second = asyncio.ensure_future(store.write_through(replace(stored, partial_size=2)))
+        await let_the_loop_run()
+        gate.release.set()
+        await blocker
+        await asyncio.gather(first, second)
+
+        assert [[row.partial_size for _, row in batch] for batch in writes.batches] == [[1], [2]]
+        assert writes.synchronous == [2, 2]
+
+    async def test_a_delete_after_it_does_not_take_its_place_in_the_commit(
+        self, database: Database, store: TransferStore, writes: Writes
+    ):
+        stored = await store.insert(make())
+        gate, blocker = await hold_writer(database)
+        waiting = asyncio.ensure_future(store.write_through(replace(stored, partial_size=1)))
+        await let_the_loop_run()
+        store.delete(stored.id)
+        gate.release.set()
+        await blocker
+        await waiting
+        await store.flush()
+
+        assert writes.batches[0][0][1].partial_size == 1
+        assert len(writes.batches) == 2
+        assert await store.load() == []
+
+    async def test_a_failed_write_through_stays_in_front_of_what_came_after(
+        self, database: Database, store: TransferStore, writes: Writes
+    ):
+        stored = await store.insert(make())
+        gate, blocker = await hold_writer(database)
+        writes.fail_next()
+        waiting = asyncio.ensure_future(store.write_through(replace(stored, partial_size=1)))
+        await let_the_loop_run()
+        store.put(replace(stored, partial_size=2))
+        gate.release.set()
+        await blocker
+
+        with pytest.raises(StoreError):
+            await waiting
+        await store.flush()
+
+        assert [[row.partial_size for _, row in batch] for batch in writes.batches] == [[1], [1], [2]]
+        assert writes.synchronous == [2, 2, 1]
+        assert (await store.load())[0].partial_size == 2
+
+    async def test_what_was_committed_before_a_failure_is_answered(
+        self, database: Database, store: TransferStore, writes: Writes
+    ):
+        first, second = await store.insert(make()), await store.insert(make(remote_path='b'))
+        gate, blocker = await hold_writer(database)
+        writes.failures.extend([None, writes.fail_action()])
+        one = asyncio.ensure_future(store.write_through(replace(first, partial_size=1)))
+        two = asyncio.ensure_future(store.write_through(replace(second, partial_size=2)))
+        await let_the_loop_run()
+        gate.release.set()
+        await blocker
+
+        await one
+        with pytest.raises(StoreError):
+            await two
+        assert {t.remote_path: t.partial_size for t in await committed(database)}['@@a\\x.flac'] == 1
 
     async def test_a_put_before_it_is_not_merged_either(self, database: Database, store: TransferStore, writes: Writes):
         stored = await store.insert(make())

@@ -1,1 +1,1 @@
-"""Placeholder so the layer contract names a real module"""
+"""Transfers: the records, the rules for their states and what is stored"""
