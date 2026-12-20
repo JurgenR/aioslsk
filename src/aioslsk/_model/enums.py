@@ -90,3 +90,39 @@ class OverflowPolicy(enum.Enum):
     thing. Events that cannot be merged are queued, and when the queue is
     still full the subscription overflows as with ``RAISE``
     """
+
+
+class TransferDirection(enum.StrEnum):
+    """Whether we receive a file or send it"""
+
+    DOWNLOAD = 'download'
+    UPLOAD = 'upload'
+
+
+class TransferState(enum.StrEnum):
+    """Where a transfer is in its life"""
+
+    QUEUED = 'queued'
+    """Waiting: for a local slot, in the queue of the peer, for the peer to
+    come online or for the next retry
+    """
+    CONNECTING = 'connecting'
+    TRANSFERRING = 'transferring'
+    PAUSED = 'paused'
+    COMPLETE = 'complete'
+    FAILED = 'failed'
+    ABORTED = 'aborted'
+
+
+class TransferFailure(enum.StrEnum):
+    """What kind of failure ended or interrupted a transfer"""
+
+    CONNECTION_FAILED = 'connection_failed'
+    INTERRUPTED = 'interrupted'
+    FILE_NOT_SHARED = 'file_not_shared'
+    REMOTE_REJECTED = 'remote_rejected'
+    REMOTE_READ_ERROR = 'remote_read_error'
+    LOCAL_IO_ERROR = 'local_io_error'
+    INSUFFICIENT_SPACE = 'insufficient_space'
+    BLOCKED = 'blocked'
+    ATTEMPTS_EXHAUSTED = 'attempts_exhausted'

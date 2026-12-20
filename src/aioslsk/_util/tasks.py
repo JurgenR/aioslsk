@@ -8,6 +8,8 @@
 * :func:`run_uninterruptible`: blocking work in a thread that a cancelled
   caller still waits for, so the lock it holds stays held until the thread
   is done
+* :func:`run_to_completion`: the same for one short coroutine that makes
+  something that would be lost if it was interrupted
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import io
 import logging
 from typing import Any, TypeVar, TypeVarTuple
 
+from . import thread_work
 from .clock import Clock, SystemClock
 
 logger = logging.getLogger(__name__)
@@ -59,6 +62,7 @@ async def run_uninterruptible(executor: Executor | None, fn: Callable[[*Ts], T],
     exception, so it is logged
     """
     future = asyncio.get_running_loop().run_in_executor(executor, fn, *args)
+    thread_work.track(future)
     try:
         return await asyncio.shield(future)
     except asyncio.CancelledError:
@@ -78,6 +82,34 @@ async def run_uninterruptible(executor: Executor | None, fn: Callable[[*Ts], T],
             )
 
         raise  # the cancellation still wins
+
+
+async def run_to_completion(coro: Coroutine[Any, Any, T], *, discard: Callable[[T], object] | None = None) -> T:
+    """Run ``coro`` to its end, also if the caller is cancelled
+
+    For one step that makes something and cannot be interrupted half way, such
+    as binding a socket: a cancellation there leaves what was made with nobody
+    to close it. If the caller is cancelled meanwhile it waits for ``coro`` and
+    gives its result to ``discard``, then re-raises the cancellation. Keep
+    ``coro`` short, a cancellation waits for all of it
+    """
+    task = asyncio.create_task(coro)
+    task.add_done_callback(lambda task: task.cancelled() or task.exception())
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():  # also through repeated cancels
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                pass
+            except BaseException:
+                break
+
+        if discard is not None and not task.cancelled() and task.exception() is None:
+            discard(task.result())
+
+        raise
 
 
 class TaskScope:

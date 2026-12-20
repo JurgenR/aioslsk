@@ -4,7 +4,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from aioslsk._util.config_view import ConfigView
-from aioslsk._util.paths import to_path
+from aioslsk._model.paths import to_path
 from aioslsk._util.tickets import MAX_TICKET, TicketGenerator
 
 

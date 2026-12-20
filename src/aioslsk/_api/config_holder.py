@@ -40,7 +40,7 @@ def restart_required(old: Config, new: Config) -> bool:
     """Whether ``new`` differs from ``old`` in something that only takes
     effect when the client starts again
     """
-    return old.credentials != new.credentials or _ports(old) != _ports(new)
+    return old.credentials != new.credentials or _ports(old) != _ports(new) or old.data_dir != new.data_dir
 
 
 def _ports(config: Config) -> tuple[int | None, int | None]:
@@ -144,6 +144,7 @@ class ConfigHolder:
         return dataclasses.replace(
             current,
             credentials=effective.credentials,
+            data_dir=effective.data_dir,
             network=dataclasses.replace(
                 current.network,
                 listening_port=effective.network.listening_port,

@@ -90,6 +90,34 @@ jobs:
           name: report-${{ matrix.os }}-${{ matrix.python-version }}
           path: test-reports/report-${{ matrix.os }}-${{ matrix.python-version }}.xml
 
+  oldest-sqlite:
+    # Debian 11 ships SQLite 3.34.1, the oldest version the library supports
+    # (no RETURNING, no DROP COLUMN, FTS5 without contentless_delete), and the
+    # python image is linked against it. uv must not download a Python of its
+    # own: that one brings a newer SQLite
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    container: python:3.11-bullseye
+    env:
+      UV_PYTHON_DOWNLOADS: never
+      UV_SYSTEM_PYTHON: "1"
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        run: pip install uv
+
+      - name: Check the SQLite version
+        run: |
+          python -c "import sqlite3; print(sqlite3.sqlite_version); assert sqlite3.sqlite_version_info[:2] == (3, 34)"
+
+      - name: Install dependencies
+        run: uv sync --locked --python "$(which python)"
+
+      - name: Test with pytest
+        run: uv run --python "$(which python)" pytest
+
   publish-test-results:
     needs: tests
     if: always()

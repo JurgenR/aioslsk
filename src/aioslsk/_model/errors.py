@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 __all__ = [
     'AioSlskError',
     'AuthenticationError',
     'ClientStoppedError',
+    'DataDirLockedError',
     'ListenError',
     'PeerError',
     'RequestTimeoutError',
+    'StoreError',
+    'StoreVersionError',
     'SubscriptionOverflowError',
 ]
 
@@ -54,3 +59,33 @@ class SubscriptionOverflowError(AioSlskError):
 
 class ListenError(AioSlskError):
     """The listening ports could not be opened as the settings require"""
+
+
+class DataDirLockedError(AioSlskError):
+    """Another client holds the data directory"""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"the data directory {path} is in use by another client")
+        self.path: Path = path
+
+
+class StoreError(AioSlskError):
+    """The database cannot be opened or used
+
+    The error of SQLite or of the file system is the ``__cause__``
+    """
+
+
+class StoreVersionError(StoreError):
+    """The database was written by a newer version of the library
+
+    :param found: the schema version of the database
+    :param supported: the newest schema version of this library
+    """
+
+    def __init__(self, found: int, supported: int) -> None:
+        super().__init__(
+            f"the database has schema version {found}, this version of the library supports up to {supported}"
+        )
+        self.found: int = found
+        self.supported: int = supported

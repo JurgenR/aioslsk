@@ -70,10 +70,16 @@ async def _finish_closing(owner: object, writer: asyncio.StreamWriter, clock: Cl
     keeps that from ever finishing, so after the timeout the transport is
     aborted and the socket is closed. The abort is left standing when the
     caller is cancelled, the socket has to close all the same
+
+    ``wait_closed()`` waits on one future that every caller shares, and a
+    task that is cancelled while it waits on a future cancels that future.
+    Another caller, such as the shutdown that closes the same connection as a
+    start that is being cancelled, would be cancelled without being asked to.
+    So each caller waits through its own shield
     """
     handle = clock.call_later(DISCONNECT_TIMEOUT, _drop, owner, writer)
     try:
-        await writer.wait_closed()
+        await asyncio.shield(writer.wait_closed())
     except OSError as exc:
         logger.debug("%r : error while closing : %r", owner, exc)
 
