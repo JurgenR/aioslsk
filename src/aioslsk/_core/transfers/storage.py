@@ -127,6 +127,7 @@ class FileSystemDownloadStorage:
     :param install_id: the id of this installation, the start of the names of
         the files that it owns
     :param ops: the calls that touch the disk, replaced in tests
+    :param platform: ``sys.platform`` unless it is given, changed by tests
     """
 
     resumable: bool = True
@@ -140,7 +141,7 @@ class FileSystemDownloadStorage:
         install_id: str,
         *,
         ops: FileOps | None = None,
-        platform: str = sys.platform,
+        platform: str | None = None,
         use_links: bool = True,
     ) -> None:
         self._config: ConfigView[DownloadConfig] = config
@@ -153,7 +154,9 @@ class FileSystemDownloadStorage:
         need, so that two that start together do not both count on the same
         free space
         """
-        self._finaliser: Finaliser = Finaliser(self._ops, self._io, install_id, platform=platform, use_links=use_links)
+        self._finaliser: Finaliser = Finaliser(
+            self._ops, self._io, install_id, platform=platform or sys.platform, use_links=use_links
+        )
         escaped = re.escape(install_id)
         self._partial = re.compile(rf'^{escaped}-(\d+)-')
         self._staging = re.compile(rf'^\.{escaped}-(\d+)\.tmp$')

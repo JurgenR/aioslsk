@@ -134,7 +134,7 @@
     "DownloadStorage.finalise": "async def(self, transfer: 'TransferSnapshot', size: 'int', target: 'Path | None', on_exists: 'OnExists', log: 'FinalisationLog') -> 'Path | None'",
     "DownloadStorage.open_partial": "async def(self, transfer: 'TransferSnapshot', size: 'int', *, resume: 'bool') -> 'PartialWriter'",
     "DownloadStorage.recover": "async def(self, transfer: 'TransferSnapshot', size: 'int | None', log: 'FinalisationLog') -> 'Recovery'",
-    "FileSystemDownloadStorage": "class FileSystemDownloadStorage(object) init(config: 'ConfigView[DownloadConfig]', install_id: 'str', *, ops: 'FileOps | None' = None, platform: 'str' = 'linux', use_links: 'bool' = True) -> 'None'",
+    "FileSystemDownloadStorage": "class FileSystemDownloadStorage(object) init(config: 'ConfigView[DownloadConfig]', install_id: 'str', *, ops: 'FileOps | None' = None, platform: 'str | None' = None, use_links: 'bool' = True) -> 'None'",
     "FileSystemDownloadStorage.cleanup": "async def(self, live: 'Set[TransferId]', directories: 'Collection[Path]', target_directories: 'Collection[Path]' = ()) -> 'None'",
     "FileSystemDownloadStorage.close": "async def(self) -> 'None'",
     "FileSystemDownloadStorage.discard": "async def(self, transfer: 'TransferSnapshot', log: 'FinalisationLog') -> 'None'",
