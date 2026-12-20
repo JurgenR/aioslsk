@@ -17,7 +17,7 @@ from aioslsk._model.enums import OnExists
 from aioslsk._model.storage import RecoveryKind
 from aioslsk._util.config_view import ConfigView
 from tests.unit.core.transfers.helpers import Crash, FakeLog, FaultyOps, make_record
-from tests.waiting import eventually
+from tests.waiting import eventually, until_reached
 
 INSTALL = 'abc123'
 DATA = bytes(range(256)) * 8
@@ -522,7 +522,7 @@ class TestCommitPoint:
 
         s.log.before_commit = hold
         task = asyncio.ensure_future(s.finalise())
-        await reached.wait()
+        await until_reached(reached, task)
 
         task.cancel()
         await asyncio.sleep(0)

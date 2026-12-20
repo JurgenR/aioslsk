@@ -90,7 +90,9 @@ class FileOps:
 
     def fsync_path(self, path: Path) -> None:
         """Make the content of a file that is closed durable"""
-        fd = os.open(long_path(path), os.O_RDONLY | getattr(os, 'O_BINARY', 0))
+        # Windows flushes only a file that is open for writing
+        access = os.O_RDWR if sys.platform == 'win32' else os.O_RDONLY
+        fd = os.open(long_path(path), access | getattr(os, 'O_BINARY', 0))
         try:
             os.fsync(fd)
         finally:

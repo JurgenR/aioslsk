@@ -21,7 +21,7 @@ from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
 from aioslsk._util.tasks import TaskScope
 from tests.unit.core.transfers.helpers import FaultyOps, MemoryStore
-from tests.waiting import eventually, let_the_loop_run
+from tests.waiting import eventually, let_the_loop_run, until_reached
 
 S = TransferState
 INSTALL = 'abc123'
@@ -222,7 +222,7 @@ class TestLock:
 
         s.storage.finalise = slow  # type: ignore[method-assign]
         completing = asyncio.ensure_future(s.finisher.complete(record))
-        await inside.wait()
+        await until_reached(inside, completing)
 
         aborting = asyncio.ensure_future(s.finisher.abort(record, stopped))
         await let_the_loop_run()
@@ -246,7 +246,7 @@ class TestLock:
             await release.wait()
 
         aborting = asyncio.ensure_future(s.finisher.abort(record, slow_stop))
-        await inside.wait()
+        await until_reached(inside, aborting)
         completing = asyncio.ensure_future(s.finisher.complete(record))
         await let_the_loop_run()
         assert not completing.done()

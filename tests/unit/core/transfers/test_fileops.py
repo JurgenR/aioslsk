@@ -96,3 +96,16 @@ class TestRename:
         FileOps().rename(tmp_path / 'a', tmp_path / 'b')
 
         assert (tmp_path / 'b').read_bytes() == b'a'
+
+
+class TestFsync:
+    def test_a_closed_file_can_be_synced(self, tmp_path: Path):
+        # On Windows only a file that is open for writing can be flushed
+        path = tmp_path / 'a'
+        path.write_bytes(b'data')
+
+        FileOps().fsync_path(path)
+
+    def test_a_file_that_is_not_there_is_an_error(self, tmp_path: Path):
+        with pytest.raises(FileNotFoundError):
+            FileOps().fsync_path(tmp_path / 'nothing')

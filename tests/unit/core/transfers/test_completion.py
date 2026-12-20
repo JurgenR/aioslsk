@@ -16,7 +16,7 @@ from aioslsk._model.transfers import FailureInfo
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.tasks import TaskScope
 from tests.unit.core.transfers.test_finisher import DATA, INSTALL, Setup
-from tests.waiting import let_the_loop_run
+from tests.waiting import let_the_loop_run, until_reached
 
 S = TransferState
 
@@ -48,7 +48,7 @@ class TestOrder:
         s.store.write_through_hook = gate
         s.service.changed.connect(lambda r, previous: seen.append((r.state, -1)))
         completing = asyncio.ensure_future(s.finisher.complete(record))
-        await reached.wait()
+        await until_reached(reached, completing)
 
         # The row is being written: the transfer still is what it was
         assert record.state is S.TRANSFERRING
@@ -134,7 +134,7 @@ class TestOrder:
 
         s.store.write_through_hook = gate
         completing = asyncio.ensure_future(s.service.complete_download(record, s.target))
-        await reached.wait()
+        await until_reached(reached, completing)
         s.service.remove(record)
         release.set()
 
