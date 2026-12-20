@@ -53,7 +53,7 @@ class Coalescer(Generic[K, T]):
         """
         task = self._in_flight.get(key)
         if task is None:
-            task = self._scope.spawn(self._guard(make()), name=f'request-{key!r}')
+            task = self._scope.spawn(self._guard(make), name=f'request-{key!r}')
             self._in_flight[key] = task
             task.add_done_callback(lambda done: self._forget(key, done))
 
@@ -69,8 +69,10 @@ class Coalescer(Generic[K, T]):
             del self._in_flight[key]
 
     @staticmethod
-    async def _guard(request: Coroutine[Any, Any, T]) -> T | _Failed:
+    async def _guard(make: Callable[[], Coroutine[Any, Any, T]]) -> T | _Failed:
+        # The request is created here and not by the caller, so there is no
+        # coroutine that nobody awaits when the scope refuses the task
         try:
-            return await request
+            return await make()
         except Exception as exc:
             return _Failed(exc)

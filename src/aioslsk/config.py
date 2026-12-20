@@ -1,6 +1,6 @@
 """Public re-exports for ``aioslsk.config``"""
 
-from ._model.config import Config, Credentials, LimitsConfig, NetworkConfig
+from ._model.config import Config, Credentials, LimitsConfig, NetworkConfig, Reconnect
 from ._model.enums import ListenErrorMode, PeerConnectMode
 
 __all__ = [
@@ -10,4 +10,5 @@ __all__ = [
     'ListenErrorMode',
     'NetworkConfig',
     'PeerConnectMode',
+    'Reconnect',
 ]

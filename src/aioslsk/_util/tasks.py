@@ -364,14 +364,18 @@ class Once:
     def done(self) -> bool:
         return self._task is not None and self._task.done()
 
-    async def run(self) -> None:
-        """Start the operation if nobody did and wait until it is over"""
+    def start(self) -> None:
+        """Start the operation if nobody did, without waiting for it"""
         if self._task is None:
             self._task = asyncio.create_task(self._operation(), name=self._name)
             # Retrieved here, so that a run nobody waits for any more does not
             # report its exception as one that was never retrieved
             self._task.add_done_callback(lambda task: task.cancelled() or task.exception())
 
+    async def run(self) -> None:
+        """Start the operation if nobody did and wait until it is over"""
+        self.start()
+        assert self._task is not None
         await asyncio.shield(self._task)
 
 

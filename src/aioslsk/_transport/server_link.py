@@ -131,6 +131,7 @@ class ServerLink:
         )
         connection.generation = self._requests.begin_session()
         self._connection = connection
+        self._reader = None  # the one of the previous connection is not this connection's
         self._finished = False
 
     async def login(self, credentials: Credentials, version: ClientVersion = ClientVersion()) -> LoginResult:

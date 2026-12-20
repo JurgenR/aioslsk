@@ -233,6 +233,30 @@ class TestReading:
         assert setup.link.generation == first + 1
         assert setup.link.connected
 
+    async def test_connecting_again_after_a_connect_that_was_never_read_from(self, setup: Setup):
+        """The reader of an earlier connection must not be taken for this one's"""
+        await connect_and_login(setup)
+        setup.link.start_reading()
+        await setup.link.close()
+        await setup.link.connect()  # logged in never: only connected
+
+        await setup.link.close()
+
+        assert not setup.link.connected
+        await setup.link.connect()
+        assert setup.link.connected
+
+    async def test_connecting_again_after_the_server_dropped_us_twice(self, setup: Setup):
+        for _ in range(3):
+            await connect_and_login(setup)
+            setup.link.start_reading()
+            setup.server.drop()
+            await eventually(lambda: not setup.link.connected)
+            await setup.link.close()
+
+        await connect_and_login(setup)
+        assert setup.link.connected
+
     async def test_connecting_twice_is_a_mistake(self, setup: Setup):
         await setup.link.connect()
 

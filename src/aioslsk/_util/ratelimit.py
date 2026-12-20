@@ -126,10 +126,18 @@ class LimitedRateLimiter(RateLimiter):
         self._clock: Clock = clock if clock is not None else SystemClock()
         self._tokens: float = 0.0
         self.last_refill = self._clock.monotonic()
-        self.capacity: int = self.limit_bps
-        self.min_chunk_size: int = self._clamp_chunk_size(self.limit_bps * INTERVAL)
-        self.max_chunk_size: int = self._clamp_chunk_size(self.limit_bps * self.MAX_CHUNK_DURATION)
+        self.capacity: int = 0
+        self.min_chunk_size: int = 0
+        self.max_chunk_size: int = 0
         self._lock: asyncio.Lock = asyncio.Lock()
+        self._sleepers: set[asyncio.Future[None]] = set()
+        self._apply(self.limit_bps)
+
+    def _apply(self, limit_bps: int) -> None:
+        self.limit_bps = limit_bps
+        self.capacity = limit_bps
+        self.min_chunk_size = self._clamp_chunk_size(limit_bps * INTERVAL)
+        self.max_chunk_size = self._clamp_chunk_size(limit_bps * self.MAX_CHUNK_DURATION)
 
     def _clamp_chunk_size(self, size: float) -> int:
         return max(self.MIN_CHUNK_SIZE, min(self.MAX_CHUNK_SIZE, int(size)))
@@ -182,7 +190,24 @@ class LimitedRateLimiter(RateLimiter):
                     return amount
 
                 missing = self.min_chunk_size - self._tokens
-                await self._clock.sleep(max(MIN_WAIT, missing / self.limit_bps))
+                await self._sleep(max(MIN_WAIT, missing / self.limit_bps))
+
+    async def _sleep(self, delay: float) -> None:
+        """Sleep, or until the limit changes: the wait was worked out for the
+        old limit
+        """
+        future: asyncio.Future[None] = asyncio.Future()
+        self._sleepers.add(future)
+        handle = self._clock.call_later(delay, _wake, future)
+        try:
+            await future
+        finally:
+            handle.cancel()
+            self._sleepers.discard(future)
+
+    def _wake_sleepers(self) -> None:
+        for future in tuple(self._sleepers):
+            _wake(future)
 
     def add_tokens(self, token_amount: int) -> None:
         self._tokens = min(float(self.capacity), self._tokens + token_amount)
@@ -190,3 +215,97 @@ class LimitedRateLimiter(RateLimiter):
     def copy_tokens(self, other: RateLimiter) -> None:
         other.refill()
         self.add_tokens(other.bucket)
+
+
+def _wake(future: asyncio.Future[None]) -> None:
+    if not future.done():
+        future.set_result(None)
+
+
+class AdjustableRateLimiter(LimitedRateLimiter):
+    """A limiter whose limit can change while transfers are using it
+
+    One limiter lives for a direction, so a transfer that holds on to it, and
+    tokens that it hands back later, always meet the same bucket. Changing the
+    limit:
+
+    * settles the tokens that arrived under the old limit first
+    * keeps the tokens that are there, up to the new capacity
+    * wakes whoever is waiting, who then waits as long as the new limit needs
+    * makes the limiter unlimited when the limit is 0, and the other way round
+      (an unlimited limiter has no tokens, nothing to give back)
+    """
+
+    def __init__(self, limit_kbps: int, clock: Clock | None = None) -> None:
+        if limit_kbps < 0:
+            raise ValueError("the limit cannot be negative")
+
+        super().__init__(limit_kbps if limit_kbps > 0 else 1, clock)
+        if limit_kbps == 0:
+            self._apply(0)
+
+    @property
+    def unlimited(self) -> bool:
+        return self.limit_bps == 0
+
+    def set_limit(self, limit_kbps: int) -> None:
+        """Change the limit
+
+        :raise ValueError: the limit is negative
+        """
+        if limit_kbps < 0:
+            raise ValueError("the limit cannot be negative")
+
+        if not self.unlimited:
+            self.refill()
+        else:
+            self.last_refill = self._clock.monotonic()
+
+        self._apply(limit_kbps * 1024)
+        self._tokens = min(self._tokens, float(self.capacity))
+        self._wake_sleepers()
+
+    def _apply(self, limit_bps: int) -> None:
+        super()._apply(limit_bps)
+        if limit_bps == 0:
+            self._tokens = 0.0
+            self.min_chunk_size = 0
+            self.max_chunk_size = UnlimitedRateLimiter.CHUNK_SIZE
+
+    @property
+    def bucket(self) -> int:
+        return 0 if self.unlimited else super().bucket
+
+    @bucket.setter
+    def bucket(self, value: int) -> None:
+        if not self.unlimited:
+            self._tokens = float(min(value, self.capacity))
+
+    def is_empty(self) -> bool:
+        return False if self.unlimited else super().is_empty()
+
+    def refill(self) -> bool:
+        if self.unlimited:
+            self.last_refill = self._clock.monotonic()
+            return False
+        return super().refill()
+
+    async def take_tokens(self) -> int:
+        """Like :meth:`LimitedRateLimiter.take_tokens`, and the limit may
+        change, also to unlimited, while this waits
+        """
+        async with self._lock:
+            while True:
+                if self.unlimited:
+                    return UnlimitedRateLimiter.CHUNK_SIZE
+                if not self.refill():
+                    amount = min(int(self._tokens), self.max_chunk_size)
+                    self._tokens -= amount
+                    return amount
+
+                missing = self.min_chunk_size - self._tokens
+                await self._sleep(max(MIN_WAIT, missing / self.limit_bps))
+
+    def add_tokens(self, token_amount: int) -> None:
+        if not self.unlimited:
+            super().add_tokens(token_amount)

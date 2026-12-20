@@ -9,6 +9,7 @@ To accept a deliberate change::
     UPDATE_SNAPSHOT=1 uv run pytest tests/unit/test_public_api.py
 """
 
+import dataclasses
 import enum
 import importlib
 import inspect
@@ -24,6 +25,8 @@ import pytest
 import aioslsk
 
 SNAPSHOT = Path(__file__).parent / 'snapshots' / 'public_api.json'
+
+CONTEXT_MANAGER_METHODS = {'__aenter__', '__aexit__', '__aiter__', '__anext__', '__enter__', '__exit__'}
 
 PUBLIC_MODULES = ['aioslsk', 'aioslsk.config', 'aioslsk.errors', 'aioslsk.events', 'aioslsk.protocol']
 
@@ -45,11 +48,37 @@ def describe(obj: Any) -> str:
     return repr(obj)
 
 
+def describe_members(cls: type) -> dict[str, str]:
+    """The public methods and properties of a class that is not plain data"""
+    if issubclass(cls, (enum.Enum, BaseException)) or dataclasses.is_dataclass(cls):
+        return {}
+
+    members: dict[str, str] = {}
+    for name in sorted(dir(cls)):
+        if name.startswith('_') and name not in CONTEXT_MANAGER_METHODS:
+            continue
+        member = inspect.getattr_static(cls, name)
+        if isinstance(member, property):
+            hints = typing.get_type_hints(member.fget) if member.fget else {}
+            returned = hints.get('return')
+            members[name] = f"property -> {getattr(returned, '__name__', returned)}"
+        elif inspect.isfunction(member):
+            kind = 'async def' if inspect.iscoroutinefunction(member) else 'def'
+            members[name] = f"{kind}{inspect.signature(member)}"
+    return members
+
+
 def current_api() -> dict[str, dict[str, str]]:
     api: dict[str, dict[str, str]] = {}
     for name in PUBLIC_MODULES:
         module = importlib.import_module(name)
-        api[name] = {export: describe(getattr(module, export)) for export in sorted(module.__all__)}
+        entries: dict[str, str] = {}
+        for export in sorted(module.__all__):
+            obj = getattr(module, export)
+            entries[export] = describe(obj)
+            if isinstance(obj, type):
+                entries.update({f"{export}.{member}": text for member, text in describe_members(obj).items()})
+        api[name] = entries
     return api
 
 
@@ -85,3 +114,34 @@ def test_package_is_typed():
     package = Path(aioslsk.__file__).parent
 
     assert (package / 'py.typed').is_file()
+
+
+PATH_PARAMETERS = {'path', 'paths', 'directory', 'data_dir', 'incomplete_directory', 'exclude'}
+
+
+def public_callables():
+    for name in PUBLIC_MODULES:
+        module = importlib.import_module(name)
+        for export in module.__all__:
+            obj = getattr(module, export)
+            if inspect.isclass(obj):
+                yield f"{name}.{export}", obj
+                for member in dir(obj):
+                    if not member.startswith('_') and inspect.isfunction(inspect.getattr_static(obj, member)):
+                        yield f"{name}.{export}.{member}", getattr(obj, member)
+            elif inspect.isfunction(obj):
+                yield f"{name}.{export}", obj
+
+
+def test_every_path_parameter_is_annotated_strpath():
+    wrong: list[str] = []
+    for qualified_name, obj in public_callables():
+        try:
+            hints = typing.get_type_hints(obj)
+        except (TypeError, NameError):
+            continue
+        for parameter, hint in hints.items():
+            if parameter in PATH_PARAMETERS and 'StrPath' not in repr(hint) and 'PathLike' not in repr(hint):
+                wrong.append(f"{qualified_name}({parameter}: {hint})")
+
+    assert not wrong, wrong

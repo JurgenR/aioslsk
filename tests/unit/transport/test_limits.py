@@ -3,7 +3,7 @@
 from aioslsk._model.config import LimitsConfig
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
-from aioslsk._util.ratelimit import LimitedRateLimiter, UnlimitedRateLimiter
+from aioslsk._util.ratelimit import AdjustableRateLimiter
 from aioslsk._transport.limits import RateLimits
 
 
@@ -11,8 +11,9 @@ class TestRateLimits:
     def test_limiters_follow_the_config(self, clock: ManualClock):
         limits = RateLimits(ConfigView.fixed(LimitsConfig(upload_kbps=10, download_kbps=0)), clock)
 
-        assert isinstance(limits.upload, LimitedRateLimiter)
-        assert isinstance(limits.download, UnlimitedRateLimiter)
+        assert isinstance(limits.upload, AdjustableRateLimiter)
+        assert not limits.upload.unlimited
+        assert limits.download.unlimited
 
     def test_reload_applies_the_new_limit(self, clock: ManualClock):
         current = [LimitsConfig(upload_kbps=10)]
@@ -22,7 +23,7 @@ class TestRateLimits:
         current[0] = LimitsConfig(upload_kbps=20, download_kbps=5)
         limits.reload()
 
-        assert limits.upload is not before
+        assert limits.upload is before  # the same limiter, with a new limit
         assert limits.upload.limit_bps == 20 * 1024
         assert limits.download.limit_bps == 5 * 1024
 
@@ -46,4 +47,4 @@ class TestRateLimits:
         current[0] = LimitsConfig()
         limits.reload()
 
-        assert isinstance(limits.download, UnlimitedRateLimiter)
+        assert limits.download.unlimited

@@ -1,0 +1,152 @@
+"""The current configuration and the way it changes
+
+One place holds the :class:`Config`. Changes are applied one at a time, each
+one derived from what is current when it is applied, so two changes made at
+the same moment cannot lose each other
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable, Sequence
+import dataclasses
+import logging
+from typing import Protocol
+
+from .._model.config import Config
+from .._model.events import ConfigChanged, Event
+from .._util.config_view import ConfigView
+
+__all__ = [
+    'ConfigHolder',
+    'ConfigHook',
+    'restart_required',
+]
+
+logger = logging.getLogger(__name__)
+
+
+class ConfigHook(Protocol):
+    """A component with state derived from the configuration
+
+    The hook is synchronous and must not fail for a valid configuration:
+    whatever can fail runs in a task and reports through its own events
+    """
+
+    def config_changed(self, old: Config, new: Config) -> None: ...
+
+
+def restart_required(old: Config, new: Config) -> bool:
+    """Whether ``new`` differs from ``old`` in something that only takes
+    effect when the client starts again
+    """
+    return old.credentials != new.credentials or _ports(old) != _ports(new)
+
+
+def _ports(config: Config) -> tuple[int | None, int | None]:
+    return config.network.listening_port, config.network.obfuscated_port
+
+
+class ConfigHolder:
+    """Holds the configuration, applies changes and tells about them
+
+    :param publish: gives an event to the public event bus
+    :param strict: raise the failure of a hook once the change is applied,
+        otherwise it is logged. All tests run strict
+    """
+
+    def __init__(self, config: Config, publish: Callable[[Event], None], *, strict: bool = False) -> None:
+        self.strict: bool = strict
+        self._current: Config = config
+        self._effective: Config | None = None
+        self._publish: Callable[[Event], None] = publish
+        self._lock: asyncio.Lock = asyncio.Lock()
+        self._hooks: list[ConfigHook] = []
+
+        self.view: ConfigView[Config] = ConfigView(lambda: self._current)
+        """The configuration as it is now"""
+        self.effective: ConfigView[Config] = ConfigView(self._read_effective)
+        """What the library works with: the current configuration, except that
+        what only takes effect at the next start is what was current at the
+        start
+        """
+
+    @property
+    def current(self) -> Config:
+        return self._current
+
+    @property
+    def started(self) -> bool:
+        return self._effective is not None
+
+    def set_hooks(self, hooks: Sequence[ConfigHook]) -> None:
+        """Replace the hooks. They are called on every change, in this order"""
+        self._hooks = list(hooks)
+
+    def capture(self) -> None:
+        """Remember the values that only take effect at a start, called when
+        the client starts
+        """
+        self._effective = self._current
+
+    def release(self) -> None:
+        """Forget them, called when the client has stopped"""
+        self._effective = None
+
+    async def update_config(self, new: Config) -> None:
+        """Replace the configuration
+
+        :raise TypeError: ``new`` is not a :class:`Config`
+        """
+        await self.mutate_config(lambda _current: new)
+
+    async def mutate_config(self, transform: Callable[[Config], Config]) -> None:
+        """Replace the configuration by what ``transform`` makes of the one
+        that is current when this change is applied
+
+        ``transform`` is called once, synchronously, and must not wait. When
+        it raises or returns something invalid nothing has been applied
+        """
+        async with self._lock:
+            old = self._current
+            new = transform(old)
+            if not isinstance(new, Config):
+                raise TypeError(f"expected a Config, got {type(new).__name__}")
+            if new == old:
+                return
+
+            # Nothing below waits: no one sees the new configuration without
+            # the hooks having run, and no change comes in between
+            restart = self.started and restart_required(old, new)
+            self._current = new
+            failures = self._run_hooks(old, new)
+            self._publish(ConfigChanged(new, old, restart_required=restart))
+
+        if self.strict and failures:
+            raise failures[0]
+
+    def _run_hooks(self, old: Config, new: Config) -> list[Exception]:
+        failures: list[Exception] = []
+        for hook in tuple(self._hooks):
+            try:
+                hook.config_changed(old, new)
+            except Exception as exc:
+                logger.exception("config hook %r failed", hook)
+                failures.append(exc)
+        return failures
+
+    def _read_effective(self) -> Config:
+        effective = self._effective
+        if effective is None:
+            return self._current
+
+        current = self._current
+        return dataclasses.replace(
+            current,
+            credentials=effective.credentials,
+            network=dataclasses.replace(
+                current.network,
+                listening_port=effective.network.listening_port,
+                obfuscated_port=effective.network.obfuscated_port,
+            ),
+        )

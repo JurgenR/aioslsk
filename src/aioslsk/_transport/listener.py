@@ -94,10 +94,15 @@ class Listener:
             (self._plain, config.listening_port),
             (self._obfuscated, config.obfuscated_port),
         ]
-        results = await asyncio.gather(
-            *[self._open(port, number) for port, number in wanted if number is not None],
-            return_exceptions=True,
-        )
+        try:
+            results = await asyncio.gather(
+                *[self._open(port, number) for port, number in wanted if number is not None],
+                return_exceptions=True,
+            )
+        except BaseException:
+            # Cancelled: what was opened is not for anybody
+            self.close()
+            raise
         failed = [result for result in results if isinstance(result, BaseException)]
         for failure in failed:
             if not isinstance(failure, OSError):

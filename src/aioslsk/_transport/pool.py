@@ -84,6 +84,8 @@ class PeerPool:
 
         task = self._connecting.get(username)
         if task is None:
+            if len(self._states) + len(self._connecting) >= MAX_POOL_CONNECTIONS:
+                raise PeerError(f"{MAX_POOL_CONNECTIONS} connections are open or being made")
             task = self._scope.spawn(self._connect(username), name=f'connect-{username}')
             self._connecting[username] = task
             task.add_done_callback(lambda _: self._connecting.pop(username, None))
@@ -199,8 +201,13 @@ class PeerPool:
         if not isinstance(connection, MessageConnection):
             raise TypeError("the connector returned a file connection for a peer connection")
 
-        if self._closing or not self._register(connection, opened_by_peer=False):
+        if self._closing:
             connection.abort()
+            return PeerError("the pool is closed")
+        if len(self._states) >= MAX_POOL_CONNECTIONS:
+            connection.abort(CloseReason.OVERLOADED)
+            return PeerError(f"{MAX_POOL_CONNECTIONS} connections are open")
+        if not self._register(connection, opened_by_peer=False):
             return PeerError("the pool is closed")
 
         return connection
