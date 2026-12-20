@@ -7,7 +7,7 @@ anything that is not listed. ``aioslsk.protocol`` is public and provisional
 
 from ._model.config import Config, Credentials
 from ._model.enums import ClientState, StateReason, UserStatus
-from ._util.paths import StrPath
+from ._model.paths import StrPath
 from .client import Client
 
 __all__ = [

@@ -7,8 +7,8 @@ together with the services that read them
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-
 from .enums import ListenErrorMode, PeerConnectMode
+from .paths import StrPath, to_path
 
 __all__ = [
     'Config',
@@ -104,7 +104,17 @@ class NetworkConfig:
 
 @dataclass(frozen=True, slots=True)
 class Config:
-    """Everything a user would see as a setting"""
+    """Everything a user would see as a setting
+
+    :param data_dir: where the database lives, ``str`` or ``pathlib``, held
+        as an absolute ``Path``. ``None`` keeps nothing after the client has
+        stopped: a temporary database is used and deleted
+    """
 
     credentials: Credentials
     network: NetworkConfig = field(default_factory=NetworkConfig)
+    data_dir: StrPath | None = None
+
+    def __post_init__(self) -> None:
+        if self.data_dir is not None:
+            object.__setattr__(self, 'data_dir', to_path(self.data_dir, absolute=True))

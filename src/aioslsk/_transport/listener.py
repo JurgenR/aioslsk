@@ -13,7 +13,7 @@ from .._model.config import NetworkConfig
 from .._model.enums import ListenErrorMode
 from .._util.clock import Clock, SystemClock
 from .._util.config_view import ConfigView
-from .._util.tasks import TaskScope
+from .._util.tasks import TaskScope, run_to_completion
 from ..protocol.errors import ProtocolError
 from .connector import PeerConnector, Streams
 from .constants import DEFAULT_LISTENING_HOST, MAX_HANDSHAKES, PEER_INIT_TIMEOUT
@@ -157,12 +157,17 @@ class Listener:
                 )
 
     async def _open(self, port: _Port, number: int) -> None:
-        server = await asyncio.start_server(
-            partial(self._accepted, port.obfuscated),
-            DEFAULT_LISTENING_HOST,
-            number,
-            family=socket.AF_INET,
-            reuse_address=sys.platform != 'win32',
+        # Not to be interrupted: ``start_server`` that is cancelled after it
+        # made its sockets leaks them, nobody has the server to close
+        server = await run_to_completion(
+            asyncio.start_server(
+                partial(self._accepted, port.obfuscated),
+                DEFAULT_LISTENING_HOST,
+                number,
+                family=socket.AF_INET,
+                reuse_address=sys.platform != 'win32',
+            ),
+            discard=asyncio.Server.close,
         )
         port.server = server
         port.port = int(server.sockets[0].getsockname()[1])

@@ -12,14 +12,14 @@
     "Client.stop": "async def(self) -> 'None'",
     "Client.update_config": "async def(self, config: 'Config') -> 'None'",
     "ClientState": "enum(STOPPED, CONNECTING, LOGGING_IN, READY, RECONNECTING, DISCONNECTED, STOPPING)",
-    "Config": "class Config(object) init(credentials: 'Credentials', network: 'NetworkConfig' = <factory>) -> None",
+    "Config": "class Config(object) init(credentials: 'Credentials', network: 'NetworkConfig' = <factory>, data_dir: 'StrPath | None' = None) -> None",
     "Credentials": "class Credentials(object) init(username: 'str', password: 'str') -> None",
     "StateReason": "enum(REQUESTED, KICKED, REFUSED, AUTHENTICATION_FAILED, CONNECTION_LOST, INTERNAL_ERROR, STOP_INCOMPLETE)",
     "StrPath": "union(PathLike, str)",
     "UserStatus": "enum(OFFLINE, AWAY, ONLINE)"
   },
   "aioslsk.config": {
-    "Config": "class Config(object) init(credentials: 'Credentials', network: 'NetworkConfig' = <factory>) -> None",
+    "Config": "class Config(object) init(credentials: 'Credentials', network: 'NetworkConfig' = <factory>, data_dir: 'StrPath | None' = None) -> None",
     "Credentials": "class Credentials(object) init(username: 'str', password: 'str') -> None",
     "LimitsConfig": "class LimitsConfig(object) init(upload_kbps: 'int' = 0, download_kbps: 'int' = 0) -> None",
     "ListenErrorMode": "enum(ALL, ANY, CLEAR)",
@@ -31,9 +31,12 @@
     "AioSlskError": "class AioSlskError(Exception)",
     "AuthenticationError": "class AuthenticationError(AioSlskError) init(reason: 'str' = '') -> 'None'",
     "ClientStoppedError": "class ClientStoppedError(AioSlskError)",
+    "DataDirLockedError": "class DataDirLockedError(AioSlskError) init(path: 'Path') -> 'None'",
     "ListenError": "class ListenError(AioSlskError)",
     "PeerError": "class PeerError(AioSlskError)",
     "RequestTimeoutError": "class RequestTimeoutError(AioSlskError) init(request: 'str') -> 'None'",
+    "StoreError": "class StoreError(AioSlskError)",
+    "StoreVersionError": "class StoreVersionError(StoreError) init(found: 'int', supported: 'int') -> 'None'",
     "SubscriptionOverflowError": "class SubscriptionOverflowError(AioSlskError) init(maxsize: 'int') -> 'None'"
   },
   "aioslsk.events": {

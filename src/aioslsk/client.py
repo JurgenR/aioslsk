@@ -12,6 +12,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 import inspect
 import logging
+from pathlib import Path
 from types import TracebackType
 from typing import ClassVar, Self
 
@@ -21,6 +22,8 @@ from ._core.session import Session
 from ._model.config import Config
 from ._model.enums import ClientState, StateReason
 from ._model.errors import ClientStoppedError
+from ._store.db import Database
+from ._store.transfer_store import TransferStore
 from ._transport.connector import PeerConnector
 from ._transport.decoder import Decoder
 from ._transport.limits import RateLimits
@@ -54,12 +57,20 @@ TASKS_MARGIN: float = 1
 """Seconds that the step of the tasks is given on top of the above, for what
 cancelling takes
 """
+STORE_TIMEOUT: float = 5
+"""Seconds that :meth:`Client.stop` waits for the database to close, which
+waits for the tasks that own a resource
+"""
 DECODER_TIMEOUT: float = 5
 """Seconds that :meth:`Client.stop` waits for the running decodes"""
 EVENT_DELIVERY_TIMEOUT: float = 5
 """Seconds that :meth:`Client.stop` gives the event callbacks to receive what
 is queued
 """
+
+
+def _data_dir(config: Config) -> Path | None:
+    return None if config.data_dir is None else Path(config.data_dir)
 
 
 class Client:
@@ -102,6 +113,9 @@ class Client:
         effective = self._holder.effective
         network = effective.select(lambda c: c.network)
         credentials = effective.select(lambda c: c.credentials)
+
+        self._database: Database = Database(effective.select(_data_dir), on_failure=self._fail)
+        self._transfer_store: TransferStore = TransferStore(self._database)
 
         self._requests: RequestRegistry = RequestRegistry(strict=self._strict)
         self._router: Router = Router(self._requests, strict=self._strict)
@@ -228,6 +242,7 @@ class Client:
     async def _start(self) -> Exception | None:
         """The steps of :meth:`start`, the failure is the result"""
         try:
+            await self._database.open()
             await self._listener.bind()
             await self._session.connect()
             await self._session.login()
@@ -339,9 +354,16 @@ class Client:
                 'the tasks', lambda: self._scope.close(TASKS_TIMEOUT), TASKS_TIMEOUT + TASKS_MARGIN, failures
             )
             await self._step('the decoder', self._decoder.close, DECODER_TIMEOUT, failures)
+            # Last: nothing that uses the database is running any more, or the
+            # step waits for it, see _close_store
+            await self._step('the database', self._close_store, STORE_TIMEOUT, failures)
 
             # A step that is not done keeps what it owns open
-            incomplete = bool(self._scope.unfinished_owning) or any(not step.done for step in self._steps.values())
+            unfinished = [name for name, step in self._steps.items() if not step.done]
+            unfinished += [task.get_name() for task in self._scope.unfinished_owning]
+            incomplete = bool(unfinished)
+            if incomplete:
+                logger.warning("the client stopped, but not everything is closed yet : %s", ', '.join(unfinished))
             self._holder.release()
             self._session.stopped(StateReason.STOP_INCOMPLETE if incomplete else self._stop_reason)
         finally:
@@ -379,6 +401,37 @@ class Client:
                 await step.run()
         except TimeoutError:
             logger.warning("closing %s is not done after %s seconds, going on without waiting for it", name, deadline)
+
+    async def _close_store(self) -> None:
+        """Write what is queued and close the database
+
+        A task that owns a resource may still be using the connection: this
+        waits for it, and the deadline of the step only ends the waiting of
+        the shutdown, not this. The database is closed also when what is
+        queued cannot be written, then the step fails with that error: the
+        changes are lost and the caller has to know
+        """
+        owning = self._scope.unfinished_owning
+        if owning:
+            await asyncio.wait(owning)
+
+        failures: list[Exception] = []
+        try:
+            if self._database.is_open:
+                await self._transfer_store.flush()
+        except Exception as exc:
+            logger.error("the transfer changes were not written, they are lost", exc_info=exc)
+            failures.append(exc)
+
+        try:
+            await self._database.close()
+        except Exception as exc:
+            failures.append(exc)
+
+        if len(failures) == 1:
+            raise failures[0]
+        if failures:
+            raise ExceptionGroup("failed to close the database", failures)
 
     async def _cancel_start(self) -> None:
         task = self._startup

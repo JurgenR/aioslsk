@@ -20,6 +20,15 @@ import time
 from types import TracebackType
 from typing import Any, Protocol, Self, TypeVar
 
+from . import thread_work
+
+SETTLE_EXTRA_ROUNDS: int = 1000
+"""The most turns :meth:`ManualClock.settle` adds while more is ready"""
+THREAD_WORK_TIMEOUT: float = 10
+"""Real seconds that a manual clock waits for work in a thread"""
+THREAD_WORK_POLL: float = 0.001
+"""Real seconds between two looks at the work in a thread"""
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar('T')
@@ -186,6 +195,11 @@ class ManualClock(Clock):
         Raise it for code with long chains of tasks waking each other, lower
         it for a test that fires many timers
         """
+        self.wait_for_threads: bool = True
+        """Whether :meth:`settle` waits for work that runs in a thread
+
+        Turn it off in a test that keeps a thread blocked on purpose
+        """
         self._heap: list[tuple[float, int, _ManualHandle]] = []
         self._counter = itertools.count()
 
@@ -228,11 +242,33 @@ class ManualClock(Clock):
         """Let everything that is ready to run on the loop run
 
         Time does not move. This gives the tasks a fixed number of turns
-        (:attr:`settle_rounds`), it does not wait until nothing is runnable:
-        a test must not depend on how many turns a chain of tasks takes
+        (:attr:`settle_rounds`) and goes on while the loop has more ready, up
+        to a limit, so a test does not depend on how many turns a chain of
+        tasks takes. Work
+        that was handed to a thread is waited for in real time, see
+        :mod:`.thread_work`
         """
-        for _ in range(self.settle_rounds):
-            await asyncio.sleep(0)
+        deadline = time.monotonic() + THREAD_WORK_TIMEOUT
+        while True:
+            for _ in range(self.settle_rounds):
+                await asyncio.sleep(0)
+
+            # A long chain of tasks waking each other is not cut off half way
+            for _ in range(SETTLE_EXTRA_ROUNDS):
+                if not _has_ready_callbacks():
+                    break
+
+                await asyncio.sleep(0)
+
+            # Work in a thread takes real time, and what it wakes runs after
+            if not self.wait_for_threads or not thread_work.pending():
+                return
+
+            if time.monotonic() >= deadline:
+                logger.warning("work in a thread is not done after %s seconds", THREAD_WORK_TIMEOUT)
+                return
+
+            await asyncio.sleep(THREAD_WORK_POLL)
 
     async def advance(self, delta: float) -> None:
         """Move time forward by ``delta`` seconds
@@ -269,6 +305,16 @@ class ManualClock(Clock):
 
         await self.advance(max(deadline - self._now, 0))
         return True
+
+
+def _has_ready_callbacks() -> bool:
+    """Whether the loop has callbacks waiting, other than the one running
+
+    Not part of the asyncio API: if it is not there the fixed number of turns
+    is all there is
+    """
+    ready = getattr(asyncio.get_running_loop(), '_ready', None)
+    return bool(ready)
 
 
 def _resolve(future: asyncio.Future[Any]) -> None:

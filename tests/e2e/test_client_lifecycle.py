@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import replace
 import logging
+from pathlib import Path
 import random
 import socket
 import sys
@@ -16,9 +18,15 @@ import sys
 import pytest
 import pytest_asyncio
 
-from aioslsk import Client, ClientState, Config, Credentials, StateReason
+from aioslsk import Client, ClientState, Config, Credentials, StateReason, StrPath
 from aioslsk._model.config import LimitsConfig, NetworkConfig, Reconnect
-from aioslsk._model.errors import AuthenticationError, ClientStoppedError
+from aioslsk._model.errors import (
+    AuthenticationError,
+    ClientStoppedError,
+    DataDirLockedError,
+    StoreError,
+    StoreVersionError,
+)
 from aioslsk._model.events import (
     AdminMessageReceived,
     ClientEvent,
@@ -98,7 +106,14 @@ def make_client(mock_server: tuple[MockServer, int], clock: ManualClock) -> Call
     class LenientClient(ManualClient):
         _strict = False
 
-    def make(name: str = 'alice', *, port: int | None = None, strict: bool = True, **network: object) -> Recording:
+    def make(
+        name: str = 'alice',
+        *,
+        port: int | None = None,
+        strict: bool = True,
+        data_dir: StrPath | None = None,
+        **network: object,
+    ) -> Recording:
         network.setdefault('listening_port', 0)
         network.setdefault('obfuscated_port', 0)
         network.setdefault('reconnect', RECONNECT)
@@ -110,6 +125,7 @@ def make_client(mock_server: tuple[MockServer, int], clock: ManualClock) -> Call
                 upnp=False,
                 **network,  # type: ignore[arg-type]
             ),
+            data_dir=data_dir,
         )
         recording = Recording((ManualClient if strict else LenientClient)(config))
         started.append(recording.client)
@@ -743,15 +759,23 @@ class TestStopping:
 
         stopping = asyncio.ensure_future(alice.client.stop())
         await let_the_loop_run()
-        await clock.advance(5)
+        # The tasks get their time, then the database is waited for, which waits for them
+        for _ in range(10):
+            if stopping.done():
+                break
+            await clock.advance(5)
+            await let_the_loop_run()
         await stopping
 
         assert (await alice.delivered())[-1] == (S.STOPPED, StateReason.STOP_INCOMPLETE)
+        assert alice.client._database.is_open  # the task may still be using it
         with pytest.raises(ClientStoppedError, match='previous run'):
             await alice.client.start()
 
         release.set()
         await task
+        await eventually(lambda: alice.client._steps['the database'].done)
+        assert not alice.client._database.is_open
         await alice.forget()
         await alice.client.start()
         assert alice.client.state is S.READY
@@ -1264,3 +1288,158 @@ class TestOverlappingOperations:
         assert client.state is S.STOPPED, f"seed {seed}: {log}"
         assert not client._link.connected, f"seed {seed}: {log}"
         assert client._listener.ports == (0, 0), f"seed {seed}: {log}"
+
+
+class TestDataDirectory:
+    async def test_the_database_is_made_in_the_data_directory(self, make_client, tmp_path: Path):
+        alice = make_client(data_dir=tmp_path / 'data')
+
+        await alice.client.start()
+
+        assert (tmp_path / 'data' / 'aioslsk.db').is_file()
+        assert alice.client._database.path.parent == tmp_path / 'data'
+
+    async def test_a_second_client_cannot_use_the_directory(self, make_client, tmp_path: Path):
+        alice, bob = make_client(data_dir=tmp_path), make_client('bob', data_dir=tmp_path)
+        await alice.client.start()
+
+        with pytest.raises(DataDirLockedError) as raised:
+            await bob.client.start()
+
+        assert raised.value.path == tmp_path
+        assert bob.client.state is S.STOPPED
+        assert alice.client.state is S.READY
+
+    async def test_the_directory_is_free_again_after_the_client_stopped(self, make_client, tmp_path: Path):
+        alice = make_client(data_dir=tmp_path)
+        await alice.client.start()
+        await alice.client.stop()
+
+        bob = make_client('bob', data_dir=tmp_path)
+        await bob.client.start()
+
+        assert bob.client.state is S.READY
+
+    async def test_the_same_database_after_a_restart(self, make_client, tmp_path: Path):
+        alice = make_client(data_dir=tmp_path)
+        await alice.client.start()
+        store_id = alice.client._database.store_id
+        await alice.client.stop()
+
+        await alice.client.start()
+
+        assert alice.client._database.store_id == store_id
+
+    async def test_without_a_directory_the_database_is_temporary(self, make_client):
+        alice = make_client()
+        await alice.client.start()
+        path = alice.client._database.path
+        assert path.is_file()
+
+        await alice.client.stop()
+
+        assert not path.exists()
+        assert not path.parent.exists()
+
+    async def test_two_clients_without_a_directory_do_not_share(self, make_client):
+        alice, bob = make_client(), make_client('bob')
+
+        await alice.client.start()
+        await bob.client.start()
+
+        assert alice.client._database.path != bob.client._database.path
+
+    async def test_a_failed_start_leaves_no_database_open(self, make_client, tmp_path: Path):
+        alice = make_client(data_dir=tmp_path, port=free_port())  # nothing listens there
+
+        with pytest.raises(ConnectionLost):
+            await alice.client.start()
+
+        assert alice.client.state is S.STOPPED
+        assert not alice.client._database.is_open
+        bob = make_client('bob', data_dir=tmp_path)
+        await bob.client.start()
+
+    async def test_changing_the_directory_needs_a_restart(self, make_client, tmp_path: Path):
+        alice = make_client(data_dir=tmp_path / 'a')
+        await alice.client.start()
+        await alice.forget()
+        config = alice.client.config
+
+        await alice.client.update_config(replace(config, data_dir=tmp_path / 'b'))
+        await let_the_loop_run()
+
+        (changed,) = [e for e in alice.events if isinstance(e, ConfigChanged)]
+        assert changed.restart_required
+        assert alice.client._database.path.parent == tmp_path / 'a'
+
+
+class TestStoreFailures:
+    async def test_the_database_is_closed_when_what_is_queued_cannot_be_written(self, make_client, tmp_path: Path):
+        """Regression: a failed flush left the workers running, lock held"""
+        alice = make_client(data_dir=tmp_path)
+        await alice.client.start()
+
+        async def failing() -> None:
+            raise StoreError("the database failed: disk I/O error")
+
+        alice.client._transfer_store.flush = failing  # type: ignore[method-assign]
+        alice.client.stop_failure_expected = True  # type: ignore[attr-defined]
+
+        with pytest.raises(StoreError, match='disk I/O'):
+            await alice.client.stop()
+
+        database = alice.client._database
+        assert not database.is_open
+        assert all(
+            worker is None or not worker._thread.is_alive()  # type: ignore[union-attr]
+            for worker in (database._writer, database._search, database._listing)
+        )
+        assert (await alice.delivered())[-1] == (S.STOPPED, StateReason.REQUESTED)
+        bob = make_client('bob', data_dir=tmp_path)
+        await bob.client.start()  # the lock is free
+        assert bob.client.state is S.READY
+
+    async def test_a_failure_to_flush_and_to_close_are_both_reported(self, make_client, tmp_path: Path):
+        alice = make_client(data_dir=tmp_path)
+        await alice.client.start()
+
+        async def failing_flush() -> None:
+            raise StoreError("flush")
+
+        async def failing_close() -> None:
+            raise StoreError("close")
+
+        alice.client._transfer_store.flush = failing_flush  # type: ignore[method-assign]
+        original_close = alice.client._database.close
+
+        async def close() -> None:
+            await original_close()
+            await failing_close()
+
+        alice.client._database.close = close  # type: ignore[method-assign]
+        alice.client.stop_failure_expected = True  # type: ignore[attr-defined]
+
+        with pytest.raises(ExceptionGroup) as raised:
+            await alice.client.stop()
+
+        assert sorted(str(e) for e in raised.value.exceptions) == ['close', 'flush']
+
+    async def test_a_database_of_a_newer_version_is_refused_at_start(self, make_client, tmp_path: Path):
+        import sqlite3
+
+        alice = make_client(data_dir=tmp_path)
+        await alice.client.start()
+        await alice.client.stop()
+        connection = sqlite3.connect(tmp_path / 'aioslsk.db')
+        connection.execute("PRAGMA user_version = 999")
+        connection.close()
+
+        with pytest.raises(StoreVersionError) as raised:
+            await alice.client.start()
+
+        assert raised.value.found == 999
+        assert alice.client.state is S.STOPPED
+        bob = make_client('bob', data_dir=tmp_path)
+        with pytest.raises(StoreVersionError):
+            await bob.client.start()

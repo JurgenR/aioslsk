@@ -98,6 +98,7 @@ class TestRunUninterruptible:
     async def test_timeout_is_reported_after_the_thread_finished(self, executor, clock):
         lock = asyncio.Lock()
         worker = Worker()
+        clock.wait_for_threads = False  # the thread is blocked on purpose
 
         async def op():
             async with clock.timeout(5):
