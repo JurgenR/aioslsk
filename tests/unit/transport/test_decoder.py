@@ -241,7 +241,9 @@ class TestRelease:
         decoder = Decoder()
         released: list[int] = []
 
-        await decoder.decode(Channel.PEER, PeerUserInfoRequest.Request().serialize(), release=lambda: released.append(1))
+        await decoder.decode(
+            Channel.PEER, PeerUserInfoRequest.Request().serialize(), release=lambda: released.append(1)
+        )
 
         assert released == [1]
 
@@ -290,7 +292,9 @@ class TestRelease:
         await wait_for_start(blocking)
         queued = asyncio.create_task(decoder.decode(Channel.PEER, compressed_frame()))
         released: list[int] = []
-        waiting = asyncio.create_task(decoder.decode(Channel.PEER, compressed_frame(), release=lambda: released.append(1)))
+        waiting = asyncio.create_task(
+            decoder.decode(Channel.PEER, compressed_frame(), release=lambda: released.append(1))
+        )
         await let_the_loop_run()
 
         waiting.cancel()

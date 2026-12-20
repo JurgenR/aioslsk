@@ -268,7 +268,11 @@ class TestClosing:
 
 class TestOutgoingLimit:
     async def test_connects_count_against_the_limit_of_the_pool(
-        self, pool: PeerPool, connector: FakeConnector, decoder: Decoder, clock: ManualClock,
+        self,
+        pool: PeerPool,
+        connector: FakeConnector,
+        decoder: Decoder,
+        clock: ManualClock,
         monkeypatch: pytest.MonkeyPatch,
     ):
         monkeypatch.setattr(pool_module, 'MAX_POOL_CONNECTIONS', 2)
@@ -285,7 +289,11 @@ class TestOutgoingLimit:
         await asyncio.gather(first, second, return_exceptions=True)
 
     async def test_a_connection_that_arrives_when_the_pool_filled_up_meanwhile_is_closed(
-        self, pool: PeerPool, connector: FakeConnector, decoder: Decoder, clock: ManualClock,
+        self,
+        pool: PeerPool,
+        connector: FakeConnector,
+        decoder: Decoder,
+        clock: ManualClock,
         monkeypatch: pytest.MonkeyPatch,
     ):
         monkeypatch.setattr(pool_module, 'MAX_POOL_CONNECTIONS', 1)

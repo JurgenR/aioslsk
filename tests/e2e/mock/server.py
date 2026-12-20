@@ -1780,10 +1780,7 @@ class MockServer:
 
         # Notify the owner
         # No specialized message for operator (unlike during granting)
-        await self.notify_room_owner(
-            room,
-            AdminMessage.PRIVATE_ROOM_USER_REMOVED.format(user.name, room.name)
-        )
+        await self.notify_room_owner(room, AdminMessage.PRIVATE_ROOM_USER_REMOVED.format(user.name, room.name))
 
         # Leave the room if the user is joined and send private room updates
         if target_peer:
@@ -1806,10 +1803,7 @@ class MockServer:
         target_peer = self.find_peer_by_name(user.name)
         if target_peer:
             await target_peer.send_message(PrivateRoomOperatorGranted.Response(room.name))
-            await self.send_room_list_update(
-                target_peer.user,
-                min_users=self.settings.min_room_users
-            )
+            await self.send_room_list_update(target_peer.user, min_users=self.settings.min_room_users)
 
         # Notify the owner
         await self.notify_room_owner(room, AdminMessage.PRIVATE_ROOM_OPERATOR_GRANTED.format(user.name, room.name))
