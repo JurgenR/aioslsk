@@ -10,7 +10,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .config import Config
-from .enums import ClientState, StateReason
+from .enums import ClientState, StateReason, TransferState
+from .transfers import TransferSnapshot
+from .types import TransferId
 
 __all__ = [
     'AdminMessageReceived',
@@ -19,6 +21,11 @@ __all__ = [
     'ConfigChanged',
     'Event',
     'Kicked',
+    'TransferAdded',
+    'TransferEvent',
+    'TransferRemoved',
+    'TransferStateChanged',
+    'TransfersProgressed',
 ]
 
 
@@ -66,3 +73,40 @@ class AdminMessageReceived(ClientEvent):
 @dataclass(frozen=True, slots=True)
 class Kicked(ClientEvent):
     """The same account logged in elsewhere and the server ended this session"""
+
+
+@dataclass(frozen=True, slots=True)
+class TransferEvent(Event):
+    """Events about transfers"""
+
+
+@dataclass(frozen=True, slots=True)
+class TransferAdded(TransferEvent):
+    """A transfer was created"""
+
+    snapshot: TransferSnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class TransferStateChanged(TransferEvent):
+    """A transfer went from one state to another"""
+
+    snapshot: TransferSnapshot
+    """The transfer in its new state"""
+    previous: TransferState
+
+
+@dataclass(frozen=True, slots=True)
+class TransfersProgressed(TransferEvent):
+    """Transfers that moved bytes since the last event, newest first"""
+
+    updates: tuple[TransferSnapshot, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class TransferRemoved(TransferEvent):
+    """A transfer was forgotten"""
+
+    transfer_id: TransferId
+    snapshot: TransferSnapshot
+    """The transfer as it was when it was removed"""

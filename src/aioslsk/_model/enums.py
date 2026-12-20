@@ -126,3 +126,31 @@ class TransferFailure(enum.StrEnum):
     INSUFFICIENT_SPACE = 'insufficient_space'
     BLOCKED = 'blocked'
     ATTEMPTS_EXHAUSTED = 'attempts_exhausted'
+
+
+class QueueLocation(enum.StrEnum):
+    """Who holds the transfer in its queue"""
+
+    LOCAL = 'local'
+    """Our own queue, an upload that waits for a slot"""
+    REMOTE = 'remote'
+    """The queue of the peer, a download that waits for the peer to start it"""
+
+
+class QueueWait(enum.StrEnum):
+    """What a queued transfer waits for"""
+
+    SLOT = 'slot'
+    PEER_ONLINE = 'peer_online'
+    RETRY = 'retry'
+
+
+class AttemptStep(enum.StrEnum):
+    """Where the try in progress of a transfer is, as the snapshot shows it"""
+
+    NEGOTIATING = 'negotiating'
+    """Asking and answering, until both sides agree to send the file"""
+    AWAITING_CONNECTION = 'awaiting_connection'
+    """Waiting for the connection that carries the file"""
+    EXCHANGING_OFFSET = 'exchanging_offset'
+    TRANSFERRING = 'transferring'

@@ -10,8 +10,9 @@ anything else. So a change that failed is never written over a newer one
   transfer, so the latest state wins
 * :meth:`TransferStore.write_through` returns when exactly the row it was
   given is committed with ``synchronous = FULL``. It is never replaced by or
-  merged into another change, as it is the commit point that a change on disk
-  has to wait for
+  merged into another change, and it ends its transaction: what was asked
+  after it is written in a later one, so the row is on disk as it was given
+  before anything else can change it
 * :meth:`TransferStore.flush` returns when everything that was asked before
   is committed, and raises when it cannot be
 """
@@ -21,6 +22,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import astuple, dataclass, fields, replace
+from functools import partial
 import logging
 import sqlite3
 import threading
@@ -99,7 +101,7 @@ class _Change:
     waiter and is not durable, may still be replaced while it is queued
     """
 
-    __slots__ = ('durable', 'key', 'row', 'waiter')
+    __slots__ = ('durable', 'key', 'row', 'seq', 'waiter')
 
     def __init__(
         self,
@@ -112,6 +114,8 @@ class _Change:
         self.row: StoredTransfer | _Deleted = row
         self.durable: bool = durable
         self.waiter: asyncio.Future[None] | None = waiter
+        self.seq: int = 0
+        """The order in which the change was asked for"""
 
     @property
     def plain(self) -> bool:
@@ -136,6 +140,9 @@ class TransferStore:
         self._last: dict[int, _Change] = {}
         """The change that came last, for each transfer that is queued"""
         self._scheduled: bool = False
+        self._asked: int = 0
+        self._inserting: set[asyncio.Future[int]] = set()
+        """The inserts that are not over, also of callers that are gone"""
 
     @property
     def pending(self) -> int:
@@ -163,16 +170,30 @@ class TransferStore:
 
         future = self._database.write_nowait(run, durable=True)
         future.add_done_callback(_retrieved)
+        # The cleanup is a callback from the start, so it is always before the
+        # ones of whoever waits for the insert to be over, like flush()
+        left = _Left()
+        future.add_done_callback(lambda future: self._clean_up(future, left))
+        self._inserting.add(future)
+        future.add_done_callback(self._inserting.discard)
         try:
             transfer_id = await asyncio.shield(future)
         except sqlite3.Error as exc:
             raise store_error(exc) from exc
         except asyncio.CancelledError:
             # Nobody gets the id: the row would be a transfer that nobody owns
-            future.add_done_callback(self._delete_orphan)
+            left.set()
+            if future.done():
+                self._clean_up(future, left)
+
             raise
 
         return replace(transfer, id=transfer_id)
+
+    @staticmethod
+    def check(transfer: StoredTransfer) -> None:
+        """Raise ``ValueError`` if :meth:`put` would refuse the row"""
+        _check(transfer)
 
     def put(self, transfer: StoredTransfer) -> None:
         """Queue the row of a transfer, which replaces a plain change that is
@@ -206,27 +227,55 @@ class TransferStore:
     async def flush(self) -> None:
         """Return when everything that was asked before is committed
 
-        What could not be written before is tried again
+        What could not be written before is tried again. An insert that is
+        still running is waited for, so the row of a caller that left is
+        deleted by what comes after
 
         :raise StoreError: something could not be written, it stays queued
         """
-        future = self._database.submit_nowait(self._job())
-        future.add_done_callback(self._finished)
-        try:
-            await asyncio.shield(future)
-        except _Failed as exc:
-            translated = _translated(exc.cause)
-            if translated is exc.cause:
-                raise translated from None
+        if self._inserting:
+            # The cleanup of an insert is a callback of its future, which is
+            # added before this wait is, so it has run when this returns
+            await asyncio.wait(tuple(self._inserting))
 
-            raise translated from exc.cause
-        except sqlite3.Error as exc:
-            raise store_error(exc) from exc
+        with self._lock:
+            until = self._asked
+
+        # A durable change ends its transaction, so what was asked before may
+        # take more than one job. The job that comes after the queue is
+        # empty is the barrier: the job that took the last of it was
+        # submitted before, so it is over when this one is
+        settled = False
+        while True:
+            future = self._database.submit_nowait(self._job())
+            future.add_done_callback(self._finished)
+            try:
+                await asyncio.shield(future)
+            except _Failed as exc:
+                translated = _translated(exc.cause)
+                if translated is exc.cause:
+                    raise translated from None
+
+                raise translated from exc.cause
+            except sqlite3.Error as exc:
+                raise store_error(exc) from exc
+
+            with self._lock:
+                pending = any(change.seq <= until for change in self._queue)
+
+            if pending:
+                settled = False
+            elif settled:
+                return
+            else:
+                settled = True
 
     # Queueing
 
     def _add(self, change: _Change, *, merge: bool) -> None:
         with self._lock:
+            self._asked += 1
+            change.seq = self._asked
             last = self._last.get(change.key)
             if merge and last is not None and last.plain:
                 last.row = change.row
@@ -266,7 +315,7 @@ class TransferStore:
 
             durable = any(change.durable for change in batch)
             try:
-                transaction(connection, lambda connection: _apply(connection, batch), durable=durable)
+                transaction(connection, partial(_apply, batch=batch), durable=durable)
             except BaseException as exc:
                 # Before the next job takes anything, so what is queued now
                 # is newer than all of this and stays after it
@@ -278,8 +327,19 @@ class TransferStore:
         return job
 
     def _take(self) -> list[_Change]:
+        """What is written in the next transaction: the changes in order, up to
+        and including the first durable one, so nothing that was asked after
+        it can be committed with it
+        """
         with self._lock:
-            batch, self._queue, self._last = self._queue, [], {}
+            end = len(self._queue)
+            for index, change in enumerate(self._queue):
+                if change.durable:
+                    end = index + 1
+                    break
+
+            batch, self._queue = self._queue[:end], self._queue[end:]
+            self._last = {change.key: change for change in self._queue}
             self._scheduled = False
             return batch
 
@@ -312,6 +372,8 @@ class TransferStore:
             for waiter in future.result():
                 if not waiter.done():
                     waiter.set_result(None)
+
+            self._continue()
             return
 
         if isinstance(error, _Failed):
@@ -328,6 +390,22 @@ class TransferStore:
         with self._lock:
             self._scheduled = False
 
+    def _continue(self) -> None:
+        """What was left after a durable change is written by a job of its own,
+        so the caller of the durable change is answered when it is committed
+        and not when everything after it is
+        """
+        with self._lock:
+            more = bool(self._queue) and not self._scheduled
+            if more:
+                self._scheduled = True
+
+        if more:
+            try:
+                self._schedule()
+            except RuntimeError:
+                logger.warning("the database is closed, %d transfer changes stay queued", len(self._queue))
+
     def _fail_waiters(self, error: BaseException) -> None:
         with self._lock:
             waiters = [change.waiter for change in self._queue if change.waiter is not None]
@@ -338,6 +416,14 @@ class TransferStore:
             if not waiter.done():
                 waiter.set_exception(_translated(error))
 
+    def _clean_up(self, future: asyncio.Future[int], left: _Left) -> None:
+        """On the loop: delete the row of an insert, if the caller is gone"""
+        if left.done or not left.left:
+            return
+
+        left.done = True
+        self._delete_orphan(future)
+
     def _delete_orphan(self, future: asyncio.Future[int]) -> None:
         """On the loop: a row was inserted for a caller that is gone"""
         if future.cancelled() or future.exception() is not None:
@@ -347,6 +433,20 @@ class TransferStore:
             self.delete(future.result())
         except RuntimeError:
             logger.warning("the transfer %d was inserted for a caller that left", future.result())
+
+
+class _Left:
+    """Whether the caller of an insert left before it was over"""
+
+    __slots__ = ('done', 'left')
+
+    def __init__(self) -> None:
+        self.left: bool = False
+        self.done: bool = False
+        """The row is dealt with"""
+
+    def set(self) -> None:
+        self.left = True
 
 
 class _Failed(Exception):
