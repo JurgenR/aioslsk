@@ -56,6 +56,73 @@ tools = [
 [tool.uv]
 default-groups = ["dev"]   # `tools` is opt-in: `uv sync --group tools`
 
+[tool.importlinter]
+# The import contracts of 07-architecture.md §2.3. Run with `uv run lint-imports`
+root_package = "aioslsk"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+id = "layers"
+name = "Layers"
+type = "layers"
+layers = [
+    "aioslsk.client | aioslsk.migrate",
+    "aioslsk._api",
+    "aioslsk._core",
+    "aioslsk._transport | aioslsk._store",
+    "aioslsk.protocol | aioslsk._model | aioslsk._util",
+]
+
+[[tool.importlinter.contracts]]
+id = "core"
+name = "Core services"
+type = "layers"
+containers = ["aioslsk._core"]
+layers = [
+    "distributed",
+    "search | peer_info | rooms | chat | interests",
+    "transfers",
+    "shares | users",
+    "session",
+]
+
+[[tool.importlinter.contracts]]
+id = "protocol-isolated"
+name = "The protocol package imports nothing else of aioslsk"
+type = "forbidden"
+source_modules = ["aioslsk.protocol"]
+forbidden_modules = [
+    "aioslsk._api",
+    "aioslsk._core",
+    "aioslsk._model",
+    "aioslsk._store",
+    "aioslsk._transport",
+    "aioslsk._util",
+    "aioslsk.client",
+    "aioslsk.migrate",
+]
+
+[[tool.importlinter.contracts]]
+id = "protocol-no-io"
+name = "The protocol package does not import asyncio"
+type = "forbidden"
+source_modules = ["aioslsk.protocol"]
+forbidden_modules = ["asyncio"]
+
+[[tool.importlinter.contracts]]
+id = "transport-users"
+name = "Only core and the composition root use the transport"
+type = "forbidden"
+source_modules = [
+    "aioslsk._api",
+    "aioslsk._model",
+    "aioslsk._store",
+    "aioslsk._util",
+    "aioslsk.migrate",
+    "aioslsk.protocol",
+]
+forbidden_modules = ["aioslsk._transport"]
+
 [tool.ruff]
 line-length = 120
 

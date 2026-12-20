@@ -21,13 +21,15 @@
   "aioslsk.config": {
     "Config": "class Config(object) init(credentials: 'Credentials', network: 'NetworkConfig' = <factory>, data_dir: 'StrPath | None' = None, transfers: 'TransferConfig' = <factory>) -> None",
     "Credentials": "class Credentials(object) init(username: 'str', password: 'str') -> None",
+    "DownloadConfig": "class DownloadConfig(object) init(directory: 'StrPath | None' = None, layout: 'str' = '', incomplete_directory: 'StrPath | None' = None, on_exists: 'OnExists' = <OnExists.RENAME: 'rename'>, portable_filenames: 'bool' = True, min_free_space: 'int' = 268435456) -> None",
     "LimitsConfig": "class LimitsConfig(object) init(upload_kbps: 'int' = 0, download_kbps: 'int' = 0) -> None",
     "ListenErrorMode": "enum(ALL, ANY, CLEAR)",
     "NetworkConfig": "class NetworkConfig(object) init(server_host: 'str' = 'server.slsknet.org', server_port: 'int' = 2416, listening_port: 'int | None' = 60000, obfuscated_port: 'int | None' = 60001, listen_error_mode: 'ListenErrorMode' = <ListenErrorMode.CLEAR: 'clear'>, upnp: 'bool' = True, connect_mode: 'PeerConnectMode' = <PeerConnectMode.RACE: 'race'>, obfuscate: 'bool' = False, limits: 'LimitsConfig' = <factory>, reconnect: 'Reconnect' = <factory>) -> None",
+    "OnExists": "enum(RENAME, OVERWRITE)",
     "PeerConnectMode": "enum(FALLBACK, RACE)",
     "Reconnect": "class Reconnect(object) init(enabled: 'bool' = True, initial_delay: 'float' = 10.0, max_delay: 'float' = 600.0) -> None",
     "RetryPolicy": "class RetryPolicy(object) init(max_failures_without_progress: 'int | None' = None, initial_backoff: 'timedelta' = datetime.timedelta(seconds=10), max_backoff: 'timedelta' = datetime.timedelta(seconds=600)) -> None",
-    "TransferConfig": "class TransferConfig(object) init(retry: 'RetryPolicy' = <factory>) -> None"
+    "TransferConfig": "class TransferConfig(object) init(download: 'DownloadConfig' = <factory>, retry: 'RetryPolicy' = <factory>) -> None"
   },
   "aioslsk.errors": {
     "AioSlskError": "class AioSlskError(Exception)",
@@ -39,7 +41,8 @@
     "RequestTimeoutError": "class RequestTimeoutError(AioSlskError) init(request: 'str') -> 'None'",
     "StoreError": "class StoreError(AioSlskError)",
     "StoreVersionError": "class StoreVersionError(StoreError) init(found: 'int', supported: 'int') -> 'None'",
-    "SubscriptionOverflowError": "class SubscriptionOverflowError(AioSlskError) init(maxsize: 'int') -> 'None'"
+    "SubscriptionOverflowError": "class SubscriptionOverflowError(AioSlskError) init(maxsize: 'int') -> 'None'",
+    "UnsafeDownloadPathError": "class UnsafeDownloadPathError(AioSlskError) init(path: 'str', reason: 'str') -> 'None'"
   },
   "aioslsk.events": {
     "AdminMessageReceived": "class AdminMessageReceived(ClientEvent) init(message: 'str') -> None",

@@ -726,8 +726,9 @@ class TestFailing:
         writes.fail_next()
         store.put(replace(stored, partial_size=1))
         await eventually(lambda: len(writes.batches) == 1)
-        await let_the_loop_run()
-        assert store.pending == 1
+        # The writer thread puts the batch back after the failure, which
+        # takes a moment longer than the failed write itself
+        await eventually(lambda: store.pending == 1)
 
         await store.flush()
 

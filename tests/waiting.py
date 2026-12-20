@@ -31,3 +31,16 @@ async def let_the_loop_run(turns: int = 20) -> None:
     """Give everything that is ready a chance to run, to check that something does not happen"""
     for _ in range(turns):
         await asyncio.sleep(0)
+
+
+async def until_reached(event: asyncio.Event, task: asyncio.Future[object]) -> None:
+    """Wait for a test's gate to be reached by ``task``, and fail at once when
+    the task ended without getting there: a test that waits for an event that
+    can no longer be set would otherwise hang
+
+    :raise AssertionError: the point was not reached in time
+    """
+    await eventually(lambda: event.is_set() or task.done())
+    if not event.is_set():
+        task.result()  # raises what stopped it
+        raise AssertionError("the task ended without reaching the point")

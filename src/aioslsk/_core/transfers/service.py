@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Iterator
+import copy
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
@@ -150,6 +151,7 @@ class TransferService:
         self._duplicates: dict[TransferKey, list[TransferRecord]] = {}
         """Records for a file that another record has, in the order loaded"""
         self._creating: dict[TransferKey, asyncio.Future[TransferRecord]] = {}
+        self._locks: dict[TransferId, asyncio.Lock] = {}
 
         self.changed: Signal[[TransferRecord, TransferState]] = Signal('transfers.changed', strict=strict)
         """A transfer went from a state to another, after the event is
@@ -171,6 +173,16 @@ class TransferService:
 
     def get(self, transfer_id: int) -> TransferRecord | None:
         return self.records.get(TransferId(transfer_id))
+
+    def lock(self, record: TransferRecord) -> asyncio.Lock:
+        """The lock of a transfer: whoever changes its file, or the state that
+        decides what happens to its file, holds it. The first to take it wins
+        """
+        lock = self._locks.get(record.id)
+        if lock is None:
+            lock = self._locks[record.id] = asyncio.Lock()
+
+        return lock
 
     def snapshot(self, record: TransferRecord) -> TransferSnapshot:
         return snapshot_of(record)
@@ -392,6 +404,56 @@ class TransferService:
         self._require_owned(record)
         record.retry = retry
 
+    async def store_finalisation(self, record: TransferRecord, data: str | None) -> None:
+        """Store what a storage keeps to finish a download after a crash,
+        durably
+        """
+        self._require_owned(record)
+        record.finalisation = data
+        await self._store.write_through(to_stored(record))
+
+    async def complete_download(
+        self, record: TransferRecord, local_path: Path | None, *, recovering: bool = False
+    ) -> None:
+        """The file of a download is in its place: the transfer is complete
+
+        The completed row is committed first. Only when that is on disk is
+        the record changed and the change published, so nobody is told of a
+        completion that a crash could take back. When the commit fails the
+        record and the published state are as they were, and the file stays
+        where it is: a retry finds it and adopts it
+
+        :param recovering: a recovery found the file of a paused or failed
+            transfer in its place
+        :raise InvalidTransition: the transfer is not in a state to complete
+        :raise StaleTransferError: the transfer was removed
+        :raise StoreError: the row could not be committed
+        """
+        self._require_owned(record)
+        now = self._clock.time()
+        trial = copy.copy(record)
+        _finished(trial, local_path)
+        transition(trial, TransferState.COMPLETE, now, recovering=recovering)
+        stored = to_stored(trial)
+        self._store.check(stored)
+
+        await self._store.write_through(stored)
+
+        self._require_owned(record)
+        _finished(record, local_path)
+        previous = transition(record, TransferState.COMPLETE, now, recovering=recovering)
+        self._publish(TransferStateChanged(snapshot_of(record), previous))
+        self.changed.emit(record, previous)
+
+    def forget_partial(self, record: TransferRecord) -> None:
+        """The partial data is gone: nothing is known of it any more"""
+        self._require_owned(record)
+        record.incomplete_path = None
+        record.partial_size = None
+        record.finalisation = None
+        record.bytes_transferred = 0
+        self._store.put(to_stored(record))
+
     def save(self, record: TransferRecord) -> None:
         """Store what changed of a record that is not its state
 
@@ -420,8 +482,18 @@ class TransferService:
 
         record.removed = True
         del self.records[record.id]
+        self._locks.pop(record.id, None)
         self._unindex(record)
 
         self._store.delete(record.id)
         self._publish(TransferRemoved(record.id, snapshot_of(record)))
         self.removed.emit(record)
+
+
+def _finished(record: TransferRecord, local_path: Path | None) -> None:
+    """What a completed download keeps: where it is, and nothing of how it got
+    there
+    """
+    record.local_path = local_path
+    record.finalisation = None
+    record.incomplete_path = record.partial_size = None
