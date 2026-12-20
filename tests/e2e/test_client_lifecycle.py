@@ -137,6 +137,19 @@ async def stopped_clients(make_client: Callable[..., Recording]) -> AsyncIterato
                         raise
 
 
+async def advance_until_ready(recording: Recording, clock: ManualClock, deadline: float = 30) -> None:
+    """Move the clock on until the client is ``READY``, for at most ``deadline``
+    real seconds
+    """
+    loop = asyncio.get_running_loop()
+    end = loop.time() + deadline
+    while recording.client.state is not S.READY:
+        assert loop.time() < end, "the client did not become READY"
+        await clock.advance(ENOUGH)
+        await let_the_loop_run()
+    await let_the_loop_run()
+
+
 async def drop(server: MockServer, name: str) -> None:
     """The server closes the connection of a user"""
     peer = server.find_peer_by_name(name)
@@ -374,8 +387,10 @@ class TestReconnect:
         assert alice.client.state is S.RECONNECTING
 
         await server.connect(start_serving=True)
-        await clock.advance(ENOUGH)
-        await alice.wait_for_state(S.READY)
+        # An attempt that was under way when the server came back can still fail,
+        # a refused connection takes seconds to be reported on some systems, and
+        # then the next one waits for the clock
+        await advance_until_ready(alice, clock)
 
         assert [state for state, _ in await alice.delivered()][-2:] == [S.RECONNECTING, S.READY]
 
