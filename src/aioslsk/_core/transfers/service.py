@@ -188,9 +188,10 @@ class TransferService:
         self._destination: Callable[[TransferRecord], Path | None] | None = destination
 
         self._entries: dict[TransferId, TransferRecord] = {}
-        self._by_key: dict[TransferKey, TransferRecord] = {}
-        self._duplicates: dict[TransferKey, list[TransferRecord]] = {}
-        """Entries for a file that another record has, in the order loaded"""
+        self._by_key: dict[TransferKey, list[TransferRecord]] = {}
+        """The records of a file, in the order loaded: the first is the one
+        that is found, a second one is a duplicate of a damaged store
+        """
         self._by_user: dict[str, set[TransferId]] = {}
         """The transfers that are not over, by user. Those are the ones that
         hold a reason to follow the user, and the ones that a change of the
@@ -205,7 +206,11 @@ class TransferService:
         return iter(tuple(self._entries.values()))
 
     def find(self, username: str, remote_path: str, direction: TransferDirection) -> TransferRecord | None:
-        return self._by_key.get((username, remote_path, direction))
+        return self._primary((username, remote_path, direction))
+
+    def _primary(self, key: TransferKey) -> TransferRecord | None:
+        records = self._by_key.get(key)
+        return records[0] if records is not None else None
 
     def get(self, transfer_id: int) -> TransferRecord | None:
         return self._entries.get(TransferId(transfer_id))
@@ -279,7 +284,7 @@ class TransferService:
             it exists already or another caller created it first
         """
         key: TransferKey = (username, remote_path, TransferDirection.DOWNLOAD)
-        existing = self._by_key.get(key)
+        existing = self._primary(key)
         if existing is not None:
             return existing
 
@@ -370,33 +375,27 @@ class TransferService:
 
     def _register(self, record: TransferRecord) -> None:
         self._entries[record.id] = record
-        if record.key in self._by_key:
+        records = self._by_key.setdefault(record.key, [])
+        if records:
             # The index of the store does not forbid it, so a damaged store can
             # hold two. Both stay, as each can have progress and files that
             # nobody may discard for the user
-            logger.warning("transfers %d and %d are for the same file", self._by_key[record.key].id, record.id)
-            self._duplicates.setdefault(record.key, []).append(record)
-        else:
-            self._by_key[record.key] = record
+            logger.warning("transfers %d and %d are for the same file", records[0].id, record.id)
 
+        records.append(record)
         self._sync_following(record)
 
     def _unindex(self, record: TransferRecord) -> None:
         """Take a record out of the index by file. A duplicate that is left
         takes its place, so the file does not become a new transfer
         """
-        key = record.key
-        others = self._duplicates.get(key, [])
-        if self._by_key.get(key) is record:
-            del self._by_key[key]
-            if others:
-                self._by_key[key] = others.pop(0)
+        records = self._by_key.get(record.key)
+        if records is None or record not in records:
+            return
 
-        elif record in others:
-            others.remove(record)
-
-        if not others:
-            self._duplicates.pop(key, None)
+        records.remove(record)
+        if not records:
+            del self._by_key[record.key]
 
     def _sync_following(self, record: TransferRecord) -> None:
         """Hold a reason to follow the user for as long as the transfer is

@@ -366,7 +366,7 @@ class TestDuplicates:
         assert harness.service.find('alice', FILE, TransferDirection.DOWNLOAD) is first
         harness.service.remove(first)
         assert harness.service.find('alice', FILE, TransferDirection.DOWNLOAD) is None
-        assert not harness.service._duplicates
+        assert not harness.service._by_key
 
 
 class TestMove:

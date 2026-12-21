@@ -640,8 +640,8 @@ class TransferController:
 
         :raise StoreError: the row could not be committed
         """
-        previous = await self._service.complete_download(record, local_path, recovering=recovering)
-        self._changed(record, previous)
+        await self._service.complete_download(record, local_path, recovering=recovering)
+        self._changed(record)
 
     def fail_locked(self, record: TransferRecord, failure: FailureInfo) -> None:
         """What a recovery found cannot be finished: the transfer fails"""
@@ -675,14 +675,17 @@ class TransferController:
         :raise InvalidTransition: the state table does not allow it
         """
         previous = self._service.move(record, to, failure, step=step, retry=retry, publish=False)
-        self._changed(record, previous, publish=True)
+        self._changed(record, announce_from=previous)
 
-    def _changed(self, record: TransferRecord, previous: TransferState, *, publish: bool = False) -> None:
-        """What follows a change of state, in an order that does not change.
-        The change is announced once what it implies is applied, so the
-        snapshot of the event is the one that a reader finds afterwards
+    def _changed(self, record: TransferRecord, *, announce_from: TransferState | None = None) -> None:
+        """What follows a change of state, in an order that does not change
+
+        :param announce_from: the state that the transfer came from, when the
+            change is to be published. It is published once what it implies
+            is applied, so the snapshot of the event is the one that a reader
+            finds afterwards
         """
-        if previous in ACTIVE and record.state not in ACTIVE:
+        if record.state not in ACTIVE:
             # The try is not the one that decides about the transfer any
             # more. It keeps what it holds until the runner has closed it,
             # and the outcome that it delivers later decides nothing
@@ -701,8 +704,8 @@ class TransferController:
             self._progress.moved(record)
 
         finally:
-            if publish:
-                self._service.announce(record, previous)
+            if announce_from is not None:
+                self._service.announce(record, announce_from)
 
         if record.state in FINISHED and record.id not in self._removing:
             self._settle(record)

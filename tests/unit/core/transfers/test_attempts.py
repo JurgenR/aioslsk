@@ -158,16 +158,6 @@ class TestDownload:
         steps = [e.snapshot.connecting_step for e in world.published if isinstance(e, TransferStateChanged)]
         assert steps == [AttemptStep.NEGOTIATING, AttemptStep.TRANSFERRING, None]
 
-    async def test_the_attempt_is_numbered_by_the_failures_before_it(self, world: World):
-        record = await world.download()
-        world.service.set_retry(record, RetryInfo(attempts=2))
-
-        attempt = world.start(record)
-
-        assert attempt is not None and attempt.number == 3
-        world.registry.cancel(record)
-        await eventually(lambda: world.ended)
-
     async def test_partial_data_of_this_size_is_continued(self, world: World):
         record = await world.download()
         world.service.set_partial(record, Path('/incomplete/1'), len(DATA), 100)

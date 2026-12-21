@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-import logging
 
 from ..._model.config import DEFAULT_PROGRESS_INTERVAL
 from ..._model.enums import TransferState
@@ -23,8 +22,6 @@ from .record import TransferRecord
 from .service import StaleTransferError, TransferService
 
 __all__ = ['ProgressReporter', 'merge_progress']
-
-logger = logging.getLogger(__name__)
 
 SPEED_WEIGHT: float = 0.5
 """How much the last interval counts in the smoothed speed"""

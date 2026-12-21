@@ -17,13 +17,13 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import enum
 import errno
 import logging
 from typing import Protocol
 
-from ..._model.enums import AttemptStep, TransferDirection, TransferFailure
+from ..._model.enums import AttemptStep, TransferFailure
 from ..._model.errors import PeerError
 from ..._model.storage import DownloadStorage, PartialWriter
 from ..._transport.connection import FileConnection, MessageConnection
@@ -106,28 +106,17 @@ class TransferAttempt:
     """The state of one try, see the module docstring"""
 
     transfer: TransferRecord
-    number: int
-    """1-based, the count of failures without progress plus this try"""
-    direction: TransferDirection
     ticket: int
     peer_connection: MessageConnection
     file_connection: asyncio.Future[FileConnection]
     size: int
-    offset: int | None = None
-    deadline: float | None = None
-    """Clock time at which the step in progress times out"""
-    step: AttemptStep = AttemptStep.NEGOTIATING
     task: asyncio.Task[None] | None = None
     outcome: AttemptOutcome | None = None
-    received: int = 0
-    """Bytes that arrived during this try"""
-    finishing: bool = False
-    """All bytes are in and the transfer is being completed, which changes
-    its state: that is not a reason to stop
-    """
-    stop_reason: str | None = field(default=None, repr=False)
+    """How the try ended, set once"""
     released: bool = False
     """The slot and the ticket are given back and the outcome is told"""
+    received: int = 0
+    """Bytes that arrived during this try"""
 
     @property
     def key(self) -> AttemptKey:
@@ -234,8 +223,6 @@ class AttemptRunner:
 
         attempt = TransferAttempt(
             transfer=record,
-            number=record.data.retry.attempts + 1,
-            direction=TransferDirection.DOWNLOAD,
             ticket=ticket,
             peer_connection=connection,
             file_connection=asyncio.get_running_loop().create_future(),
@@ -262,7 +249,6 @@ class AttemptRunner:
         """Give a reservation back: the attempt ends without having begun,
         and nobody is told, the transfer is not what it was started for
         """
-        attempt.stop_reason = 'not started'
         if attempt.task is not None and not attempt.task.done():
             # It ends through its own callback
             attempt.task.cancel()
@@ -295,7 +281,6 @@ class AttemptRunner:
         """Stop the attempt of a transfer, whose state is not its to change"""
         attempt = self._by_transfer.get(record.id)
         if attempt is not None and attempt.task is not None and not attempt.task.done():
-            attempt.stop_reason = 'cancelled'
             attempt.task.cancel()
 
     async def stop(self, record: TransferRecord) -> None:
@@ -487,7 +472,6 @@ class AttemptRunner:
 
     def _step(self, attempt: TransferAttempt, step: AttemptStep) -> None:
         self._own(attempt)
-        attempt.step = step
         self._service.set_step(attempt.transfer, step)
 
     async def _refuse(self, attempt: TransferAttempt, reason: str) -> None:
@@ -501,7 +485,6 @@ class AttemptRunner:
     async def _await_connection(self, attempt: TransferAttempt) -> FileConnection | None:
         if not attempt.file_connection.done():
             self._step(attempt, AttemptStep.AWAITING_CONNECTION)
-            attempt.deadline = self._clock.monotonic() + FILE_CONNECTION_TIMEOUT
 
         try:
             async with self._clock.timeout(FILE_CONNECTION_TIMEOUT):
@@ -520,8 +503,6 @@ class AttemptRunner:
             return _local_failure(exc, progressed=False)
 
         try:
-            attempt.offset = writer.offset
-
             # The identity of the partial data is on disk before a byte is
             # written to it
             self._own(attempt)
@@ -534,7 +515,6 @@ class AttemptRunner:
                 return AttemptOutcome.failed(TransferFailure.CONNECTION_FAILED, f"the offset was not sent : {exc}")
 
             self._own(attempt)
-            attempt.step = AttemptStep.TRANSFERRING
             self._hooks.attempt_transferring(attempt)
 
             def progressed(count: int) -> None:
@@ -554,13 +534,10 @@ class AttemptRunner:
         finally:
             await run_to_completion(_close(writer))
 
-        attempt.finishing = True
         try:
             await self._hooks.finalise(record)
         except OSError as exc:
             return _local_failure(exc, progressed=attempt.received > 0)
-        finally:
-            attempt.finishing = False
 
         return AttemptOutcome.completed()
 

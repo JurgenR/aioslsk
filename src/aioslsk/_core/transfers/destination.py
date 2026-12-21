@@ -12,12 +12,16 @@ from dataclasses import dataclass
 import errno
 import os
 from pathlib import Path, PurePath
+from typing import TYPE_CHECKING
 
 from ..._model.config import DownloadConfig
 from ..._model.errors import UnsafeDownloadPathError
 from ..._model.hooks import Destination, DestinationPolicy, DestinationRequest
 from ..._model.paths import StrPath, sanitize_path_component, split_remote_path, to_path
 from ..._util.config_view import ConfigView
+
+if TYPE_CHECKING:
+    from .record import TransferRecord
 
 __all__ = [
     'NAME_RESERVE',
@@ -220,6 +224,16 @@ class DestinationPlanner:
             raise UnsafeDownloadPathError(str(directory), "the directory is not inside the download directory")
 
         return directory
+
+    def target_of(self, record: TransferRecord) -> Path:
+        """The path the download of a stored transfer is put at
+
+        :raise OSError: see :meth:`target`
+        :raise UnsafeDownloadPathError: see :meth:`target`
+        """
+        data = record.data
+        plan = PlannedDestination(data.layout_dir or '', data.directory_override, data.filename_override)
+        return self.target(plan, record.remote_path)
 
     def target(self, plan: PlannedDestination, remote_path: str) -> Path:
         """The path a download is put at, before a number is added when the

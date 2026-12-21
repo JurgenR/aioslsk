@@ -23,7 +23,7 @@ from ..._model.errors import StoreError, UnsafeDownloadPathError
 from ..._model.storage import DownloadStorage, RecoveryKind
 from ..._model.transfers import FailureInfo
 from ..._util.config_view import ConfigView
-from .destination import DestinationPlanner, PlannedDestination
+from .destination import DestinationPlanner
 from .record import TransferRecord
 from .service import StaleTransferError, TransferService
 
@@ -125,11 +125,8 @@ class StorageFinisher:
 
         target: Path | None = None
         if getattr(self._storage, 'needs_target', True):
-            plan = PlannedDestination(
-                record.data.layout_dir or '', record.data.directory_override, record.data.filename_override
-            )
             try:
-                target = self._planner.target(plan, record.remote_path)
+                target = self._planner.target_of(record)
             except UnsafeDownloadPathError as exc:
                 raise OSError(errno.EPERM, str(exc)) from exc
 
