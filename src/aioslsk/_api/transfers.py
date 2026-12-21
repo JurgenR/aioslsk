@@ -136,4 +136,4 @@ class Transfers:
         transfers, _ = self._current()
         for record in tuple(transfers.service):
             if record.state in states:
-                await transfers.remove(record)
+                await transfers.controller.remove(record)

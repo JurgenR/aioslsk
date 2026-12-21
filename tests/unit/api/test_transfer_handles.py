@@ -32,7 +32,7 @@ FILE = '@@m\\Artist\\track.flac'
 
 class Rig:
     def __init__(self, root: Path, clock: ManualClock, scope: TaskScope) -> None:
-        from aioslsk._core.transfers.storage import FileSystemDownloadStorage
+        from aioslsk._core.storage.filesystem import FileSystemDownloadStorage
 
         config = TransferConfig(download=DownloadConfig(directory=root / 'downloads', min_free_space=0))
         self.storage = FileSystemDownloadStorage(ConfigView.fixed(config.download), INSTALL, platform='linux')
@@ -46,7 +46,6 @@ class Rig:
             FakePeers(),
             RequestRegistry(strict=True),
             self.storage,
-            strict=True,
         )
         self.running = True
         self.store_id = 'store-1'

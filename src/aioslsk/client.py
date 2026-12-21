@@ -24,13 +24,14 @@ from ._api.rooms import Rooms as RoomsApi
 from ._api.transfers import Transfers as TransfersApi
 from ._api.users import Users as UsersApi
 from ._api.users import UsersParts
+from ._core.ask import not_connected, to_not_connected
 from ._core.chat import Chat
 from ._core.interests import Interests
 from ._core.rooms import Rooms
 from ._core.session import Session
 from ._core.transfers.component import Transfers
 from ._core.transfers.progress import merge_progress
-from ._core.transfers.storage import FileSystemDownloadStorage
+from ._core.storage.filesystem import FileSystemDownloadStorage
 from ._core.users.registry import UserRegistry
 from ._core.users.service import UserService
 from ._core.users.tracker import Tracker
@@ -44,6 +45,7 @@ from ._store.db import Database
 from ._store.transfer_store import TransferStore
 from ._transport.connector import PeerConnector
 from ._transport.decoder import Decoder
+from ._transport.errors import ConnectionLost
 from ._transport.limits import RateLimits
 from ._transport.listener import Listener
 from ._transport.pool import PeerPool
@@ -255,6 +257,7 @@ class Client:
         self._connector.set_acceptor(PeerKind.PEER, self._pool.adopt)
         self._link.closed.connect(self._session.on_server_closed)
         self._holder.set_hooks([self._limits, self._users, self._interests])
+        self._users_api._replay_watches()  # the facade is part of the client
 
     # What the application can see
 
@@ -330,7 +333,9 @@ class Client:
             meanwhile, or something of the previous run is still busy
         :raise RuntimeError: the client has been started already
         :raise AuthenticationError: the server refused the login
-        :raise ConnectionLost: the server could not be reached
+        :raise NotConnectedError: the server could not be reached, or closed
+            the connection before it answered the login. The reason is the
+            ``__cause__``
         :raise ListenError: the listening ports could not be opened
         """
         if self.state is ClientState.STOPPING:
@@ -363,6 +368,9 @@ class Client:
             failure = task.result()
             if failure is not None:
                 await self._stop(None)
+                if isinstance(failure, ConnectionLost):
+                    raise to_not_connected(failure) from failure
+
                 raise failure
         finally:
             self._startup = None
@@ -387,8 +395,9 @@ class Client:
         database, before anything can start a try
 
         The transfers wire their own parts, what is left here is what they
-        share with the rest of the client. It runs after the database opened because the files of the partial downloads
-        carry the id of this installation
+        share with the rest of the client. It runs after the database opened
+        because the files of the partial downloads carry the id of this
+        installation
         """
         storage = self._download_storage
         if storage is None:
@@ -407,12 +416,11 @@ class Client:
             self._requests,
             storage,
             self._destination_policy,
-            strict=self._strict,
         )
-        self._users.status_changed.connect(transfers.requester.on_user_status)
-        self._connector.set_acceptor(PeerKind.FILE, transfers.attempts.accept_file_connection)
+        self._users.status_changed.connect(transfers.controller.user_status_changed)
+        self._connector.set_acceptor(PeerKind.FILE, transfers.controller.attempts.accept_file_connection)
         transfers.register_handlers(self._router)
-        self._session.participants.append(transfers.requester)
+        self._session.participants.append(transfers.controller)
 
         self._transfers = transfers
         self._store_id = self._database.store_id
@@ -436,10 +444,11 @@ class Client:
 
         :raise ClientStoppedError: the client is stopped or stopping
         :raise RuntimeError: the client is not ``DISCONNECTED``
-        :raise ConnectionLost: the server could not be reached
+        :raise NotConnectedError: the server could not be reached
         """
         self._require_running()
-        await self._session.connect()
+        with not_connected():
+            await self._session.connect()
 
     async def login(self) -> None:
         """Log in on the connection that :meth:`connect` opened
@@ -447,11 +456,12 @@ class Client:
         :raise ClientStoppedError: the client is stopped or stopping
         :raise RuntimeError: the client has not just connected
         :raise AuthenticationError: the server refused the login
-        :raise ConnectionLost: the server closed the connection before it
+        :raise NotConnectedError: the server closed the connection before it
             answered
         """
         self._require_running()
-        await self._session.login()
+        with not_connected():
+            await self._session.login()
 
     async def stop(self) -> None:
         """Close every connection and stop every task

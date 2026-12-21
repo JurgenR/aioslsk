@@ -4,7 +4,7 @@ Unfinished downloads live in an incomplete folder, in files that are named
 ``<install>-<transfer id>-<name>``. The install id and the transfer id make a
 name unique, also between two installations that share a folder. The name that
 the peer chose keeps the file recognisable. Nothing is written to the final
-path until the download is whole: then :mod:`.finalise` puts it there
+path until the download is whole: then :mod:`.finaliser` puts it there
 """
 
 from __future__ import annotations
@@ -27,8 +27,8 @@ from ..._model.transfers import TransferSnapshot
 from ..._model.types import TransferId
 from ..._util.config_view import ConfigView
 from ..._util.tasks import run_uninterruptible
-from .fileops import FileOps
-from .filesystem_finaliser import Finaliser, FinalisationRecord
+from ..._util.fileops import FileOps
+from .finaliser import Finaliser, FinalisationRecord
 
 __all__ = ['FileSystemDownloadStorage']
 
@@ -270,7 +270,7 @@ class FileSystemDownloadStorage:
             ops.hide(directory)
 
         if not resume and stored is not None and stored != path:
-            _remove(ops, stored)
+            self._remove(stored)
 
         existing = ops.stat_size(path) if resume else None
         if existing is not None and existing > size:
@@ -319,7 +319,6 @@ class FileSystemDownloadStorage:
             await log.store(None)
 
     def _discard(self, transfer: TransferSnapshot, record: FinalisationRecord | None) -> None:
-        ops = self._ops
         paths = [transfer.incomplete_path]
         if record is not None:
             paths.append(Path(record.staging) if record.staging is not None else None)
@@ -330,10 +329,17 @@ class FileSystemDownloadStorage:
 
         for path in paths:
             if path is not None:
-                _remove(ops, path)
+                self._remove(path)
 
         if record is not None:
             self._finaliser._remove_own_placeholder(record)
+
+    def _remove(self, path: Path) -> None:
+        try:
+            self._ops.unlink(path)
+
+        except FileNotFoundError:
+            pass
 
     # Finishing
 
@@ -382,7 +388,6 @@ class FileSystemDownloadStorage:
         the copies of this installation only, as any other name there may be
         somebody's own file
         """
-        ops = self._ops
         foreign = 0
         for folders, patterns in (
             (partial_folders, (self._partial, self._staging)),
@@ -402,20 +407,13 @@ class FileSystemDownloadStorage:
                     if match is not None:
                         if TransferId(int(match.group(1))) not in live:
                             logger.info("removing %s, its download is over", entry.path)
-                            _remove(ops, Path(entry.path))
+                            self._remove(Path(entry.path))
 
                     elif patterns[0] is self._partial and self._foreign.match(entry.name):
                         foreign += 1
 
         if foreign:
             logger.info("%d files in the download folders belong to another installation, they are left alone", foreign)
-
-
-def _remove(ops: FileOps, path: Path) -> None:
-    try:
-        ops.unlink(path)
-    except FileNotFoundError:
-        pass
 
 
 def _record_or_none(data: str) -> FinalisationRecord | None:

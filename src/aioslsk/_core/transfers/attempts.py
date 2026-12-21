@@ -1,12 +1,14 @@
 """One try of a transfer: the steps from the request until the file is in
 
 An attempt owns everything of one try: its ticket, the connection that carries
-the file, and the open partial data. It ends exactly once, in a ``finally``,
-and then it is gone from the registry, its connections are closed and its
-outcome tells the transfer what comes next. It is never stored: after a
-restart a transfer that was in progress is queued again
+the file, and the open partial data. It ends exactly once, and only when
+everything it holds is closed is it gone from the runner, with its slot free,
+and its outcome reported. The runner reports what happened and decides
+nothing: what the transfer does next is up to whoever it reports to. An
+attempt is never stored: after a restart a transfer that was in progress is
+queued again
 
-The registry keeps the attempts by the user and the ticket that the peer chose
+The runner keeps the attempts by the user and the ticket that the peer chose
 for them. A connection that carries a file is given to the attempt that waits
 for it, and closed when there is none
 """
@@ -15,14 +17,13 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import enum
 import errno
 import logging
 from typing import Protocol
 
-from ..._model.enums import AttemptStep, TransferDirection, TransferFailure, TransferState
+from ..._model.enums import AttemptStep, TransferFailure
 from ..._model.errors import PeerError
 from ..._model.storage import DownloadStorage, PartialWriter
 from ..._transport.connection import FileConnection, MessageConnection
@@ -31,13 +32,14 @@ from ..._transport.errors import ConnectionLost
 from ..._util.clock import Clock
 from ..._util.tasks import ScopeClosedError, TaskScope, run_to_completion
 from ...protocol import messages as m
-from .record import ACTIVE, TransferRecord
+from .record import TransferRecord
 from .service import StaleTransferError, TransferService
 
 __all__ = [
+    'AttemptHooks',
     'AttemptOutcome',
-    'AttemptRegistry',
-    'DownloadFinisher',
+    'AttemptRunner',
+    'OutcomeKind',
     'TransferAttempt',
 ]
 
@@ -104,48 +106,49 @@ class TransferAttempt:
     """The state of one try, see the module docstring"""
 
     transfer: TransferRecord
-    number: int
-    """1-based, the count of failures without progress plus this try"""
-    direction: TransferDirection
     ticket: int
     peer_connection: MessageConnection
     file_connection: asyncio.Future[FileConnection]
     size: int
-    offset: int | None = None
-    deadline: float | None = None
-    """Clock time at which the step in progress times out"""
-    step: AttemptStep = AttemptStep.NEGOTIATING
     task: asyncio.Task[None] | None = None
     outcome: AttemptOutcome | None = None
+    """How the try ended, set once"""
+    released: bool = False
+    """The slot and the ticket are given back and the outcome is told"""
     received: int = 0
     """Bytes that arrived during this try"""
-    finishing: bool = False
-    """All bytes are in and the transfer is being completed, which changes
-    its state: that is not a reason to stop
-    """
-    stop_reason: str | None = field(default=None, repr=False)
 
     @property
     def key(self) -> AttemptKey:
         return self.transfer.username, self.ticket
 
 
-class DownloadFinisher(Protocol):
-    """Puts a file that is in its final place, and completes the transfer"""
+class AttemptHooks(Protocol):
+    """What an attempt needs of whoever decides about the transfer"""
 
-    async def complete(self, record: TransferRecord) -> None:
+    def attempt_transferring(self, attempt: TransferAttempt) -> None:
+        """The first byte may be received: the transfer is ``TRANSFERRING``
+
+        :raise StaleTransferError: the attempt is not the one of the transfer
+            any more or the transfer is not in a state to receive
+        """
+
+    async def finalise(self, record: TransferRecord) -> None:
         """Move the partial data to its name and move the transfer to
         ``COMPLETE``, or leave both alone when the transfer was aborted first
 
         :raise OSError: the file cannot be put in its place
         """
 
+    def attempt_finished(self, attempt: TransferAttempt, outcome: AttemptOutcome) -> None:
+        """The attempt is over, nothing of it is open and its slot is free"""
 
-class AttemptRegistry:
+
+class AttemptRunner:
     """The attempts that are running, and who they wait for
 
-    :param on_ended: told, on the loop, how every attempt ended. It decides
-        the next state of the transfer
+    :param hooks: told when the file is coming in, asked to finalise it and
+        told how every attempt ended
     :param max_active: the attempts that run at the same time, ``None`` for
         no limit. File connections and writers are what it limits
     :param max_per_user: the same, for the attempts with one peer
@@ -155,8 +158,7 @@ class AttemptRegistry:
         self,
         service: TransferService,
         storage: DownloadStorage,
-        finisher: DownloadFinisher,
-        on_ended: Callable[[TransferRecord, AttemptOutcome], None],
+        hooks: AttemptHooks,
         scope: TaskScope,
         clock: Clock,
         *,
@@ -165,8 +167,7 @@ class AttemptRegistry:
     ) -> None:
         self._service: TransferService = service
         self._storage: DownloadStorage = storage
-        self._finisher: DownloadFinisher = finisher
-        self._on_ended: Callable[[TransferRecord, AttemptOutcome], None] = on_ended
+        self._hooks: AttemptHooks = hooks
         self._scope: TaskScope = scope
         self._clock: Clock = clock
         self._attempts: dict[AttemptKey, TransferAttempt] = {}
@@ -191,7 +192,9 @@ class AttemptRegistry:
         self._closed = True
 
     def has_room(self, username: str) -> bool:
-        """Whether an attempt with ``username`` may start now"""
+        """Whether an attempt with ``username`` may start now. Advice only:
+        :meth:`reserve` decides
+        """
         if self._closed:
             return False
 
@@ -202,24 +205,24 @@ class AttemptRegistry:
 
     # Starting and stopping
 
-    def start_download(
+    def reserve(
         self, record: TransferRecord, ticket: int, size: int, connection: MessageConnection
     ) -> TransferAttempt | None:
-        """Start the attempt for the request of a peer that is ready to send
+        """Reserve the room for an attempt: the ticket of the peer, the slots
+        and the one attempt a transfer has. Nothing awaits between this and
+        the check of the room, so there is no way for two offers to take the
+        same slot or ticket
 
-        The transfer goes to ``CONNECTING``. Nothing starts when the peer
-        already has an attempt with this ticket
-
-        :return: the attempt, ``None`` if it did not start
+        :return: the attempt, ``None`` when the ticket or the transfer is
+            taken or there is no room for an attempt. It does not run
+            before :meth:`launch`
         """
         key = (record.username, ticket)
-        if self._closed or key in self._attempts or record.id in self._by_transfer:
+        if not self.has_room(record.username) or key in self._attempts or record.id in self._by_transfer:
             return None
 
         attempt = TransferAttempt(
             transfer=record,
-            number=record.retry.attempts + 1,
-            direction=TransferDirection.DOWNLOAD,
             ticket=ticket,
             peer_connection=connection,
             file_connection=asyncio.get_running_loop().create_future(),
@@ -228,33 +231,36 @@ class AttemptRegistry:
         # Before anything is sent: the peer opens the connection as soon as it
         # has the reply
         self._register(attempt)
-
-        # The task first: a scope that is closing refuses it before anything
-        # of the transfer changed, and the task does not run before this
-        # method is over
-        try:
-            attempt.task = self._scope.spawn(self._run(attempt), name=f'transfers/download/{record.id}', owning=True)
-        except ScopeClosedError:
-            self._unregister(attempt)
-            logger.debug("download of %s from %s not started : closing", record.remote_path, record.username)
-            return None
-
-        attempt.task.add_done_callback(lambda task: self._on_task_done(attempt, task))
-        step = record.step
-        try:
-            self._service.set_step(record, AttemptStep.NEGOTIATING)
-            self._service.move(record, TransferState.CONNECTING)
-        except BaseException:
-            if not record.removed:
-                self._service.set_step(record, step)
-
-            # The task ends through its own callback and tells nobody: the
-            # transfer is not what it was started for
-            attempt.stop_reason = 'not started'
-            attempt.task.cancel()
-            raise
-
         return attempt
+
+    def launch(self, attempt: TransferAttempt) -> None:
+        """Start the task of a reserved attempt, it does not run before the
+        caller yields
+
+        :raise ScopeClosedError: the scope is closing, the reservation stays
+            and is given back with :meth:`abandon`
+        """
+        attempt.task = self._scope.spawn(
+            self._run(attempt), name=f'transfers/download/{attempt.transfer.id}', owning=True
+        )
+        attempt.task.add_done_callback(lambda task: self._on_task_done(attempt, task))
+
+    def abandon(self, attempt: TransferAttempt) -> None:
+        """Give a reservation back: the attempt ends without having begun,
+        and nobody is told, the transfer is not what it was started for
+        """
+        if attempt.task is not None and not attempt.task.done():
+            # It ends through its own callback
+            attempt.task.cancel()
+            return
+
+        first, leftover = self._conclude(attempt, AttemptOutcome.cancelled())
+        if leftover is not None:
+            leftover.abort()
+
+        if first:
+            attempt.released = True
+            self._unregister(attempt)
 
     def _register(self, attempt: TransferAttempt) -> None:
         self._attempts[attempt.key] = attempt
@@ -275,7 +281,6 @@ class AttemptRegistry:
         """Stop the attempt of a transfer, whose state is not its to change"""
         attempt = self._by_transfer.get(record.id)
         if attempt is not None and attempt.task is not None and not attempt.task.done():
-            attempt.stop_reason = 'cancelled'
             attempt.task.cancel()
 
     async def stop(self, record: TransferRecord) -> None:
@@ -289,17 +294,6 @@ class AttemptRegistry:
         task = attempt.task
         self.cancel(record)
         await asyncio.wait([task])
-
-    def on_changed(self, record: TransferRecord, previous: TransferState) -> None:
-        """The state of a transfer changed: an attempt of a transfer that is
-        no longer active has nothing to do
-        """
-        attempt = self._by_transfer.get(record.id)
-        if attempt is not None and not attempt.finishing and record.state not in ACTIVE:
-            self.cancel(record)
-
-    def on_removed(self, record: TransferRecord) -> None:
-        self.cancel(record)
 
     # The connection that carries the file
 
@@ -349,7 +343,6 @@ class AttemptRegistry:
     async def _run(self, attempt: TransferAttempt) -> None:
         record = attempt.transfer
         outcome = AttemptOutcome.cancelled()
-        leftover: FileConnection | None = None
         try:
             outcome = await self._download(attempt)
 
@@ -367,30 +360,56 @@ class AttemptRegistry:
                 raise
 
         finally:
-            leftover = self._finish(attempt, outcome)
-            if leftover is not None:
-                await run_to_completion(leftover.close())
+            first, leftover = self._conclude(attempt, outcome)
+            try:
+                # What is still open is closed before the slot is free:
+                # whoever starts the next try does not meet this one
+                if leftover is not None:
+                    await self._close_leftover(leftover)
+
+            finally:
+                # Also when the clean-up is cancelled or fails: the
+                # reservation is given back once, whatever happened to what
+                # it held
+                if first:
+                    self._release(attempt)
+
+    @staticmethod
+    async def _close_leftover(connection: FileConnection) -> None:
+        try:
+            await run_to_completion(connection.close())
+
+        except asyncio.CancelledError:
+            raise
+
+        except Exception:
+            logger.warning("a file connection could not be closed, aborting it", exc_info=True)
+            connection.abort()
 
     def _on_task_done(self, attempt: TransferAttempt, task: asyncio.Task[None]) -> None:
         """A task that was cancelled before its first step never runs its
         ``finally``, and the attempt still has to end
         """
-        leftover = self._finish(attempt, AttemptOutcome.cancelled())
+        _, leftover = self._conclude(attempt, AttemptOutcome.cancelled())
         if leftover is not None:
             leftover.abort()
 
-    def _finish(self, attempt: TransferAttempt, outcome: AttemptOutcome) -> FileConnection | None:
-        """End the attempt, once: it is gone from the registry, nothing waits
-        for its connection and the transfer is told how it went
+        # An attempt that settled its outcome and was cut short before it
+        # released is released here, once
+        if not attempt.released:
+            self._release(attempt)
 
-        :return: a connection that arrived and that nobody used, to close
+    def _conclude(self, attempt: TransferAttempt, outcome: AttemptOutcome) -> tuple[bool, FileConnection | None]:
+        """Settle the outcome of an attempt, once: nothing waits for its
+        connection any more
+
+        :return: whether this call settled it and a connection that arrived
+            and that nobody used, to close
         """
         if attempt.outcome is not None:
-            return None
+            return False, None
 
         attempt.outcome = outcome
-        self._unregister(attempt)
-
         future = attempt.file_connection
         leftover: FileConnection | None = None
         if not future.done():
@@ -398,20 +417,30 @@ class AttemptRegistry:
         elif not future.cancelled():
             leftover = future.result()
 
+        return True, leftover
+
+    def _release(self, attempt: TransferAttempt) -> None:
+        """Free the slot and the ticket, and report how the attempt ended"""
+        if attempt.released:
+            return
+
+        attempt.released = True
+        self._unregister(attempt)
+        assert attempt.outcome is not None
         try:
-            self._on_ended(attempt.transfer, outcome)
+            self._hooks.attempt_finished(attempt, attempt.outcome)
+
         except Exception:
             logger.exception("the outcome of transfer %d could not be handled", attempt.transfer.id)
             if self._scope.strict:
                 raise
-
-        return leftover
 
     async def _download(self, attempt: TransferAttempt) -> AttemptOutcome:
         record = attempt.transfer
         size = attempt.size
 
         try:
+            self._own(attempt)
             self._service.set_size(record, size)
         except ValueError as exc:
             await self._refuse(attempt, REASON_CANCELLED)
@@ -431,8 +460,18 @@ class AttemptRegistry:
 
         return await self._receive(attempt, file)
 
+    def _own(self, attempt: TransferAttempt) -> None:
+        """What an attempt writes of its transfer is its own only for as long
+        as the transfer is the attempt's: after a cancellation the task can
+        still run for a while, and must not touch what is not its any more
+
+        :raise StaleTransferError: the attempt is not the one of the transfer
+        """
+        if self._by_transfer.get(attempt.transfer.id) is not attempt:
+            raise StaleTransferError(f"the attempt of transfer {attempt.transfer.id} is over")
+
     def _step(self, attempt: TransferAttempt, step: AttemptStep) -> None:
-        attempt.step = step
+        self._own(attempt)
         self._service.set_step(attempt.transfer, step)
 
     async def _refuse(self, attempt: TransferAttempt, reason: str) -> None:
@@ -446,7 +485,6 @@ class AttemptRegistry:
     async def _await_connection(self, attempt: TransferAttempt) -> FileConnection | None:
         if not attempt.file_connection.done():
             self._step(attempt, AttemptStep.AWAITING_CONNECTION)
-            attempt.deadline = self._clock.monotonic() + FILE_CONNECTION_TIMEOUT
 
         try:
             async with self._clock.timeout(FILE_CONNECTION_TIMEOUT):
@@ -465,10 +503,9 @@ class AttemptRegistry:
             return _local_failure(exc, progressed=False)
 
         try:
-            attempt.offset = writer.offset
-
             # The identity of the partial data is on disk before a byte is
             # written to it
+            self._own(attempt)
             self._service.set_partial(record, writer.incomplete_path, size, writer.offset)
             await self._service.save_durable(record)
 
@@ -477,12 +514,13 @@ class AttemptRegistry:
             except ConnectionLost as exc:
                 return AttemptOutcome.failed(TransferFailure.CONNECTION_FAILED, f"the offset was not sent : {exc}")
 
-            self._step(attempt, AttemptStep.TRANSFERRING)
-            self._service.move(record, TransferState.TRANSFERRING)
+            self._own(attempt)
+            self._hooks.attempt_transferring(attempt)
 
             def progressed(count: int) -> None:
                 attempt.received += count
-                self._service.add_progress(record, count)
+                if self._by_transfer.get(record.id) is attempt:
+                    self._service.add_progress(record, count)
 
             try:
                 await file.receive_into(writer, size - writer.offset, progressed)
@@ -496,13 +534,10 @@ class AttemptRegistry:
         finally:
             await run_to_completion(_close(writer))
 
-        attempt.finishing = True
         try:
-            await self._finisher.complete(record)
+            await self._hooks.finalise(record)
         except OSError as exc:
             return _local_failure(exc, progressed=attempt.received > 0)
-        finally:
-            attempt.finishing = False
 
         return AttemptOutcome.completed()
 
@@ -511,7 +546,7 @@ class AttemptRegistry:
         identity says that it is the data of this transfer, of this size. What
         the storage really holds decides the offset
         """
-        resume = record.partial_size == size
+        resume = record.data.partial_size == size
         writer = await self._storage.open_partial(self._service.snapshot(record), size, resume=resume)
         if writer.offset > size:
             # Longer than the file: whatever it is, it is not the start of it

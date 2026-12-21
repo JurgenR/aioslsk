@@ -100,3 +100,79 @@ async def test_a_closed_scope_does_not_leave_a_coroutine_that_nobody_awaits(cloc
         gc.collect()
 
     assert len(coalescer) == 0
+
+
+class TestWaiting:
+    async def test_nothing_to_wait_for(self, coalescer: Coalescer[str, int]):
+        assert await coalescer.wait('a') is None
+
+    async def test_the_end_of_the_request_is_waited_for(self, coalescer: Coalescer[str, int]):
+        release = asyncio.Event()
+
+        async def request() -> int:
+            await release.wait()
+            return 7
+
+        caller = asyncio.ensure_future(coalescer.run('a', request))
+        await let_the_loop_run()
+        waiter = asyncio.ensure_future(coalescer.wait('a'))
+        await let_the_loop_run()
+        assert not waiter.done()
+
+        release.set()
+
+        assert await waiter is None
+        assert await caller == 7
+
+    async def test_what_the_request_raised_is_returned(self, coalescer: Coalescer[str, int]):
+        release = asyncio.Event()
+        error = ValueError('no')
+
+        async def request() -> int:
+            await release.wait()
+            raise error
+
+        caller = asyncio.ensure_future(coalescer.run('a', request))
+        await let_the_loop_run()
+        waiter = asyncio.ensure_future(coalescer.wait('a'))
+        await let_the_loop_run()
+        release.set()
+
+        assert await waiter is error
+        with pytest.raises(ValueError):
+            await caller
+
+    async def test_a_cancelled_request_is_an_end(self, coalescer: Coalescer[str, int], scope: TaskScope):
+        async def request() -> int:
+            await asyncio.Event().wait()
+            return 7
+
+        caller = asyncio.ensure_future(coalescer.run('a', request))
+        await let_the_loop_run()
+        waiter = asyncio.ensure_future(coalescer.wait('a'))
+        await let_the_loop_run()
+
+        await scope.close(0)
+
+        assert await waiter is None
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+
+    async def test_a_waiter_that_is_cancelled_leaves_the_request_alone(self, coalescer: Coalescer[str, int]):
+        release = asyncio.Event()
+
+        async def request() -> int:
+            await release.wait()
+            return 7
+
+        caller = asyncio.ensure_future(coalescer.run('a', request))
+        await let_the_loop_run()
+        waiter = asyncio.ensure_future(coalescer.wait('a'))
+        await let_the_loop_run()
+
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        release.set()
+
+        assert await caller == 7

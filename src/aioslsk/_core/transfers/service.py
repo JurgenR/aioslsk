@@ -1,8 +1,11 @@
 """The transfers: what exists, what state each is in, and what is stored
 
-:class:`TransferService` owns the records. A change of state goes through
+:class:`TransferService` owns the records. It applies what the controller
+decides and keeps what must always be true: a change of state goes through
 :meth:`TransferService.move`, which changes the record with ``transition()``,
-stores it, publishes the change and only then tells the others
+stores it and publishes one snapshot, and an unfinished transfer holds exactly
+one reason to follow its user. The service decides nothing about what a
+transfer does next
 """
 
 from __future__ import annotations
@@ -10,9 +13,11 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Iterator
 import copy
-from datetime import datetime, timezone
+from dataclasses import replace
+import enum
 import logging
 from pathlib import Path
+from typing import Protocol
 
 from ..._model.enums import AttemptStep, TransferDirection, TransferState
 from ..._model.events import Event, TransferAdded, TransferRemoved, TransferStateChanged
@@ -20,11 +25,20 @@ from ..._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnaps
 from ..._model.types import TransferId
 from ..._store.transfer_store import MAX_INTEGER, StoredTransfer, TransferStore
 from ..._util.clock import Clock
-from ..._util.signal import Signal
 from ..._util.tasks import ScopeClosedError, TaskScope
-from .record import ACTIVE, TransferRecord, snapshot_of, transition
+from ..users.follow import FollowReason
+from .record import (
+    ACTIVE,
+    FINISHED,
+    TransferActivity,
+    TransferRecord,
+    TransferData,
+    epoch_to_datetime,
+    snapshot_of,
+    transition,
+)
 
-__all__ = ['StaleTransferError', 'TransferService']
+__all__ = ['KEEP', 'Follower', 'Keep', 'StaleTransferError', 'TransferService', 'from_stored', 'to_stored']
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +48,8 @@ TransferKey = tuple[str, str, TransferDirection]
 class StaleTransferError(Exception):
     """A record was used after its transfer was removed
 
-    What holds a record across a wait has to look at ``record.removed`` when it
-    comes back, or end when it is told of the removal
+    What holds a record across a wait has to look at ``record.removed`` when
+    it comes back, or end when it is told of the removal
     """
 
 
@@ -47,47 +61,66 @@ def _text(value: Path | None) -> str | None:
     return None if value is None else str(value)
 
 
-def to_stored(record: TransferRecord) -> StoredTransfer:
-    """The row that is kept of a record, without what only the run knows"""
-    retry = record.retry
-    failure = record.failure
+class Keep(enum.Enum):
+    KEEP = 'keep'
+
+
+KEEP = Keep.KEEP
+"""Leave as it is, as opposed to ``None``"""
+
+
+class Follower(Protocol):
+    """Who is asked to follow the users of the transfers that are not over"""
+
+    def follow(self, username: str, reason: FollowReason) -> None: ...
+    def unfollow(self, username: str, reason: FollowReason) -> None: ...
+
+
+def to_stored(data: TransferData) -> StoredTransfer:
+    """The row that is kept of the data of a transfer"""
+    retry = data.retry
+    failure = data.failure
     return StoredTransfer(
-        id=record.id,
-        direction=record.direction,
-        username=record.username,
-        remote_path=record.remote_path,
-        created_at=record.created_at,
-        state=record.state,
-        size=record.size,
+        id=data.id,
+        direction=data.direction,
+        username=data.username,
+        remote_path=data.remote_path,
+        created_at=data.created_at,
+        state=data.state,
+        size=data.size,
         failure=None if failure is None else failure.reason,
         failure_remote_reason=None if failure is None else failure.remote_reason,
         failure_message=None if failure is None else failure.message,
         retry_attempts=retry.attempts,
         retry_next_at=None if retry.next_attempt_at is None else retry.next_attempt_at.timestamp(),
         retry_last_failure=retry.last_failure,
-        started_at=record.started_at,
-        finished_at=record.finished_at,
-        directory_override=record.directory_override,
-        filename_override=record.filename_override,
-        layout_dir=record.layout_dir,
-        incomplete_path=_text(record.incomplete_path),
-        partial_size=record.partial_size,
-        finalisation=record.finalisation,
-        local_path=_text(record.local_path),
+        started_at=data.started_at,
+        finished_at=data.finished_at,
+        directory_override=data.directory_override,
+        filename_override=data.filename_override,
+        layout_dir=data.layout_dir,
+        incomplete_path=_text(data.incomplete_path),
+        partial_size=data.partial_size,
+        finalisation=data.finalisation,
+        local_path=_text(data.local_path),
     )
 
 
 def from_stored(row: StoredTransfer) -> TransferRecord:
-    """The record of a row, a try that was in progress is not any more"""
+    """The record of a row, a try that was in progress is not any more
+
+    What a complete transfer received is its size. For what is not over
+    nothing is known until the storage opens the data
+    """
     failure = None
     if row.failure is not None:
         failure = FailureInfo(row.failure, row.failure_remote_reason, row.failure_message or '')
 
     next_attempt_at = None
     if row.retry_next_at is not None:
-        next_attempt_at = datetime.fromtimestamp(row.retry_next_at, tz=timezone.utc)
+        next_attempt_at = epoch_to_datetime(row.retry_next_at)
 
-    return TransferRecord(
+    data = TransferData(
         id=TransferId(row.id),
         direction=row.direction,
         username=row.username,
@@ -95,9 +128,6 @@ def from_stored(row: StoredTransfer) -> TransferRecord:
         created_at=row.created_at,
         state=row.state,
         size=row.size,
-        # The row keeps no counter. What a complete transfer received is its
-        # size, for what is not over nothing is known until the data is opened
-        bytes_transferred=row.size if row.state is TransferState.COMPLETE and row.size is not None else 0,
         failure=failure,
         retry=RetryInfo(row.retry_attempts, next_attempt_at, row.retry_last_failure),
         started_at=row.started_at,
@@ -110,6 +140,8 @@ def from_stored(row: StoredTransfer) -> TransferRecord:
         finalisation=row.finalisation,
         local_path=_path(row.local_path),
     )
+    received = row.size if row.state is TransferState.COMPLETE and row.size is not None else 0
+    return TransferRecord(data, TransferActivity(bytes_transferred=received))
 
 
 def _ended(task: asyncio.Task[None]) -> BaseException | None:
@@ -133,6 +165,7 @@ class TransferService:
 
     :param publish: gives an event to the public bus, it never blocks
     :param scope: where the work that outlives a call runs
+    :param users: follows the user of every transfer that is not over
     :param destination: works out the planned final path of a download from
         the settings of the moment, ``None`` leaves it out of the snapshots
     """
@@ -143,53 +176,59 @@ class TransferService:
         publish: Callable[[Event], None],
         clock: Clock,
         scope: TaskScope,
+        users: Follower,
         *,
         destination: Callable[[TransferRecord], Path | None] | None = None,
-        strict: bool = False,
     ) -> None:
         self._store: TransferStore = store
         self._publish: Callable[[Event], None] = publish
         self._clock: Clock = clock
         self._scope: TaskScope = scope
+        self._users: Follower = users
         self._destination: Callable[[TransferRecord], Path | None] | None = destination
 
-        self.records: dict[TransferId, TransferRecord] = {}
-        self._by_key: dict[TransferKey, TransferRecord] = {}
-        self._duplicates: dict[TransferKey, list[TransferRecord]] = {}
-        """Records for a file that another record has, in the order loaded"""
-        self._creating: dict[TransferKey, asyncio.Future[TransferRecord]] = {}
-        self._locks: dict[TransferId, asyncio.Lock] = {}
-
-        self.changed: Signal[[TransferRecord, TransferState]] = Signal('transfers.changed', strict=strict)
-        """A transfer went from a state to another, after the event is
-        published. For the parts that react: requester, attempts, storage
+        self._entries: dict[TransferId, TransferRecord] = {}
+        self._by_key: dict[TransferKey, list[TransferRecord]] = {}
+        """The records of a file, in the order loaded: the first is the one
+        that is found, a second one is a duplicate of a damaged store
         """
-        self.added: Signal[[TransferRecord]] = Signal('transfers.added', strict=strict)
-        """A transfer was created, after the event is published"""
-        self.removed: Signal[[TransferRecord]] = Signal('transfers.removed', strict=strict)
-        """A transfer was forgotten, the record is marked as removed"""
+        self._by_user: dict[str, set[TransferId]] = {}
+        """The transfers that are not over, by user. Those are the ones that
+        hold a reason to follow the user, and the ones that a change of the
+        status of the user is about
+        """
+        self._creating: dict[TransferKey, asyncio.Future[TransferRecord]] = {}
 
     def __len__(self) -> int:
-        return len(self.records)
+        return len(self._entries)
 
     def __iter__(self) -> Iterator[TransferRecord]:
-        return iter(tuple(self.records.values()))
+        return iter(tuple(self._entries.values()))
 
     def find(self, username: str, remote_path: str, direction: TransferDirection) -> TransferRecord | None:
-        return self._by_key.get((username, remote_path, direction))
+        return self._primary((username, remote_path, direction))
+
+    def _primary(self, key: TransferKey) -> TransferRecord | None:
+        records = self._by_key.get(key)
+        return records[0] if records is not None else None
 
     def get(self, transfer_id: int) -> TransferRecord | None:
-        return self.records.get(TransferId(transfer_id))
+        return self._entries.get(TransferId(transfer_id))
+
+    def unfinished(self, username: str) -> list[TransferRecord]:
+        """The transfers with a user that are not over"""
+        records = (self._entries.get(transfer_id) for transfer_id in tuple(self._by_user.get(username, ())))
+        return [record for record in records if record is not None]
 
     def lock(self, record: TransferRecord) -> asyncio.Lock:
         """The lock of a transfer: whoever changes its file, or the state that
         decides what happens to its file, holds it. The first to take it wins
         """
-        lock = self._locks.get(record.id)
-        if lock is None:
-            lock = self._locks[record.id] = asyncio.Lock()
+        return record.lock
 
-        return lock
+    def owns(self, record: TransferRecord) -> bool:
+        """The record is a transfer of the service, which is not removed"""
+        return not record.removed and self._entries.get(record.id) is record
 
     def snapshot(self, record: TransferRecord) -> TransferSnapshot:
         return snapshot_of(record, self._planned(record))
@@ -207,11 +246,14 @@ class TransferService:
             logger.debug("no destination for transfer %d", record.id, exc_info=True)
             return None
 
+    # Loading and creating
+
     async def load(self) -> None:
-        """Read the stored transfers
+        """Read the stored transfers and put them in order
 
         A try that was in progress when the client stopped is over, so such a
-        transfer waits in the queue again
+        transfer waits in the queue again. A transfer that is not over is
+        followed again
         """
         rows = await self._store.load()
         for row in rows:
@@ -232,20 +274,23 @@ class TransferService:
         filename_override: str | None = None,
         layout_dir: str | None = None,
         paused: bool = False,
+        created: Callable[[TransferRecord], None] | None = None,
     ) -> TransferRecord:
         """Create a download, or return the one that exists for this file of
         this user without changing it
 
         :param paused: the download starts ``PAUSED`` and waits for a resume
+        :param created: told once when the download was created, and not when
+            it exists already or another caller created it first
         """
         key: TransferKey = (username, remote_path, TransferDirection.DOWNLOAD)
-        existing = self._by_key.get(key)
+        existing = self._primary(key)
         if existing is not None:
             return existing
 
         creating = self._creating.get(key)
         if creating is None:
-            record = TransferRecord(
+            data = TransferData(
                 id=TransferId(0),
                 direction=TransferDirection.DOWNLOAD,
                 username=username,
@@ -256,6 +301,7 @@ class TransferService:
                 filename_override=filename_override,
                 layout_dir=layout_dir,
             )
+            record = TransferRecord(data)
             creating = asyncio.get_running_loop().create_future()
             creating.add_done_callback(_retrieved)
             self._creating[key] = creating
@@ -263,7 +309,7 @@ class TransferService:
             # it, and a caller that goes away does not stop it
             try:
                 task = self._scope.spawn(
-                    self._create(key, record, creating), name=f'transfers/create/{username}', owning=True
+                    self._create(key, record, creating, created), name=f'transfers/create/{username}', owning=True
                 )
             except BaseException as exc:
                 self._settle(key, creating, error=exc)
@@ -275,14 +321,21 @@ class TransferService:
 
         return await asyncio.shield(creating)
 
-    async def _create(self, key: TransferKey, record: TransferRecord, result: asyncio.Future[TransferRecord]) -> None:
+    async def _create(
+        self,
+        key: TransferKey,
+        record: TransferRecord,
+        result: asyncio.Future[TransferRecord],
+        created: Callable[[TransferRecord], None] | None,
+    ) -> None:
         """Store the new transfer and give it to everyone who asked for it"""
         try:
-            stored = await self._store.insert(to_stored(record))
-            record.id = TransferId(stored.id)
+            stored = await self._store.insert(to_stored(record.data))
+            record.data.id = TransferId(stored.id)
             self._register(record)
             self._publish(TransferAdded(self.snapshot(record)))
-            self.added.emit(record)
+            if created is not None:
+                created(record)
 
         except BaseException as exc:
             self._settle(key, result, error=exc)
@@ -321,39 +374,56 @@ class TransferService:
             result.set_exception(ScopeClosedError("the transfer was not created : the task was cancelled"))
 
     def _register(self, record: TransferRecord) -> None:
-        self.records[record.id] = record
-        if record.key in self._by_key:
+        self._entries[record.id] = record
+        records = self._by_key.setdefault(record.key, [])
+        if records:
             # The index of the store does not forbid it, so a damaged store can
             # hold two. Both stay, as each can have progress and files that
             # nobody may discard for the user
-            logger.warning("transfers %d and %d are for the same file", self._by_key[record.key].id, record.id)
-            self._duplicates.setdefault(record.key, []).append(record)
-        else:
-            self._by_key[record.key] = record
+            logger.warning("transfers %d and %d are for the same file", records[0].id, record.id)
+
+        records.append(record)
+        self._sync_following(record)
 
     def _unindex(self, record: TransferRecord) -> None:
         """Take a record out of the index by file. A duplicate that is left
         takes its place, so the file does not become a new transfer
         """
-        key = record.key
-        others = self._duplicates.get(key, [])
-        if self._by_key.get(key) is record:
-            del self._by_key[key]
-            if others:
-                self._by_key[key] = others.pop(0)
+        records = self._by_key.get(record.key)
+        if records is None or record not in records:
+            return
 
-        elif record in others:
-            others.remove(record)
+        records.remove(record)
+        if not records:
+            del self._by_key[record.key]
 
-        if not others:
-            self._duplicates.pop(key, None)
+    def _sync_following(self, record: TransferRecord) -> None:
+        """Hold a reason to follow the user for as long as the transfer is
+        not over, and not more than one
+        """
+        wanted = not record.removed and record.state not in FINISHED
+        if wanted and not record.followed:
+            record.followed = True
+            self._by_user.setdefault(record.username, set()).add(record.id)
+            self._users.follow(record.username, FollowReason.TRANSFER)
+
+        elif record.followed and not wanted:
+            record.followed = False
+            ids = self._by_user[record.username]
+            ids.discard(record.id)
+            if not ids:
+                del self._by_user[record.username]
+
+            self._users.unfollow(record.username, FollowReason.TRANSFER)
 
     def _require_owned(self, record: TransferRecord) -> None:
         """A record that was removed is not changed or stored again: it would
         bring back a transfer that nobody has any more
         """
-        if record.removed or self.records.get(record.id) is not record:
+        if not self.owns(record):
             raise StaleTransferError(f"transfer {record.id} is not there any more")
+
+    # Changing
 
     def move(
         self,
@@ -361,29 +431,55 @@ class TransferService:
         to: TransferState,
         failure: FailureInfo | None = None,
         *,
+        step: AttemptStep | Keep | None = KEEP,
+        retry: RetryInfo | Keep = KEEP,
         publish: bool = True,
     ) -> TransferState:
         """Change the state of ``record``
 
-        The record is changed, stored and published in this order, and then
-        the others are told with :attr:`changed`
+        The record is changed, stored and published in this order, with the
+        step and the retry accounting that go with the new state in the same
+        snapshot
 
+        :param step: the step of the try that the new state is for
+        :param retry: the retry accounting that goes with the new state
         :return: the state it came from
         :raise InvalidTransition: the state table does not allow it
         :raise StaleTransferError: the transfer was removed
-        :raise ValueError: the store cannot hold the record
+        :raise ValueError: the store cannot hold the data
         """
         self._require_owned(record)
-        # What the store refuses is found before anything is changed, so a
-        # refusal leaves the record as it was
-        self._store.check(to_stored(record))
-        previous = transition(record, to, self._clock.time(), failure)
-        self._store.put(to_stored(record))
-        if publish:
-            self._publish(TransferStateChanged(self.snapshot(record), previous))
+        now = self._clock.time()
+        # The change is made to a copy first and stored: whatever refuses it,
+        # the table, the store or its queue, leaves the record, the store and
+        # the events as they were. What follows cannot fail for the record
+        trial = TransferRecord(copy.copy(record.data), copy.copy(record.activity), record.lock)
+        transition(trial, to, now, failure)
+        if retry is not KEEP:
+            trial.data.retry = retry
 
-        self.changed.emit(record, previous)
+        stored = to_stored(trial.data)
+        self._store.check(stored)
+        self._store.put(stored)
+        data = record.data
+        previous = transition(record, to, now, failure)
+        if retry is not KEEP:
+            data.retry = retry
+
+        if step is not KEEP:
+            record.activity.step = step
+
+        self._sync_following(record)
+        if publish:
+            self.announce(record, previous)
+
         return previous
+
+    def announce(self, record: TransferRecord, previous: TransferState) -> None:
+        """Publish the state of a record that was moved with ``publish=False``
+        as it is now
+        """
+        self._publish(TransferStateChanged(self.snapshot(record), previous))
 
     def set_size(self, record: TransferRecord, size: int) -> None:
         """Set the size that the peer announced
@@ -396,12 +492,12 @@ class TransferService:
         if not 0 <= size <= MAX_INTEGER:
             raise ValueError(f"size {size} cannot be stored")
 
-        record.size = size
+        record.data.size = size
 
     def set_step(self, record: TransferRecord, step: AttemptStep | None) -> None:
         """Set the step of the try that is in progress, shown in the snapshot"""
         self._require_owned(record)
-        record.step = step
+        record.activity.step = step
 
     def set_partial(self, record: TransferRecord, incomplete_path: Path | None, size: int, received: int) -> None:
         """Set the identity of the partial data: where it is, the size of the
@@ -409,41 +505,46 @@ class TransferService:
         :meth:`save_durable` before the first byte is written to it
         """
         self._require_owned(record)
-        record.incomplete_path = incomplete_path
-        record.partial_size = size
-        record.bytes_transferred = received
+        record.data.incomplete_path = incomplete_path
+        record.data.partial_size = size
+        record.activity.bytes_transferred = received
 
     def add_progress(self, record: TransferRecord, count: int) -> None:
         """Count bytes that were received and written. Not stored"""
         self._require_owned(record)
-        record.bytes_transferred += count
+        record.activity.bytes_transferred += count
 
     def set_speed(self, record: TransferRecord, speed: float) -> None:
         """Set the smoothed speed, in bytes per second. Not stored"""
         self._require_owned(record)
-        record.speed = speed
+        record.activity.speed = speed
 
     def set_queue(self, record: TransferRecord, queue: QueueInfo | None) -> None:
         """Set where the transfer waits and for what, not stored"""
         self._require_owned(record)
-        record.queue = queue
+        record.activity.queue = queue
 
     def set_retry(self, record: TransferRecord, retry: RetryInfo) -> None:
-        """Set the retry accounting, it is stored with the next change"""
+        """Set the retry accounting of a transfer whose state stays, and
+        store it. A state that changes takes the accounting with
+        :meth:`move`
+        """
         self._require_owned(record)
-        record.retry = retry
+        self._store.check(to_stored(replace(record.data, retry=retry)))
+        record.data.retry = retry
+        self._store.put(to_stored(record.data))
 
     async def store_finalisation(self, record: TransferRecord, data: str | None) -> None:
         """Store what a storage keeps to finish a download after a crash,
         durably
         """
         self._require_owned(record)
-        record.finalisation = data
-        await self._store.write_through(to_stored(record))
+        record.data.finalisation = data
+        await self._store.write_through(to_stored(record.data))
 
     async def complete_download(
         self, record: TransferRecord, local_path: Path | None, *, recovering: bool = False
-    ) -> None:
+    ) -> TransferState:
         """The file of a download is in its place: the transfer is complete
 
         The completed row is committed first. Only when that is on disk is
@@ -456,14 +557,15 @@ class TransferService:
             transfer in its place
         :raise InvalidTransition: the transfer is not in a state to complete
         :raise StaleTransferError: the transfer was removed
+        :return: the state it came from
         :raise StoreError: the row could not be committed
         """
         self._require_owned(record)
         now = self._clock.time()
-        trial = copy.copy(record)
+        trial = TransferRecord(copy.copy(record.data), copy.copy(record.activity), record.lock)
         _finished(trial, local_path)
         transition(trial, TransferState.COMPLETE, now, recovering=recovering)
-        stored = to_stored(trial)
+        stored = to_stored(trial.data)
         self._store.check(stored)
 
         await self._store.write_through(stored)
@@ -471,17 +573,19 @@ class TransferService:
         self._require_owned(record)
         _finished(record, local_path)
         previous = transition(record, TransferState.COMPLETE, now, recovering=recovering)
+        self._sync_following(record)
         self._publish(TransferStateChanged(self.snapshot(record), previous))
-        self.changed.emit(record, previous)
+        return previous
 
     def forget_partial(self, record: TransferRecord) -> None:
         """The partial data is gone: nothing is known of it any more"""
         self._require_owned(record)
-        record.incomplete_path = None
-        record.partial_size = None
-        record.finalisation = None
-        record.bytes_transferred = 0
-        self._store.put(to_stored(record))
+        data = record.data
+        data.incomplete_path = None
+        data.partial_size = None
+        data.finalisation = None
+        record.activity.bytes_transferred = 0
+        self._store.put(to_stored(data))
 
     def save(self, record: TransferRecord) -> None:
         """Store what changed of a record that is not its state
@@ -489,7 +593,7 @@ class TransferService:
         :raise StaleTransferError: the transfer was removed
         """
         self._require_owned(record)
-        self._store.put(to_stored(record))
+        self._store.put(to_stored(record.data))
 
     async def save_durable(self, record: TransferRecord) -> None:
         """Store a record and return when it is committed, for the data that
@@ -498,33 +602,33 @@ class TransferService:
         :raise StaleTransferError: the transfer was removed
         """
         self._require_owned(record)
-        await self._store.write_through(to_stored(record))
+        await self._store.write_through(to_stored(record.data))
 
     def remove(self, record: TransferRecord) -> None:
         """Forget a transfer, whatever its state
 
-        The parts that hold something for it end that when they are told with
-        :attr:`removed`. A file that is complete stays where it is
+        Whoever holds something for it ends that. A file that is complete
+        stays where it is
         """
         if record.removed:
             return
 
         record.removed = True
-        del self.records[record.id]
-        self._locks.pop(record.id, None)
+        del self._entries[record.id]
         self._unindex(record)
+        self._sync_following(record)
 
         self._store.delete(record.id)
         self._publish(TransferRemoved(record.id, self.snapshot(record)))
-        self.removed.emit(record)
 
 
 def _finished(record: TransferRecord, local_path: Path | None) -> None:
     """What a completed download keeps: where it is and its size, and nothing
     of how it got there
     """
-    record.local_path = local_path
-    record.finalisation = None
-    record.incomplete_path = record.partial_size = None
-    if record.size is not None:
-        record.bytes_transferred = record.size
+    data = record.data
+    data.local_path = local_path
+    data.finalisation = None
+    data.incomplete_path = data.partial_size = None
+    if data.size is not None:
+        record.activity.bytes_transferred = data.size

@@ -27,8 +27,9 @@ from aioslsk import (
 )
 from aioslsk._model.config import InterestsConfig, NetworkConfig, Reconnect, RoomsConfig, UsersConfig
 from aioslsk._transport.connection import MessageConnection
+from aioslsk._transport.errors import ConnectionLost
 from aioslsk._util.clock import ManualClock
-from aioslsk.errors import ClientStoppedError, RoomJoinError
+from aioslsk.errors import ClientStoppedError, NotConnectedError, RoomJoinError
 from aioslsk.events import (
     Event,
     FriendAdded,
@@ -225,7 +226,9 @@ class TestWatching:
         def answer(message: m.PeerUserInfoRequest.Request, connection: MessageConnection) -> None:
             asked.append(connection.username)
             connection.send_nowait(
-                m.PeerUserInfoReply.Request('Hello there', True, b'picture', 2, 5, True, UploadPermission.EVERYONE.value)
+                m.PeerUserInfoReply.Request(
+                    'Hello there', True, b'picture', 2, 5, True, UploadPermission.EVERYONE.value
+                )
             )
 
         bob.client._router.register(m.PeerUserInfoRequest.Request, answer, owner='scripted-peer')
@@ -296,6 +299,45 @@ class TestWatching:
         assert watch.snapshot().status is UserStatus.ONLINE  # type: ignore[union-attr]
         assert [e for e in alice.of(UserStatusChanged) if e.user == 'bob'] == [UserStatusChanged('bob', None)]
         await watch.cancel()
+
+    async def test_a_watch_survives_stopping_and_starting(self, start, mock_server):
+        server, _ = mock_server
+        await start('bob')
+        alice = await start('alice')
+        watch = await alice.client.users.watch('bob')
+        second = await alice.client.users.watch('bob')
+        await alice.client.stop()
+        assert watch.active
+
+        await alice.client.start()
+        await eventually(lambda: watch.snapshot() is not None and watch.snapshot().status is not None)
+
+        assert watch.snapshot().status is UserStatus.ONLINE  # type: ignore[union-attr]
+        assert watch.snapshot().watched  # type: ignore[union-attr]
+        assert 'bob' in server.find_user_by_name('alice').added_users
+        await watch.cancel()
+        await let_the_loop_run()
+        assert alice.client.users.get('bob') is not None
+        assert 'bob' in server.find_user_by_name('alice').added_users
+        await second.cancel()
+        await eventually(lambda: 'bob' not in server.find_user_by_name('alice').added_users)
+        assert alice.client.users.get('bob') is None
+
+    async def test_a_watch_cancelled_while_stopped_is_not_followed_again(self, start, mock_server):
+        server, _ = mock_server
+        await start('bob')
+        alice = await start('alice')
+        kept = await alice.client.users.watch('bob')
+        dropped = await alice.client.users.watch('carol')
+        await alice.client.stop()
+
+        await dropped.cancel()
+        await alice.client.start()
+        await eventually(lambda: kept.snapshot() is not None and kept.snapshot().status is not None)
+
+        assert alice.client.users.get('carol') is None
+        assert 'carol' not in server.find_user_by_name('alice').added_users
+        await kept.cancel()
 
     async def test_a_stopped_client_refuses(self, start):
         alice = await start('alice')
@@ -622,3 +664,105 @@ class TestInterests:
         assert isinstance(item.recommendations, tuple)
         assert isinstance(similar, tuple)
         assert {u.username for u in item_users} >= {'bob'}
+
+
+class TestWithoutAConnection:
+    """What the facades say while the client has no connection to the server
+
+    The calls that need a room that was joined are not here: when the
+    connection is gone the rooms are left, and they say so
+    """
+
+    async def reconnecting(self, start, mock_server, clock) -> Person:
+        server, _ = mock_server
+        await start('bob')
+        alice = await start('alice')
+        await drop(server, 'alice')
+        await eventually(lambda: alice.client.state is ClientState.RECONNECTING)
+        return alice
+
+    async def test_every_request_to_the_server_fails_while_reconnecting(self, start, mock_server, clock):
+        alice = await self.reconnecting(start, mock_server, clock)
+        client = alice.client
+        calls = {
+            'users.get_status': lambda: client.users.get_status('bob'),
+            'users.get_stats': lambda: client.users.get_stats('bob'),
+            'users.get_address': lambda: client.users.get_address('bob'),
+            'users.get_interests': lambda: client.users.get_interests('bob'),
+            'users.give_privileges': lambda: client.users.give_privileges('bob', 1),
+            'chat.send': lambda: client.chat.send('bob', 'hi'),
+            'chat.send_many': lambda: client.chat.send_many(['bob'], 'hi'),
+            'rooms.list': lambda: client.rooms.list(),
+            'rooms.join': lambda: client.rooms.join('other'),
+            'rooms.set_public_chat': lambda: client.rooms.set_public_chat(True),
+            'rooms.add_member': lambda: client.rooms.add_member('lounge', 'bob'),
+            'rooms.remove_member': lambda: client.rooms.remove_member('lounge', 'bob'),
+            'rooms.add_operator': lambda: client.rooms.add_operator('lounge', 'bob'),
+            'rooms.remove_operator': lambda: client.rooms.remove_operator('lounge', 'bob'),
+            'rooms.drop_membership': lambda: client.rooms.drop_membership('lounge'),
+            'rooms.drop_ownership': lambda: client.rooms.drop_ownership('lounge'),
+            'rooms.set_private_room_invites': lambda: client.rooms.set_private_room_invites(True),
+            'interests.recommendations': lambda: client.interests.recommendations(),
+            'interests.global_recommendations': lambda: client.interests.global_recommendations(),
+            'interests.item_recommendations': lambda: client.interests.item_recommendations('jazz'),
+            'interests.similar_users': lambda: client.interests.similar_users(),
+        }
+
+        failures: dict[str, BaseException | None] = {}
+        for name, call in calls.items():
+            try:
+                await call()  # type: ignore[operator]
+
+            except NotConnectedError as exc:
+                failures[name] = exc.__cause__
+
+            except Exception as exc:
+                failures[name] = exc
+
+            else:
+                failures[name] = None
+
+        wrong = {name: why for name, why in failures.items() if not isinstance(why, ConnectionLost)}
+        assert wrong == {}
+
+    async def test_a_watch_is_possible_while_reconnecting(self, start, mock_server, clock):
+        alice = await self.reconnecting(start, mock_server, clock)
+
+        watch = await alice.client.users.watch('bob')
+        await clock.advance(ENOUGH)
+        await eventually(lambda: watch.snapshot() is not None and watch.snapshot().status is not None)
+
+        await watch.cancel()
+
+    async def test_a_request_that_loses_its_connection_while_it_waits_fails(self, start, mock_server):
+        server, _ = mock_server
+        await start('bob')
+        alice = await start('alice')
+        received: list[object] = []
+        original = server.on_peer_message
+
+        async def mute(message, peer):
+            if isinstance(message, m.GetUserStats.Request):
+                received.append(message)
+                return
+
+            await original(message, peer)
+
+        server.on_peer_message = mute  # type: ignore[method-assign]
+        asking = asyncio.ensure_future(alice.client.users.get_stats('bob'))
+        await eventually(lambda: bool(received))
+
+        await drop(server, 'alice')
+
+        with pytest.raises(NotConnectedError):
+            await asking
+
+    async def test_a_message_that_is_not_sent_says_so(self, start, mock_server, clock):
+        alice = await self.reconnecting(start, mock_server, clock)
+
+        with pytest.raises(NotConnectedError):
+            await alice.client.chat.send('bob', 'hi')
+
+        await clock.advance(ENOUGH)
+        await eventually(lambda: alice.client.state is ClientState.READY)
+        await alice.client.chat.send('bob', 'hi')

@@ -2,10 +2,9 @@
 
 import pytest
 
-from aioslsk._core.transfers.attempts import AttemptRegistry
+from aioslsk._core.transfers.destination import DestinationPlanner
 from aioslsk._core.transfers.handlers import TransferHandlers
 from aioslsk._core.transfers.record import TransferRecord
-from aioslsk._core.transfers.requester import DownloadRequester
 from aioslsk._model.transfers import FailureInfo
 from aioslsk._model.enums import AttemptStep, QueueLocation, TransferDirection, TransferFailure, TransferState
 from aioslsk._transport.requests import RequestRegistry
@@ -15,11 +14,19 @@ from aioslsk._util.config_view import ConfigView
 from aioslsk._util.tasks import TaskScope
 from aioslsk.protocol import messages as m
 from aioslsk.protocol.codec import Channel
-from tests.unit.core.transfers.helpers import FakePeerConnection, Finisher, MemoryStorage, MemoryStore, lost
-from tests.unit.core.transfers.test_requester import FakePeers, FakeUsers
+from tests.unit.core.transfers.helpers import (
+    FakePeers,
+    FakeUsers,
+    FakePeerConnection,
+    Finisher,
+    MemoryStorage,
+    MemoryStore,
+    lost,
+    make_controller,
+)
 from tests.waiting import eventually, let_the_loop_run
 from aioslsk._core.transfers.service import TransferService
-from aioslsk._model.config import RetryPolicy
+from aioslsk._model.config import DownloadConfig, TransferConfig
 
 S = TransferState
 FAILURE = FailureInfo(TransferFailure.REMOTE_REJECTED, None, 'x')
@@ -41,26 +48,27 @@ class PeerConnection(FakePeerConnection):
 
 
 class Setup:
-    def __init__(self, clock: ManualClock, scope: TaskScope) -> None:
-        self.service = TransferService(MemoryStore(), lambda event: None, clock, scope, strict=True)  # type: ignore[arg-type]
+    def __init__(self, clock: ManualClock, scope: TaskScope, **limits: int) -> None:
+        self.users = FakeUsers()
+        self.peers = FakePeers()
+        self.service = TransferService(MemoryStore(), lambda event: None, clock, scope, self.users)  # type: ignore[arg-type]
         self.requests = RequestRegistry(clock, strict=True)
         self.router = Router(self.requests, strict=True)
         self.storage = MemoryStorage()
-        self.finisher = Finisher(self.service)
-        self.users = FakeUsers()
-        self.peers = FakePeers()
-        self.requester = DownloadRequester(
-            self.service, self.users, self.peers, self.requests, ConfigView.fixed(RetryPolicy()), scope, clock
+        self.controller = make_controller(
+            self.service,
+            self.storage,
+            DestinationPlanner(ConfigView.fixed(DownloadConfig())),
+            ConfigView.fixed(TransferConfig()),
+            scope,
+            clock,
+            users=self.users,
+            peers=self.peers,
+            requests=self.requests,
+            **limits,
         )
-        self.attempts = AttemptRegistry(
-            self.service, self.storage, self.finisher, self.requester.attempt_ended, scope, clock
-        )
-        self.service.added.connect(self.requester.on_added)
-        self.service.changed.connect(self.requester.on_changed)
-        self.service.changed.connect(self.attempts.on_changed)
-        self.service.removed.connect(self.requester.on_removed)
-        self.service.removed.connect(self.attempts.on_removed)
-        self.handlers = TransferHandlers(self.service, self.attempts, self.requester)
+        self.attempts = self.controller.attempts
+        self.handlers = TransferHandlers(self.service, self.controller)
         self.handlers.register_handlers(self.router)
         self.connection = PeerConnection('alice')
 
@@ -101,7 +109,7 @@ class TestTransferRequest:
 
         assert record.state is S.CONNECTING
         assert s.connection.accepted() == [TICKET]
-        assert record.size == 1000
+        assert record.data.size == 1000
         s.attempts.cancel(record)
         await eventually(lambda: len(s.attempts) == 0)
 
@@ -156,7 +164,7 @@ class TestTransferRequest:
     async def test_the_same_ticket_again_is_ignored(self, s: Setup):
         record = await s.download()
         await s.offer()
-        await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
+        await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
 
         await s.offer()
         await let_the_loop_run()
@@ -169,7 +177,7 @@ class TestTransferRequest:
     async def test_another_ticket_while_waiting_for_the_connection_is_ignored(self, s: Setup):
         record = await s.download()
         await s.offer()
-        await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
+        await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
 
         await s.offer(ticket=TICKET + 1)
         await let_the_loop_run()
@@ -183,7 +191,7 @@ class TestTransferRequest:
     async def test_another_ticket_while_transferring_is_told_we_are_busy(self, s: Setup):
         record = await s.download()
         await s.offer()
-        await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
+        await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
         s.service.move(record, S.TRANSFERRING)
         s.service.set_step(record, AttemptStep.TRANSFERRING)
 
@@ -213,16 +221,16 @@ class TestNews:
         await s.send(m.PeerTransferQueueFailed.Request(FILE, 'File not shared.'))
 
         assert record.state is S.FAILED
-        assert record.failure is not None and record.failure.reason is TransferFailure.FILE_NOT_SHARED
+        assert record.data.failure is not None and record.data.failure.reason is TransferFailure.FILE_NOT_SHARED
 
     async def test_another_reason_is_the_peer_that_rejects(self, s: Setup):
         record = await s.download()
 
         await s.send(m.PeerTransferQueueFailed.Request(FILE, 'Banned'))
 
-        assert record.failure is not None
-        assert record.failure.reason is TransferFailure.REMOTE_REJECTED
-        assert record.failure.remote_reason == 'Banned'
+        assert record.data.failure is not None
+        assert record.data.failure.reason is TransferFailure.REMOTE_REJECTED
+        assert record.data.failure.remote_reason == 'Banned'
 
     async def test_the_upload_failed(self, s: Setup):
         record = await s.download()
@@ -230,16 +238,16 @@ class TestNews:
         await s.send(m.PeerUploadFailed.Request(FILE))
 
         assert record.state is S.QUEUED
-        assert record.retry.attempts == 1
-        assert record.retry.last_failure is TransferFailure.INTERRUPTED
+        assert record.data.retry.attempts == 1
+        assert record.data.retry.last_failure is TransferFailure.INTERRUPTED
 
     async def test_the_place_in_the_queue(self, s: Setup):
         record = await s.download()
 
         await s.send(m.PeerPlaceInQueueReply.Request(FILE, 4))
 
-        assert record.queue is not None
-        assert (record.queue.where, record.queue.position) == (QueueLocation.REMOTE, 4)
+        assert record.activity.queue is not None
+        assert (record.activity.queue.where, record.activity.queue.position) == (QueueLocation.REMOTE, 4)
 
     @pytest.mark.parametrize(
         'message',
@@ -255,7 +263,7 @@ class TestNews:
         await s.send(message)
 
         assert record.state is S.QUEUED
-        assert record.retry.attempts == 0
+        assert record.data.retry.attempts == 0
 
     async def test_news_of_an_upload_is_not_news_of_a_download(self, s: Setup):
         record = await s.download()
@@ -263,27 +271,21 @@ class TestNews:
 
         await s.send(m.PeerUploadFailed.Request(FILE), PeerConnection('carol'))
 
-        assert record.retry.attempts == 0
+        assert record.data.retry.attempts == 0
 
     async def test_news_on_a_connection_without_a_user_is_ignored(self, s: Setup):
         record = await s.download()
 
         await s.send(m.PeerUploadFailed.Request(FILE), PeerConnection(None))
 
-        assert record.retry.attempts == 0
+        assert record.data.retry.attempts == 0
 
 
 class TestAdmission:
     async def test_an_offer_that_does_not_fit_is_told_we_are_queued(
         self, s: Setup, clock: ManualClock, scope: TaskScope
     ):
-        s.attempts = AttemptRegistry(
-            s.service, s.storage, s.finisher, s.requester.attempt_ended, scope, clock, max_per_user=1
-        )
-        s.service.changed.connect(s.attempts.on_changed)
-        s.handlers = TransferHandlers(s.service, s.attempts, s.requester)
-        s.router = Router(s.requests, strict=True)
-        s.handlers.register_handlers(s.router)
+        s = Setup(clock, scope, max_per_user=1)
         first = await s.service.add_download('alice', 'a')
         second = await s.service.add_download('alice', 'b')
 
@@ -296,3 +298,55 @@ class TestAdmission:
         assert second.state is S.QUEUED
         s.attempts.cancel(first)
         await eventually(lambda: len(s.attempts) == 0)
+
+
+class TestAdmissionAtomically:
+    async def test_a_scope_that_is_closing_refuses_before_anything_changed(self, s: Setup, scope: TaskScope):
+        record = await s.download()
+        await scope.close(timeout=1)
+
+        await s.offer()
+
+        assert s.connection.refusals() == [(TICKET, 'Queued')]
+        assert record.state is S.QUEUED
+        assert record.activity.step is None
+        assert len(s.attempts) == 0
+        assert s.attempts.get(record) is None
+        assert s.attempts.has_room('alice')
+
+    async def test_a_transfer_that_cannot_connect_gives_the_reservation_back(self, s: Setup):
+        record = await s.download()
+
+        def refuse(*args: object, **kwargs: object) -> None:
+            raise ValueError("the row cannot be stored")
+
+        s.service.move = refuse  # type: ignore[method-assign]
+        await s.offer()
+        await let_the_loop_run()
+
+        assert s.connection.refusals() == [(TICKET, 'Cancelled')]
+        assert record.state is S.QUEUED
+        assert len(s.attempts) == 0
+        assert s.connection.accepted() == []  # the task never ran
+
+    async def test_two_offers_for_the_last_slot_take_it_once(self, s: Setup):
+        s.attempts._max_active = 1
+        first = await s.download()
+        second = await s.service.add_download('bob', FILE)
+
+        await s.offer()
+        await s.send(m.PeerTransferRequest.Request(1, TICKET, FILE, 1000), PeerConnection('bob'))
+
+        assert (first.state, second.state) == (S.CONNECTING, S.QUEUED)
+        assert len(s.attempts) == 1
+
+    async def test_two_offers_with_one_ticket_start_one_attempt(self, s: Setup):
+        s.attempts._max_per_user = None
+        first = await s.download()
+        second = await s.service.add_download('alice', 'other')
+
+        await s.offer()
+        await s.offer(filename='other')
+
+        assert [first.state, second.state].count(S.CONNECTING) == 1
+        assert len(s.attempts) == 1

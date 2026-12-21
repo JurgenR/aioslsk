@@ -21,12 +21,28 @@ from .._model.types import TransferId
 __all__ = ['Transfer']
 
 
+class TransferOperations(Protocol):
+    """What a handle asks of the controller of the transfers: each call
+    is an operation that belongs to the client until it is done
+    """
+
+    async def pause(self, record: TransferRecord) -> None: ...
+    async def resume(self, record: TransferRecord) -> None: ...
+    async def abort(self, record: TransferRecord) -> None: ...
+    async def remove(self, record: TransferRecord) -> None: ...
+    async def wait(self, record: TransferRecord) -> TransferSnapshot: ...
+    async def request_place_in_queue(self, record: TransferRecord) -> int: ...
+
+
 class TransferComponent(Protocol):
     """What the handles and ``client.transfers`` need of the transfers of
     the core
     """
 
-    service: TransferService
+    @property
+    def service(self) -> TransferService: ...
+    @property
+    def controller(self) -> TransferOperations: ...
 
     async def download(
         self,
@@ -37,16 +53,10 @@ class TransferComponent(Protocol):
         filename: str | None = None,
         paused: bool = False,
     ) -> TransferRecord: ...
-    async def pause(self, record: TransferRecord) -> None: ...
-    async def resume(self, record: TransferRecord) -> None: ...
-    async def abort(self, record: TransferRecord) -> None: ...
-    async def remove(self, record: TransferRecord) -> None: ...
-    async def wait(self, record: TransferRecord) -> TransferSnapshot: ...
-    async def request_place_in_queue(self, record: TransferRecord) -> int: ...
 
 
 class _Source(Protocol):
-    """Where a handle finds its transfers, implemented by ``client.transfers``"""
+    """Where a handle finds its transfers, ``client.transfers`` is one"""
 
     def _records(self, store_id: str, transfer_id: TransferId, *, running: bool) -> TransferComponent: ...
 
@@ -101,7 +111,7 @@ class Transfer:
 
         :raise TransferRemovedError: the transfer was removed
         """
-        return self._record(running=False).state
+        return self._entry(running=False).state
 
     def snapshot(self) -> TransferSnapshot:
         """Everything about the transfer at this moment
@@ -123,7 +133,7 @@ class Transfer:
 
         return record
 
-    def _record(self, *, running: bool) -> TransferRecord:
+    def _entry(self, *, running: bool) -> TransferRecord:
         return self._find(self._transfers(running=running))
 
     # Doing
@@ -136,7 +146,7 @@ class Transfer:
         :raise TransferRemovedError: the transfer was removed
         """
         transfers = self._transfers(running=True)
-        await self._do(transfers, transfers.pause)
+        await self._do(transfers, transfers.controller.pause)
 
     async def resume(self) -> None:
         """Queue a paused or failed transfer again, from what was received
@@ -150,7 +160,7 @@ class Transfer:
         :raise TransferRemovedError: the transfer was removed
         """
         transfers = self._transfers(running=True)
-        await self._do(transfers, transfers.resume)
+        await self._do(transfers, transfers.controller.resume)
 
     async def abort(self) -> None:
         """Stop for good and delete what was received. A download that is
@@ -161,7 +171,7 @@ class Transfer:
         :raise TransferRemovedError: the transfer was removed
         """
         transfers = self._transfers(running=True)
-        await self._do(transfers, transfers.abort)
+        await self._do(transfers, transfers.controller.abort)
 
     async def remove(self) -> None:
         """Forget the transfer, after aborting it when it is not over. A file
@@ -176,7 +186,7 @@ class Transfer:
         except TransferRemovedError:
             return  # it is gone, which is what was asked
 
-        await self._do(transfers, transfers.remove, record)
+        await self._do(transfers, transfers.controller.remove, record)
 
     async def wait(self, *, raise_on_failure: bool = False) -> TransferSnapshot:
         """Wait until the transfer is ``COMPLETE``, ``FAILED`` or ``ABORTED``
@@ -195,7 +205,7 @@ class Transfer:
         transfers = self._transfers(running=True)
         record = self._find(transfers)
         try:
-            snapshot = await transfers.wait(record)
+            snapshot = await transfers.controller.wait(record)
 
         except StaleTransferError:
             raise TransferRemovedError(self._id) from None
@@ -216,7 +226,7 @@ class Transfer:
         transfers = self._transfers(running=True)
         record = self._find(transfers)
         try:
-            return await transfers.request_place_in_queue(record)
+            return await transfers.controller.request_place_in_queue(record)
 
         except InvalidTransition as exc:
             raise InvalidTransferOperation(self._id, str(exc)) from exc

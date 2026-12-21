@@ -12,7 +12,6 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-import enum
 import logging
 
 from ..._model.config import Config, UsersConfig
@@ -27,6 +26,7 @@ from ..._util.signal import Signal
 from ...protocol import messages as m
 from ...protocol import primitives
 from ..session import SessionInfo
+from .follow import FollowReason
 from .tracker import Tracker
 
 __all__ = [
@@ -35,23 +35,6 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
-
-
-class FollowReason(enum.Enum):
-    """Why a user is followed, a user is followed while there is a reason"""
-
-    SELF = 'self'
-    """Ourselves, for as long as the session lasts"""
-    FRIEND = 'friend'
-    """The user is in the friends of the configuration"""
-    WATCH = 'watch'
-    """A watch was opened, counted for each watch"""
-    ROOM = 'room'
-    """The user is in a room that we are in, counted for each room. The server
-    tells the status of these users by itself
-    """
-    TRANSFER = 'transfer'
-    """An unfinished transfer with the user, counted for each transfer"""
 
 
 SERVER_REASONS: frozenset[FollowReason] = frozenset(
@@ -164,8 +147,12 @@ class UserRegistry:
 
     # Following
 
-    def follow(self, username: str, reason: FollowReason) -> None:
-        """Follow a user, once more for ``reason``"""
+    def follow(self, username: str, reason: FollowReason, *, announce: bool = True) -> None:
+        """Follow a user, once more for ``reason``
+
+        :param announce: publish ``UserWatched`` for the first watch. A watch
+            that is followed again in a new run was announced already
+        """
         entry = self._entries.get(username)
         if entry is None:
             entry = self._entries[username] = _Entry()
@@ -175,7 +162,7 @@ class UserRegistry:
             entry.tracked = True
             self._tracker.watch(username)
 
-        if reason is FollowReason.WATCH and entry.reasons[reason] == 1:
+        if announce and reason is FollowReason.WATCH and entry.reasons[reason] == 1:
             self._publish(UserWatched(username))
 
     def unfollow(self, username: str, reason: FollowReason) -> None:

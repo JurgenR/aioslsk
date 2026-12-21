@@ -2,7 +2,7 @@
 
 import pytest
 
-from aioslsk._core.transfers.memory import MemoryDownloadStorage
+from aioslsk._core.storage.memory import MemoryDownloadStorage
 from aioslsk._core.transfers.record import snapshot_of
 from aioslsk._model.enums import OnExists
 from aioslsk._model.storage import RecoveryKind

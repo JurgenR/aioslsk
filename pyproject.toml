@@ -123,6 +123,27 @@ source_modules = [
 ]
 forbidden_modules = ["aioslsk._transport"]
 
+[[tool.importlinter.contracts]]
+id = "storage-isolated"
+name = "The download storage imports nothing else of the core"
+type = "forbidden"
+source_modules = ["aioslsk._core.storage"]
+forbidden_modules = [
+    "aioslsk._core.ask",
+    "aioslsk._core.chat",
+    "aioslsk._core.distributed",
+    "aioslsk._core.interests",
+    "aioslsk._core.peer_info",
+    "aioslsk._core.rooms",
+    "aioslsk._core.search",
+    "aioslsk._core.session",
+    "aioslsk._core.shares",
+    "aioslsk._core.transfers",
+    "aioslsk._core.users",
+    "aioslsk._transport",
+    "aioslsk._store",
+]
+
 [tool.ruff]
 line-length = 120
 

@@ -1,7 +1,6 @@
 """The session: states, logging in, and what happens when the server goes"""
 
 import asyncio
-from collections.abc import Callable
 
 import pytest
 

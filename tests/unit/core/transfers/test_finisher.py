@@ -1,26 +1,27 @@
 """Completing, aborting and recovering downloads around a storage"""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 import errno
 from pathlib import Path
+from typing import Any
 
 import pytest
 import pytest_asyncio
 
 from aioslsk._core.transfers.destination import DestinationPlanner
-from aioslsk._core.transfers.filesystem_finaliser import FinalisationRecord, Phase, Strategy
-from aioslsk._core.transfers.finisher import StorageFinisher
-from aioslsk._core.transfers.memory import MemoryDownloadStorage
+from aioslsk._core.storage.finaliser import FinalisationRecord, Phase, Strategy
+from aioslsk._core.storage.memory import MemoryDownloadStorage
 from aioslsk._core.transfers.record import InvalidTransition, TransferRecord, snapshot_of
 from aioslsk._core.transfers.service import TransferService
-from aioslsk._core.transfers.storage import FileSystemDownloadStorage
-from aioslsk._model.config import DownloadConfig
+from aioslsk._core.storage.filesystem import FileSystemDownloadStorage
+from aioslsk._model.config import DownloadConfig, TransferConfig
 from aioslsk._model.transfers import FailureInfo
 from aioslsk._model.enums import OnExists, TransferFailure, TransferState
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
 from aioslsk._util.tasks import TaskScope
-from tests.unit.core.transfers.helpers import FaultyOps, MemoryStore
+from tests.unit.core.transfers.helpers import FakeUsers, FaultyOps, MemoryStore, make_controller
 from tests.waiting import eventually, let_the_loop_run, until_reached
 
 S = TransferState
@@ -36,11 +37,37 @@ class Setup:
         self.store = MemoryStore()
         self.config = DownloadConfig(directory=root / 'downloads', min_free_space=0)
         view = ConfigView(lambda: self.config)
-        self.service = TransferService(self.store, self.published.append, clock, scope, strict=True)  # type: ignore[arg-type]
+        self.service = TransferService(self.store, self.published.append, clock, scope, FakeUsers())  # type: ignore[arg-type]
         self.ops = FaultyOps()
         self.storage = FileSystemDownloadStorage(view, INSTALL, ops=self.ops, platform='linux')
         self.planner = DestinationPlanner(view)
-        self.finisher = StorageFinisher(self.service, self.storage, self.planner, view)
+        self.controller = make_controller(
+            self.service,
+            self.storage,
+            self.planner,
+            ConfigView(lambda: TransferConfig(download=self.config)),
+            scope,
+            clock,
+        )
+        self.finisher = self.controller.finisher
+        self.scope = scope
+        self.clock = clock
+
+    def with_storage(self, storage: Any) -> Any:
+        """The same service, with a controller that has another storage"""
+        return make_controller(
+            self.service,
+            storage,
+            self.planner,
+            ConfigView(lambda: TransferConfig(download=self.config)),
+            self.scope,
+            self.clock,
+        )
+
+    async def abort(self, record: TransferRecord, stop: Callable[[TransferRecord], Awaitable[None]]) -> None:
+        """What the application does, with the attempt that ``stop`` ends"""
+        self.controller.attempts.stop = stop  # type: ignore[method-assign]
+        await self.controller.abort(record)
 
     async def download(self, state: TransferState = S.TRANSFERRING, data: bytes | None = DATA) -> TransferRecord:
         """A download that has all its bytes"""
@@ -77,20 +104,20 @@ async def stopped(record: TransferRecord) -> None:
 class TestComplete:
     async def test_the_file_is_put_in_place_and_the_transfer_is_complete(self, s: Setup):
         record = await s.download()
-        incomplete = record.incomplete_path
+        incomplete = record.data.incomplete_path
 
-        await s.finisher.complete(record)
+        await s.controller.finalise(record)
 
         assert record.state is S.COMPLETE
-        assert record.local_path == s.target
+        assert record.data.local_path == s.target
         assert s.target.read_bytes() == DATA
         assert incomplete is not None and not incomplete.exists()
-        assert (record.incomplete_path, record.partial_size, record.finalisation) == (None, None, None)
+        assert (record.data.incomplete_path, record.data.partial_size, record.data.finalisation) == (None, None, None)
 
     async def test_complete_is_stored_durably(self, s: Setup):
         record = await s.download()
 
-        await s.finisher.complete(record)
+        await s.controller.finalise(record)
 
         row = s.store.durable[-1]
         assert row.state is S.COMPLETE
@@ -100,20 +127,20 @@ class TestComplete:
     async def test_the_layout_and_the_overrides_decide_the_name(self, s: Setup):
         s.config = DownloadConfig(directory=s.config.directory, min_free_space=0, layout='{parent}')
         record = await s.download()
-        record.layout_dir = 'Album'
-        record.filename_override = 'Renamed.flac'
+        record.data.layout_dir = 'Album'
+        record.data.filename_override = 'Renamed.flac'
 
-        await s.finisher.complete(record)
+        await s.controller.finalise(record)
 
-        assert record.local_path == s.root / 'downloads' / 'Album' / 'Renamed.flac'
+        assert record.data.local_path == s.root / 'downloads' / 'Album' / 'Renamed.flac'
 
     async def test_the_download_directory_of_now_is_used(self, s: Setup, tmp_path: Path):
         record = await s.download()
         s.config = DownloadConfig(directory=tmp_path / 'moved', min_free_space=0)
 
-        await s.finisher.complete(record)
+        await s.controller.finalise(record)
 
-        assert record.local_path == tmp_path / 'moved' / 'track.flac'
+        assert record.data.local_path == tmp_path / 'moved' / 'track.flac'
 
     async def test_on_exists_is_the_one_of_now(self, s: Setup):
         s.config = DownloadConfig(directory=s.config.directory, min_free_space=0, on_exists=OnExists.OVERWRITE)
@@ -121,26 +148,26 @@ class TestComplete:
         s.target.write_bytes(b'old')
         record = await s.download()
 
-        await s.finisher.complete(record)
+        await s.controller.finalise(record)
 
         assert s.target.read_bytes() == DATA
-        assert record.local_path == s.target
+        assert record.data.local_path == s.target
 
     async def test_a_transfer_that_was_aborted_first_is_left_alone(self, s: Setup):
         record = await s.download()
         s.service.move(record, S.ABORTED)
 
-        await s.finisher.complete(record)
+        await s.controller.finalise(record)
 
         assert record.state is S.ABORTED
         assert not s.target.exists()
-        assert record.incomplete_path is not None and record.incomplete_path.exists()
+        assert record.data.incomplete_path is not None and record.data.incomplete_path.exists()
 
     async def test_a_transfer_that_was_paused_first_is_left_alone(self, s: Setup):
         record = await s.download()
         s.service.move(record, S.PAUSED)
 
-        await s.finisher.complete(record)
+        await s.controller.finalise(record)
 
         assert record.state is S.PAUSED
 
@@ -148,7 +175,7 @@ class TestComplete:
         record = await s.download()
         s.service.remove(record)
 
-        await s.finisher.complete(record)
+        await s.controller.finalise(record)
 
         assert not s.target.exists()
 
@@ -156,16 +183,16 @@ class TestComplete:
         record = await s.download(data=None)
 
         with pytest.raises(OSError) as caught:
-            await s.finisher.complete(record)
+            await s.controller.finalise(record)
 
         assert caught.value.errno == errno.EINVAL
 
     async def test_a_path_that_is_not_safe_is_an_io_error(self, s: Setup):
         record = await s.download()
-        record.layout_dir = '../../escape'
+        record.data.layout_dir = '../../escape'
 
         with pytest.raises(OSError) as caught:
-            await s.finisher.complete(record)
+            await s.controller.finalise(record)
 
         assert caught.value.errno == errno.EPERM
         assert record.state is S.TRANSFERRING
@@ -175,7 +202,7 @@ class TestComplete:
         s.config = DownloadConfig()
 
         with pytest.raises(OSError, match="no download directory"):
-            await s.finisher.complete(record)
+            await s.controller.finalise(record)
 
     async def test_a_storage_that_does_not_commit_is_a_bug(self, s: Setup):
         record = await s.download()
@@ -184,10 +211,10 @@ class TestComplete:
             async def finalise(self, *args, **kwargs):
                 return None
 
-        finisher = StorageFinisher(s.service, Forgetful(), s.planner, ConfigView(lambda: s.config))
+        controller = s.with_storage(Forgetful())
 
         with pytest.raises(RuntimeError, match="without committing"):
-            await finisher.complete(record)
+            await controller.finalise(record)
 
     async def test_the_memory_storage_completes_without_a_path(self, s: Setup):
         record = await s.service.add_download('alice', 'x')
@@ -197,12 +224,12 @@ class TestComplete:
         await writer.write(b'hello')
         s.service.set_partial(record, None, 5, 5)
         s.config = DownloadConfig()  # no download directory: there is no file
-        finisher = StorageFinisher(s.service, memory, s.planner, ConfigView(lambda: s.config))
+        controller = s.with_storage(memory)
 
-        await finisher.complete(record)
+        await controller.finalise(record)
 
         assert record.state is S.COMPLETE
-        assert record.local_path is None
+        assert record.data.local_path is None
         assert memory.data(record.id) == b'hello'
 
 
@@ -221,10 +248,10 @@ class TestLock:
             return await original(*args, **kwargs)
 
         s.storage.finalise = slow  # type: ignore[method-assign]
-        completing = asyncio.ensure_future(s.finisher.complete(record))
+        completing = asyncio.ensure_future(s.controller.finalise(record))
         await until_reached(inside, completing)
 
-        aborting = asyncio.ensure_future(s.finisher.abort(record, stopped))
+        aborting = asyncio.ensure_future(s.abort(record, stopped))
         await let_the_loop_run()
         assert not aborting.done()
 
@@ -245,9 +272,9 @@ class TestLock:
             inside.set()
             await release.wait()
 
-        aborting = asyncio.ensure_future(s.finisher.abort(record, slow_stop))
+        aborting = asyncio.ensure_future(s.abort(record, slow_stop))
         await until_reached(inside, aborting)
-        completing = asyncio.ensure_future(s.finisher.complete(record))
+        completing = asyncio.ensure_future(s.controller.finalise(record))
         await let_the_loop_run()
         assert not completing.done()
 
@@ -257,12 +284,12 @@ class TestLock:
 
         assert record.state is S.ABORTED
         assert not s.target.exists()
-        assert record.incomplete_path is None
+        assert record.data.incomplete_path is None
 
     async def test_the_lock_is_free_afterwards(self, s: Setup):
         record = await s.download()
 
-        await s.finisher.complete(record)
+        await s.controller.finalise(record)
 
         assert not s.service.lock(record).locked()
 
@@ -271,53 +298,58 @@ class TestLock:
         s.ops.fail('link', OSError(errno.EIO, 'input/output error'))
 
         with pytest.raises(OSError):
-            await s.finisher.complete(record)
+            await s.controller.finalise(record)
 
         assert not s.service.lock(record).locked()
         assert record.state is S.TRANSFERRING
 
-    async def test_the_lock_goes_with_the_transfer(self, s: Setup):
+    async def test_the_lock_is_the_one_of_the_record_for_as_long_as_it_lives(self, s: Setup):
         record = await s.download()
         lock = s.service.lock(record)
 
         s.service.remove(record)
 
-        assert s.service.lock(record) is not lock
+        assert lock is record.lock
+        assert s.service.lock(record) is lock
 
 
 class TestAbort:
     async def test_the_partial_data_is_deleted(self, s: Setup):
         record = await s.download()
-        incomplete = record.incomplete_path
+        incomplete = record.data.incomplete_path
         assert incomplete is not None and incomplete.exists()
 
-        await s.finisher.abort(record, stopped)
+        await s.abort(record, stopped)
 
         assert record.state is S.ABORTED
         assert not incomplete.exists()
-        assert (record.incomplete_path, record.partial_size, record.bytes_transferred) == (None, None, 0)
+        assert (record.data.incomplete_path, record.data.partial_size, record.activity.bytes_transferred) == (
+            None,
+            None,
+            0,
+        )
 
     async def test_the_attempt_is_stopped_before_the_data_goes(self, s: Setup):
         record = await s.download()
         order: list[str] = []
 
         def present(record: TransferRecord) -> bool:
-            return record.incomplete_path is not None and record.incomplete_path.exists()
+            return record.data.incomplete_path is not None and record.data.incomplete_path.exists()
 
         async def stop(record: TransferRecord) -> None:
             order.append(f'stop {record.state.value} {present(record)}')
             await asyncio.sleep(0)
 
-        await s.finisher.abort(record, stop)
+        await s.abort(record, stop)
 
         assert order == ['stop aborted True']
 
     async def test_a_completed_download_cannot_be_aborted_and_keeps_its_file(self, s: Setup):
         record = await s.download()
-        await s.finisher.complete(record)
+        await s.controller.finalise(record)
 
         with pytest.raises(InvalidTransition):
-            await s.finisher.abort(record, stopped)
+            await s.abort(record, stopped)
 
         assert record.state is S.COMPLETE
         assert s.target.read_bytes() == DATA
@@ -325,34 +357,35 @@ class TestAbort:
     async def test_a_queued_download_without_data(self, s: Setup):
         record = await s.download(S.QUEUED, data=None)
 
-        await s.finisher.abort(record, stopped)
+        await s.abort(record, stopped)
 
         assert record.state is S.ABORTED
 
     async def test_discard_alone_keeps_the_state(self, s: Setup):
         record = await s.download(S.QUEUED)
-        incomplete = record.incomplete_path
+        incomplete = record.data.incomplete_path
         assert incomplete is not None
 
-        await s.finisher.discard(record)
+        async with s.service.lock(record):
+            await s.finisher.discard_aborted(record, force=True)
 
         assert not incomplete.exists()
         assert record.state is S.QUEUED
-        assert record.partial_size is None
+        assert record.data.partial_size is None
 
 
 class TestRecover:
     def write_record(self, record: TransferRecord, **fields) -> None:
         base = {
             'strategy': Strategy.PLACEHOLDER,
-            'source': str(record.incomplete_path),
+            'source': str(record.data.incomplete_path),
             'staging': None,
             'target': None,
             'expected_size': len(DATA),
             'phase': Phase.TARGET_RESERVED,
         }
         base.update(fields)
-        record.finalisation = FinalisationRecord(**base).dumps()
+        record.data.finalisation = FinalisationRecord(**base).dumps()
 
     async def test_all_bytes_there_without_a_record_finalises_without_the_peer(self, s: Setup):
         record = await s.download(S.QUEUED)
@@ -364,43 +397,43 @@ class TestRecover:
 
     async def test_some_of_the_bytes_there_is_left_for_the_normal_flow(self, s: Setup):
         record = await s.download(S.QUEUED, data=DATA[:10])
-        s.service.set_partial(record, record.incomplete_path, len(DATA), 10)
+        s.service.set_partial(record, record.data.incomplete_path, len(DATA), 10)
 
         await s.finisher.recover()
 
         assert record.state is S.QUEUED
-        assert record.incomplete_path is not None and record.incomplete_path.exists()
+        assert record.data.incomplete_path is not None and record.data.incomplete_path.exists()
 
     async def test_a_move_that_finished_completes_the_transfer(self, s: Setup):
         record = await s.download(S.QUEUED)
-        assert record.incomplete_path is not None
-        record.incomplete_path.rename(s.target)
+        assert record.data.incomplete_path is not None
+        record.data.incomplete_path.rename(s.target)
         self.write_record(record, target=str(s.target))
 
         await s.finisher.recover()
 
         assert record.state is S.COMPLETE
-        assert record.local_path == s.target
-        assert record.finalisation is None
+        assert record.data.local_path == s.target
+        assert record.data.finalisation is None
         assert s.store.durable[-1].state is S.COMPLETE
 
     async def test_a_record_that_cannot_be_read_fails_the_transfer_and_deletes_nothing(self, s: Setup):
         record = await s.download(S.QUEUED)
-        record.finalisation = '{broken'
+        record.data.finalisation = '{broken'
 
         await s.finisher.recover()
 
         assert record.state is S.FAILED
-        assert record.failure is not None
-        assert record.failure.reason is TransferFailure.LOCAL_IO_ERROR
-        assert "finalisation interrupted" in record.failure.message
-        assert record.finalisation is None
+        assert record.data.failure is not None
+        assert record.data.failure.reason is TransferFailure.LOCAL_IO_ERROR
+        assert "finalisation interrupted" in record.data.failure.message
+        assert record.data.finalisation is None
         assert any(s.root.rglob('*track.flac'))
 
     async def test_data_that_is_gone_fails_the_transfer(self, s: Setup):
         record = await s.download(S.QUEUED)
-        assert record.incomplete_path is not None
-        record.incomplete_path.unlink()
+        assert record.data.incomplete_path is not None
+        record.data.incomplete_path.unlink()
         self.write_record(record, target=str(s.target))
 
         await s.finisher.recover()
@@ -416,8 +449,8 @@ class TestRecover:
         await s.finisher.recover()
 
         assert record.state is S.FAILED
-        assert record.failure is not None
-        assert "finalisation interrupted" in record.failure.message
+        assert record.data.failure is not None
+        assert "finalisation interrupted" in record.data.failure.message
 
     async def test_a_transfer_that_is_not_in_a_state_to_recover_is_left_alone(self, s: Setup):
         record = await s.download(S.QUEUED)
@@ -449,13 +482,13 @@ class TestCleanup:
 
         await s.finisher.cleanup()
 
-        assert kept.incomplete_path is not None and kept.incomplete_path.exists()
+        assert kept.data.incomplete_path is not None and kept.data.incomplete_path.exists()
         assert failed_data.exists()  # a failed download can be resumed
         assert not gone.exists()
 
     async def test_the_data_of_an_aborted_download_goes(self, s: Setup):
         record = await s.download(S.QUEUED)
-        incomplete = record.incomplete_path
+        incomplete = record.data.incomplete_path
         s.service.move(record, S.ABORTED)
 
         await s.finisher.cleanup()
@@ -464,9 +497,9 @@ class TestCleanup:
 
     async def test_the_leftover_of_a_complete_download_goes(self, s: Setup):
         record = await s.download()
-        incomplete = record.incomplete_path
+        incomplete = record.data.incomplete_path
         assert incomplete is not None
-        await s.finisher.complete(record)
+        await s.controller.finalise(record)
         incomplete.write_bytes(b'left behind by a crash after the commit')
 
         await s.finisher.cleanup()

@@ -15,13 +15,14 @@ import pytest
 from aioslsk._core.transfers.destination import DestinationPlanner
 from aioslsk._core.transfers.finisher import StorageFinisher
 from aioslsk._core.transfers.service import TransferService
-from aioslsk._core.transfers.storage import FileSystemDownloadStorage
-from aioslsk._model.config import DownloadConfig
+from aioslsk._core.storage.filesystem import FileSystemDownloadStorage
+from aioslsk._model.config import DownloadConfig, TransferConfig
 from aioslsk._model.enums import TransferState
 from aioslsk._store.db import Database
 from aioslsk._store.transfer_store import TransferStore
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
+from tests.unit.core.transfers.helpers import FakeUsers, make_controller
 from aioslsk._util.tasks import TaskScope
 from tests.unit.core.transfers.crash_support import DATA, INSTALL, KINDS, POINTS, CrashOps, storage_arguments
 
@@ -57,12 +58,15 @@ async def start_again(
     view = ConfigView.fixed(config)
     database = Database(ConfigView.fixed(root / 'data'))
     await database.open()
-    service = TransferService(TransferStore(database), lambda event: None, clock, scope)
+    service = TransferService(TransferStore(database), lambda event: None, clock, scope, FakeUsers())
     await service.load()
     # The same file system as the child had, without a point to stop at
     ops = CrashOps('', kind=kind, across=across, code=0)
     storage = FileSystemDownloadStorage(view, INSTALL, ops=ops, **storage_arguments(kind))
-    finisher = StorageFinisher(service, storage, DestinationPlanner(view), view)
+    controller = make_controller(
+        service, storage, DestinationPlanner(view), ConfigView.fixed(TransferConfig(download=config)), scope, clock
+    )
+    finisher = controller.finisher
     await finisher.recover()
     await finisher.cleanup()
     return database, service, finisher, storage
@@ -87,9 +91,9 @@ async def test_every_point_of_the_finalisation(
         (record,) = service
 
         # Every point leads to a complete download, which has the data once
-        assert record.state is TransferState.COMPLETE, (record.state, record.failure)
-        assert record.local_path is not None
-        assert record.local_path.read_bytes() == DATA
+        assert record.state is TransferState.COMPLETE, (record.state, record.data.failure)
+        assert record.data.local_path is not None
+        assert record.data.local_path.read_bytes() == DATA
 
         # The data once, nothing empty, nothing of somebody else lost
         found = files_of(tmp_path / 'downloads')
@@ -109,7 +113,9 @@ async def test_every_point_of_the_finalisation(
 
         # And it is what the database says, durably
         stored = await TransferStore(database).load()
-        assert [(row.state, row.local_path) for row in stored] == [(TransferState.COMPLETE, str(record.local_path))]
+        assert [(row.state, row.local_path) for row in stored] == [
+            (TransferState.COMPLETE, str(record.data.local_path))
+        ]
         assert stored[0].finalisation is None
     finally:
         await storage.close()

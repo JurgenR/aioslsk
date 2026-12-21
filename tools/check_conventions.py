@@ -9,6 +9,10 @@
   only in ``_util``: every timer goes through the controllable clock
 * nothing touches the host's global state: no ``logging.basicConfig``, no
   loop exception handler
+* the lifecycle of a transfer is decided in one place: only the controller
+  (``_core/transfers/controller.py``) calls the service to move, complete,
+  retry or remove a transfer, and only the service
+  (``_core/transfers/service.py``) calls ``transition()``
 
 It looks at the syntax tree, so the words in a docstring or a comment are
 fine. Exits with 1 and lists every violation
@@ -39,6 +43,11 @@ CLOCK_HOME = '_util'
 
 GLOBAL_STATE_NAMES = frozenset({'basicConfig', 'set_exception_handler'})
 
+TRANSFERS = Path('_core') / 'transfers'
+LIFECYCLE_OWNER = TRANSFERS / 'controller.py'
+STATE_OWNER = TRANSFERS / 'service.py'
+LIFECYCLE_METHODS = frozenset({'move', 'complete_download', 'set_retry', 'remove'})
+
 
 @dataclass(frozen=True)
 class Violation:
@@ -68,8 +77,16 @@ def _on_a_clock(node: ast.Attribute) -> bool:
     return name.lstrip('_') == 'clock'
 
 
+def _on_a_service(node: ast.Attribute) -> bool:
+    """The call is made on the transfer service, like ``self._service.move``"""
+    value = node.value
+    name = value.attr if isinstance(value, ast.Attribute) else getattr(value, 'id', '')
+    return name.lstrip('_') == 'service'
+
+
 def check_file(path: Path, relative: Path) -> Iterator[Violation]:
     tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+    yield from _lifecycle(tree, relative)
     in_util = relative.parts[:1] == (CLOCK_HOME,)
 
     # Names bound by `from asyncio import sleep` and the like count as well
@@ -96,6 +113,27 @@ def check_file(path: Path, relative: Path) -> Iterator[Violation]:
                 yield Violation(relative, node.lineno, 'clock', f"{target[0]}.{target[1]}: use the Clock")
             if isinstance(node.func, ast.Attribute) and node.func.attr in CLOCK_METHODS and not _on_a_clock(node.func):
                 yield Violation(relative, node.lineno, 'clock', f"{node.func.attr}: use Clock.call_later")
+
+
+def _lifecycle(tree: ast.AST, relative: Path) -> Iterator[Violation]:
+    """Who decides what happens to a transfer"""
+    if relative.parts[:2] != TRANSFERS.parts:
+        return
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+
+        if relative not in (LIFECYCLE_OWNER, STATE_OWNER):
+            func = node.func
+            if isinstance(func, ast.Attribute) and func.attr in LIFECYCLE_METHODS and _on_a_service(func):
+                yield Violation(
+                    relative, node.lineno, 'lifecycle', f"{func.attr}: only the transfer controller decides this"
+                )
+
+        owner, name = _name_of(node.func)
+        if name == 'transition' and relative not in (STATE_OWNER, TRANSFERS / 'record.py'):
+            yield Violation(relative, node.lineno, 'lifecycle', "transition: only the transfer service applies it")
 
 
 def check_tree(root: Path) -> list[Violation]:

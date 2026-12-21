@@ -11,9 +11,6 @@ ROOT = Path(__file__).resolve().parents[2] / 'src' / 'aioslsk'
 
 SIGNALS = {
     'server-closed',
-    'transfers.added',
-    'transfers.changed',
-    'transfers.removed',
     'users.privileges_changed',
     'users.stats_updated',
     'users.status_changed',

@@ -1,12 +1,13 @@
 """The state table of a transfer and what a change of state does to a record"""
 
-from datetime import timezone
+from datetime import datetime, timezone
 
 import pytest
 
 from aioslsk._core.transfers.record import (
     TRANSITIONS,
     InvalidTransition,
+    TransferData,
     TransferRecord,
     snapshot_of,
     transition,
@@ -55,12 +56,14 @@ ALLOWED: set[tuple[TransferState, TransferState]] = {
 
 def make(state: TransferState = S.QUEUED, direction: TransferDirection = D.DOWNLOAD) -> TransferRecord:
     return TransferRecord(
-        id=TransferId(7),
-        direction=direction,
-        username='alice',
-        remote_path='@@a\\x.flac',
-        created_at=1000.0,
-        state=state,
+        TransferData(
+            id=TransferId(7),
+            direction=direction,
+            username='alice',
+            remote_path='@@a\\x.flac',
+            created_at=1000.0,
+            state=state,
+        )
     )
 
 
@@ -116,17 +119,17 @@ def test_a_failure_goes_with_failed_and_only_with_failed() -> None:
         transition(record, S.QUEUED, 2000.0, FAILURE)
 
     assert record.state is S.TRANSFERRING
-    assert record.failure is None
+    assert record.data.failure is None
 
 
 def test_a_refused_change_leaves_the_record_alone() -> None:
     record = make(S.COMPLETE)
-    record.finished_at = 1500.0
+    record.data.finished_at = 1500.0
 
     with pytest.raises(InvalidTransition):
         go(record, S.PAUSED)
 
-    assert (record.state, record.finished_at) == (S.COMPLETE, 1500.0)
+    assert (record.state, record.data.finished_at) == (S.COMPLETE, 1500.0)
 
 
 class TestFields:
@@ -135,18 +138,18 @@ class TestFields:
 
         go(record, S.FAILED, 1234.0)
 
-        assert record.failure == FAILURE
-        assert record.finished_at == pytest.approx(1234.0)
+        assert record.data.failure == FAILURE
+        assert record.data.finished_at == pytest.approx(1234.0)
 
     def test_leaving_failed_forgets_the_failure(self) -> None:
         record = make(S.FAILED)
-        record.failure = FAILURE
-        record.finished_at = 1500.0
+        record.data.failure = FAILURE
+        record.data.finished_at = 1500.0
 
         go(record, S.QUEUED)
 
-        assert record.failure is None
-        assert record.finished_at is None
+        assert record.data.failure is None
+        assert record.data.finished_at is None
 
     @pytest.mark.parametrize('to', [S.COMPLETE, S.ABORTED])
     def test_a_finished_transfer_has_a_time(self, to: TransferState) -> None:
@@ -154,7 +157,7 @@ class TestFields:
 
         go(record, to, 1234.0)
 
-        assert record.finished_at == pytest.approx(1234.0)
+        assert record.data.finished_at == pytest.approx(1234.0)
 
     def test_the_first_byte_of_the_first_try_sets_the_start(self) -> None:
         record = make(S.CONNECTING)
@@ -163,80 +166,91 @@ class TestFields:
         go(record, S.CONNECTING, 1300.0)
         go(record, S.TRANSFERRING, 1400.0)
 
-        assert record.started_at == pytest.approx(1100.0)
+        assert record.data.started_at == pytest.approx(1100.0)
 
     def test_waiting_has_a_queue_and_nothing_else_has(self) -> None:
         record = make(S.CONNECTING)
-        record.step = AttemptStep.NEGOTIATING
-        record.speed = 10.0
+        record.activity.step = AttemptStep.NEGOTIATING
+        record.activity.speed = 10.0
 
         go(record, S.QUEUED)
 
-        assert record.queue is not None
-        assert record.queue.where is QueueLocation.REMOTE
-        assert (record.step, record.speed) == (None, 0.0)
+        assert record.activity.queue is not None
+        assert record.activity.queue.where is QueueLocation.REMOTE
+        assert (record.activity.step, record.activity.speed) == (None, 0.0)
 
         go(record, S.CONNECTING)
 
-        assert record.queue is None
+        assert record.activity.queue is None
 
     def test_an_upload_waits_in_our_queue(self) -> None:
         record = make(S.PAUSED, D.UPLOAD)
 
         go(record, S.QUEUED)
 
-        assert record.queue is not None
-        assert record.queue.where is QueueLocation.LOCAL
+        assert record.activity.queue is not None
+        assert record.activity.queue.where is QueueLocation.LOCAL
 
     def test_the_step_stays_while_transferring(self) -> None:
         record = make(S.CONNECTING)
-        record.step = AttemptStep.EXCHANGING_OFFSET
+        record.activity.step = AttemptStep.EXCHANGING_OFFSET
 
         go(record, S.TRANSFERRING)
 
-        assert record.step is AttemptStep.EXCHANGING_OFFSET
+        assert record.activity.step is AttemptStep.EXCHANGING_OFFSET
 
     def test_resuming_keeps_the_partial_data(self) -> None:
         record = make(S.FAILED)
-        record.size = 100
-        record.bytes_transferred = 40
-        record.partial_size = 100
-        record.generation = 2
+        record.data.size = 100
+        record.activity.bytes_transferred = 40
+        record.data.partial_size = 100
 
         go(record, S.QUEUED)
 
-        assert (record.size, record.bytes_transferred, record.partial_size) == (100, 40, 100)
-        assert record.generation == 2
+        assert (record.data.size, record.activity.bytes_transferred, record.data.partial_size) == (100, 40, 100)
+
+
+def test_resuming_a_paused_transfer_cancels_the_delay_of_its_retry() -> None:
+    record = make(S.PAUSED)
+    when = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    record.data.retry = RetryInfo(attempts=2, next_attempt_at=when, last_failure=TransferFailure.INTERRUPTED)
+
+    go(record, S.QUEUED)
+
+    assert record.data.retry == RetryInfo(attempts=2, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED)
 
 
 @pytest.mark.parametrize('previous', [S.COMPLETE, S.ABORTED])
 def test_a_restart_forgets_the_previous_run(previous: TransferState) -> None:
     record = make(previous)
-    record.size = 100
-    record.bytes_transferred = 100
-    record.started_at = 1100.0
-    record.partial_size = 100
-    record.retry = RetryInfo(attempts=3, last_failure=TransferFailure.INTERRUPTED)
-    record.generation = 1
+    record.data.size = 100
+    record.activity.bytes_transferred = 100
+    record.data.started_at = 1100.0
+    record.data.partial_size = 100
+    record.data.retry = RetryInfo(attempts=3, last_failure=TransferFailure.INTERRUPTED)
 
     go(record, S.QUEUED)
 
     assert record.state is S.QUEUED
-    assert (record.size, record.bytes_transferred, record.started_at, record.partial_size) == (None, 0, None, None)
-    assert record.retry == RetryInfo(attempts=0)
-    assert (record.incomplete_path, record.local_path, record.finalisation) == (None, None, None)
-    assert record.generation == 2
+    assert (record.data.size, record.activity.bytes_transferred, record.data.started_at, record.data.partial_size) == (
+        None,
+        0,
+        None,
+        None,
+    )
+    assert record.data.retry == RetryInfo(attempts=0)
+    assert (record.data.incomplete_path, record.data.local_path, record.data.finalisation) == (None, None, None)
 
 
 def test_the_snapshot_is_a_copy_of_what_the_record_says() -> None:
     record = make(S.TRANSFERRING)
-    record.size = 100
-    record.bytes_transferred = 25
-    record.started_at = 1100.0
-    record.step = AttemptStep.TRANSFERRING
+    record.data.size = 100
+    record.activity.bytes_transferred = 25
+    record.data.started_at = 1100.0
+    record.activity.step = AttemptStep.TRANSFERRING
 
     snapshot = snapshot_of(record)
-    record.bytes_transferred = 50
+    record.activity.bytes_transferred = 50
 
     assert snapshot.id == 7
     assert (snapshot.state, snapshot.size, snapshot.bytes_transferred) == (S.TRANSFERRING, 100, 25)

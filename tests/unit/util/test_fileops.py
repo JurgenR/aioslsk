@@ -6,8 +6,8 @@ import sys
 
 import pytest
 
-from aioslsk._core.transfers import fileops
-from aioslsk._core.transfers.fileops import LONG_PATH_LIMIT, FileOps, long_path
+from aioslsk._util import fileops
+from aioslsk._util.fileops import LONG_PATH_LIMIT, FileOps, long_path
 
 LONG = Path('x' * 30).joinpath(*['folder-name-of-some-length'] * 10)
 """Longer than the limit that Windows has for a path"""

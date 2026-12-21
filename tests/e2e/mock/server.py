@@ -565,8 +565,7 @@ class MockServer:
     @on_message(Login.Request, require_user=False)
     async def on_login(self, message: Login.Request, peer: Peer):
         # Ignore hash mismatch
-        if message.md5hash != calc_md5(message.username + message.password):
-            pass
+        message.md5hash != calc_md5(message.username + message.password)
 
         # Check if username entered is valid
         if not message.username:

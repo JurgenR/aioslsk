@@ -12,7 +12,7 @@ from aioslsk._model.events import Event, TransferRemoved, TransfersProgressed
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
 from aioslsk._util.tasks import TaskScope
-from tests.unit.core.transfers.helpers import MemoryStore
+from tests.unit.core.transfers.helpers import FakeUsers, MemoryStore
 from tests.waiting import let_the_loop_run
 
 S = TransferState
@@ -22,7 +22,7 @@ class Rig:
     def __init__(self, clock: ManualClock, scope: TaskScope) -> None:
         self.published: list[Event] = []
         self.interval = 1.0
-        self.service = TransferService(MemoryStore(), self.published.append, clock, scope, strict=True)  # type: ignore[arg-type]
+        self.service = TransferService(MemoryStore(), self.published.append, clock, scope, FakeUsers())  # type: ignore[arg-type]
         self.reporter = ProgressReporter(
             self.service, self.published.append, ConfigView(lambda: self.interval), scope, clock
         )
@@ -56,7 +56,7 @@ async def test_only_the_transfers_that_moved_are_reported(rig: Rig, clock: Manua
     assert len(rig.progress) == 1
     assert [snapshot.id for snapshot in rig.progress[0].updates] == [moved.id]
     assert rig.progress[0].updates[0].bytes_transferred == 1000
-    assert still.speed == 0
+    assert still.activity.speed == 0
 
 
 async def test_speed_is_smoothed(rig: Rig, clock: ManualClock):
@@ -66,12 +66,12 @@ async def test_speed_is_smoothed(rig: Rig, clock: ManualClock):
 
     rig.service.add_progress(record, 1000)
     await clock.advance(1)
-    first = record.speed
+    first = record.activity.speed
     rig.service.add_progress(record, 1000)
     await clock.advance(1)
 
     assert first == 500  # half of what the interval gave, half of what was before
-    assert record.speed == 750
+    assert record.activity.speed == 750
     assert rig.progress[-1].updates[0].speed == 750
 
 
@@ -85,7 +85,7 @@ async def test_a_stalled_transfer_slows_down_without_news(rig: Rig, clock: Manua
 
     await clock.advance(1)
 
-    assert record.speed == 250
+    assert record.activity.speed == 250
     assert len(rig.progress) == published
 
 
@@ -99,7 +99,7 @@ async def test_a_transfer_that_is_not_receiving_has_no_speed(rig: Rig, clock: Ma
     rig.service.move(record, S.PAUSED)
     await clock.advance(1)
 
-    assert record.speed == 0
+    assert record.activity.speed == 0
     assert rig.reporter._seen == {}
 
 
@@ -127,7 +127,7 @@ async def test_nothing_is_published_when_the_interval_is_off(rig: Rig, clock: Ma
     await clock.advance(1)
 
     assert rig.progress == []
-    assert record.speed > 0  # it is still measured
+    assert record.activity.speed > 0  # it is still measured
 
 
 async def test_stopping_ends_the_task(rig: Rig, clock: ManualClock):
@@ -173,10 +173,10 @@ async def test_an_idle_reporter_has_no_timer(rig: Rig, clock: ManualClock):
 
     assert not rig.reporter._task.is_running()
     rig.service.move(record, S.CONNECTING)
-    rig.reporter.on_changed(record, S.QUEUED)
+    rig.reporter.moved(record)
     assert not rig.reporter._task.is_running()
     rig.service.move(record, S.TRANSFERRING)
-    rig.reporter.on_changed(record, S.CONNECTING)
+    rig.reporter.moved(record)
 
     assert rig.reporter._task.is_running()
 
@@ -195,7 +195,7 @@ async def test_the_timer_ends_with_the_last_transfer_that_receives(rig: Rig, clo
     rig.service.move(record, S.QUEUED)
     rig.service.move(record, S.CONNECTING)
     rig.service.move(record, S.TRANSFERRING)
-    rig.reporter.on_changed(record, S.CONNECTING)
+    rig.reporter.moved(record)
     assert rig.reporter._task.is_running()
 
 
@@ -204,7 +204,7 @@ async def test_a_stopped_reporter_does_not_start_again(rig: Rig):
     rig.reporter.start()
     rig.reporter.stop()
 
-    rig.reporter.on_changed(record, S.CONNECTING)
+    rig.reporter.moved(record)
 
     assert not rig.reporter._task.is_running()
 
@@ -214,12 +214,12 @@ async def test_the_first_interval_of_a_transfer_counts(rig: Rig, clock: ManualCl
     rig.reporter.start()
     rig.service.move(record, S.CONNECTING)
     rig.service.move(record, S.TRANSFERRING)
-    rig.reporter.on_changed(record, S.CONNECTING)
+    rig.reporter.moved(record)
 
     rig.service.add_progress(record, 2000)
     await clock.advance(1)
 
-    assert record.speed == 1000
+    assert record.activity.speed == 1000
     assert [snapshot.id for snapshot in rig.progress[0].updates] == [record.id]
 
 
@@ -229,17 +229,17 @@ async def test_a_new_attempt_is_measured_from_where_it_starts(rig: Rig, clock: M
     rig.service.add_progress(record, 5000)
     await clock.advance(1)
     rig.service.move(record, S.QUEUED)
-    rig.reporter.on_changed(record, S.TRANSFERRING)
+    rig.reporter.moved(record)
     await clock.advance(1)
     rig.service.move(record, S.CONNECTING)
     rig.service.move(record, S.TRANSFERRING)
-    rig.reporter.on_changed(record, S.CONNECTING)
-    speed = record.speed
+    rig.reporter.moved(record)
+    speed = record.activity.speed
 
     await clock.advance(1)
 
-    assert record.speed < speed or speed == 0
-    assert rig.reporter._seen[record.id].received == record.bytes_transferred
+    assert record.activity.speed < speed or speed == 0
+    assert rig.reporter._seen[record.id].received == record.activity.bytes_transferred
 
 
 async def test_only_the_transfers_that_receive_are_looked_at(rig: Rig, clock: ManualClock):

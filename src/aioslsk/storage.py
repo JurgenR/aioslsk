@@ -6,8 +6,8 @@ shipped, and the ``download_storage`` argument of :class:`.Client`, are
 stable
 """
 
-from ._core.transfers.memory import MemoryDownloadStorage
-from ._core.transfers.storage import FileSystemDownloadStorage
+from ._core.storage.memory import MemoryDownloadStorage
+from ._core.storage.filesystem import FileSystemDownloadStorage
 from ._model.storage import DownloadStorage, FinalisationLog, PartialWriter, Recovery, RecoveryKind
 
 __all__ = [

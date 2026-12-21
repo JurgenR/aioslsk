@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from aioslsk._core.transfers.fileops import FileOps
+from aioslsk._util.fileops import FileOps
 
 INSTALL = 'abc123'
 REMOTE = '@@m\\Artist\\Album\\track.flac'

@@ -324,6 +324,12 @@ class TestWatching:
             UserUnwatched('alice'),
         ]
 
+    async def test_a_watch_that_is_followed_again_is_not_announced_again(self, h: Harness):
+        h.users.follow('alice', FollowReason.WATCH, announce=False)
+        h.users.unfollow('alice', FollowReason.WATCH)
+
+        assert [e for e in h.events if isinstance(e, (UserWatched, UserUnwatched))] == [UserUnwatched('alice')]
+
 
 class TestPrivileges:
     async def test_the_list_replaces_the_set(self, h: Harness):

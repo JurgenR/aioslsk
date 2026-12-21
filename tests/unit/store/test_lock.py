@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -96,6 +97,25 @@ sys.stdin.read()
 """
 
 
+def acquire_when_released(lock: DataDirLock, *, timeout: float = 10.0) -> None:
+    """Take the lock of a process that is over. Windows releases the lock of a
+    process that is terminated some time after the process is, which is the
+    operating system's and not a wait for the library: the lock is still
+    refused without waiting
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            lock.acquire()
+            return
+
+        except DataDirLockedError:
+            if time.monotonic() >= deadline:
+                raise
+
+            time.sleep(0.05)
+
+
 @pytest.fixture
 def other_process(tmp_path: Path) -> Iterator[subprocess.Popen[str]]:
     """Another process that holds the lock until it is killed or ends"""
@@ -130,7 +150,7 @@ class TestAnotherProcess:
         other_process.wait(timeout=30)
 
         lock = DataDirLock(tmp_path)
-        lock.acquire()
+        acquire_when_released(lock)
 
         assert lock.held
         lock.release()
@@ -141,5 +161,5 @@ class TestAnotherProcess:
         other_process.wait(timeout=30)
 
         lock = DataDirLock(tmp_path)
-        lock.acquire()
+        acquire_when_released(lock)
         lock.release()

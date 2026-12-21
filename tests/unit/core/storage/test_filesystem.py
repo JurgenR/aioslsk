@@ -13,7 +13,7 @@ import pytest
 import pytest_asyncio
 
 from aioslsk._core.transfers.record import snapshot_of
-from aioslsk._core.transfers.storage import FileSystemDownloadStorage
+from aioslsk._core.storage.filesystem import FileSystemDownloadStorage
 from aioslsk._model.config import DownloadConfig
 from aioslsk._util.config_view import ConfigView
 from tests.unit.core.transfers.helpers import FakeLog, FaultyOps, make_record
@@ -233,7 +233,7 @@ class TestResume:
 
 class TestFaults:
     async def test_a_write_that_stops_half_way_is_cut_back(self, s: Setup, monkeypatch: pytest.MonkeyPatch):
-        monkeypatch.setattr('aioslsk._core.transfers.storage.WRITE_SIZE', 4)
+        monkeypatch.setattr('aioslsk._core.storage.filesystem.WRITE_SIZE', 4)
         writer = await s.storage.open_partial(s.snapshot(), 100, resume=False)
         await writer.write(b'abcd')
         s.ops.fail('write', OSError(errno.ENOSPC, 'no space left'), after=1)

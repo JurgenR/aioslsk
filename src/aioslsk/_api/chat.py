@@ -36,9 +36,16 @@ class Chat:
         """Send a private message to a user
 
         :raise ClientStoppedError: the client is stopped
+        :raise NotConnectedError: there is no connection to the server. When
+            it is lost while the message is written, the message may or may
+            not have arrived
         """
         await self._chat().send(username, text)
 
     async def send_many(self, usernames: Sequence[str], text: str) -> None:
-        """Send the same private message to several users"""
+        """Send the same private message to several users
+
+        :raise ClientStoppedError: the client is stopped
+        :raise NotConnectedError: see :meth:`send`
+        """
         await self._chat().send_many(usernames, text)

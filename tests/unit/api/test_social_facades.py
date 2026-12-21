@@ -1,5 +1,6 @@
 """The facades of users, rooms, interests and chat, and the watch handle"""
 
+import asyncio
 import gc
 import logging
 
@@ -23,6 +24,7 @@ from aioslsk._model.events import (
     UserUnblocked,
 )
 from aioslsk._model.users import UserSnapshot
+from tests.waiting import let_the_loop_run
 
 
 def make_config(**kwargs) -> Config:
@@ -120,9 +122,16 @@ class FakeService:
     def __init__(self) -> None:
         self.watches: list[str] = []
         self.unwatches: list[str] = []
+        self.rewatches: list[str] = []
+        self.arrived: asyncio.Event | None = None
 
     async def watch(self, username: str) -> None:
         self.watches.append(username)
+        if self.arrived is not None:
+            await self.arrived.wait()
+
+    def rewatch(self, username: str) -> None:
+        self.rewatches.append(username)
 
     def unwatch(self, username: str) -> None:
         self.unwatches.append(username)
@@ -175,6 +184,61 @@ class TestUsers:
 
         assert service.watches == ['alice']
         assert service.unwatches == ['alice']
+
+    async def test_the_watches_are_followed_again_by_a_new_run(self):
+        users, _, first = self.make()
+        one = await users.watch('alice')
+        await users.watch('alice')
+        other = await users.watch('bob')
+        await other.cancel()
+        second = FakeService()
+        users._parts = lambda: UsersParts(FakeRegistry(), second, FakeInterests())
+
+        users._replay_watches()
+        await one.cancel()
+
+        assert second.rewatches == ['alice', 'alice']
+        assert second.unwatches == ['alice']
+        users._replay_watches()
+        assert second.rewatches == ['alice', 'alice', 'alice']
+
+    async def test_a_watch_resolves_the_run_that_is_current(self):
+        users, _, _ = self.make()
+        watch = await users.watch('alice')
+        second = FakeService()
+        users._parts = lambda: UsersParts(FakeRegistry(), second, FakeInterests())
+
+        await watch.cancel()
+
+        assert second.unwatches == ['alice']
+
+    async def test_a_cancel_while_stopped_is_not_replayed(self):
+        users, _, _ = self.make()
+        watch = await users.watch('alice')
+        await watch.cancel()
+        second = FakeService()
+        users._parts = lambda: UsersParts(FakeRegistry(), second, FakeInterests())
+
+        users._replay_watches()
+
+        assert second.rewatches == []
+
+    async def test_a_watch_that_finished_in_a_new_run_is_followed_there(self):
+        users, _, first = self.make()
+        first.arrived = asyncio.Event()
+        waiting = asyncio.ensure_future(users.watch('alice'))
+        await let_the_loop_run()
+        second = FakeService()
+        users._parts = lambda: UsersParts(FakeRegistry(), second, FakeInterests())
+        users._replay_watches()
+        first.arrived.set()
+
+        watch = await waiting
+        users._replay_watches()
+        await watch.cancel()
+
+        assert second.rewatches == ['alice', 'alice']
+        assert second.unwatches == ['alice']
 
     async def test_a_stopped_client_refuses(self):
         users, _, _ = self.make(running=False)
