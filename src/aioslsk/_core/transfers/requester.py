@@ -65,6 +65,11 @@ class QueueRequester:
         self._scope: TaskScope = scope
         self._max: int | None = max_requests
         self._sending: dict[int, asyncio.Task[Exception | None]] = {}
+        """The tasks that run, also those that were cancelled and are not over:
+        a request holds its place until its task is
+        """
+        self._obsolete: set[int] = set()
+        """Tokens of the running requests that nobody wants to hear about"""
         self._deferred: dict[int, _Request] = {}
         """Requests that wait for a place to send, in the order they came"""
 
@@ -90,10 +95,12 @@ class QueueRequester:
         if self._deferred.pop(token, None) is not None:
             return
 
-        task = self._sending.pop(token, None)
+        task = self._sending.get(token)
         if task is not None:
+            # The place is given to the next request when the task is over,
+            # not before: a send that takes time to cancel still counts
+            self._obsolete.add(token)
             task.cancel()
-            self._pump()
 
     def cancel_all(self) -> None:
         self._deferred.clear()
@@ -122,13 +129,18 @@ class QueueRequester:
         return None
 
     def _ended(self, request: _Request, task: asyncio.Task[Exception | None]) -> None:
-        if self._sending.get(request.token) is not task:
-            return  # cancelled: nobody wants to know
-
-        del self._sending[request.token]
+        self._sending.pop(request.token, None)
+        obsolete = request.token in self._obsolete
+        self._obsolete.discard(request.token)
         self._pump()
         if task.cancelled():
             return
+
+        if obsolete:
+            if task.exception() is not None:
+                logger.debug("a request that was dropped failed", exc_info=task.exception())
+
+            return  # nobody wants to know
 
         try:
             error = task.result()
@@ -147,14 +159,18 @@ class QueueRequester:
     async def request_place_in_queue(self, record: TransferRecord) -> int:
         """Ask the peer for the place of the transfer in its queue
 
-        :raise PeerError: the peer could not be reached
-        :raise ConnectionLost: the request could not be sent
+        :raise PeerError: the peer could not be reached, or the connection to
+            it was lost
         :raise TimeoutError: the peer did not answer in time
         """
-        async with self._requests.expect(
-            m.PeerPlaceInQueueReply.Request, peer=record.username, key=record.remote_path
-        ) as reply:
-            await self._peers.send(record.username, m.PeerPlaceInQueueRequest.Request(record.remote_path))
-            message = await reply.wait(PLACE_IN_QUEUE_TIMEOUT)
+        try:
+            async with self._requests.expect(
+                m.PeerPlaceInQueueReply.Request, peer=record.username, key=record.remote_path
+            ) as reply:
+                await self._peers.send(record.username, m.PeerPlaceInQueueRequest.Request(record.remote_path))
+                message = await reply.wait(PLACE_IN_QUEUE_TIMEOUT)
+
+        except ConnectionLost as exc:
+            raise PeerError(f"the connection to {record.username} was lost") from exc
 
         return int(message.place)

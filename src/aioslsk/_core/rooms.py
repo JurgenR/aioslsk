@@ -313,7 +313,8 @@ class Rooms:
         A join of the room that is in progress is waited for first, its
         outcome is not the concern of the caller. A join that was not
         answered may still join the room, so the server is told to leave it
-        in any case. Join and leave of one room do not overtake each other
+        in any case, and the leave is done when the server answers it. Join
+        and leave of one room do not overtake each other
 
         :raise RequestTimeoutError: the server did not answer
         :raise NotConnectedError: there is no connection to the server, or it
@@ -342,9 +343,17 @@ class Rooms:
             await self._leave(name)
 
         elif unanswered:
-            # The answer to the join may still come: the server answers in
-            # order, so the room is left when the last answer is in
-            self._send(m.LeaveRoom.Request(name))
+            # The answer to the join may still come, the server answers in
+            # order: the leave is done when its answer is in, which is after
+            # the join's. A join of the room waits for it
+            try:
+                await self._leave(name)
+
+            except RequestTimeoutError:
+                # Nothing is known of the room: the next join asks again
+                # instead of trusting what a late answer made of it
+                self._forget_membership(name, RoomLeftReason.REQUESTED)
+                raise
 
     async def _leave(self, name: str) -> None:
         await ask(self._link, self._requests, m.LeaveRoom.Response, m.LeaveRoom.Request(name), key=name)
@@ -513,7 +522,10 @@ class Rooms:
 
     def _on_left(self, message: m.LeaveRoom.Response, connection: MessageConnection) -> None:
         self._rejoin.pop(message.room, None)
-        room = self._rooms.get(message.room)
+        self._forget_membership(message.room, RoomLeftReason.REQUESTED)
+
+    def _forget_membership(self, name: str, reason: RoomLeftReason) -> None:
+        room = self._rooms.get(name)
         if room is None or not room.joined:
             return
 
@@ -521,7 +533,7 @@ class Rooms:
         room.joined = False
         room.members = {}
         room.tickers = {}
-        self._publish(RoomLeft(room.name, RoomLeftReason.REQUESTED))
+        self._publish(RoomLeft(room.name, reason))
 
     def _on_cannot_create(self, message: m.CannotCreateRoom.Response, connection: MessageConnection) -> None:
         # The waiter of join() is woken with it

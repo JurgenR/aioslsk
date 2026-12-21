@@ -389,6 +389,40 @@ class TestMove:
 
         assert harness.seen == [S.CONNECTING, S.TRANSFERRING]
 
+    async def test_a_store_that_refuses_the_row_leaves_everything_as_it_was(
+        self, harness: Harness, store: TransferStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        record = await harness.service.add_download('alice', FILE)
+        events = len(harness.events)
+
+        def refuse(row: StoredTransfer) -> None:
+            raise StoreError("the queue is closed")
+
+        monkeypatch.setattr(store, 'put', refuse)
+
+        with pytest.raises(StoreError):
+            harness.service.move(record, S.CONNECTING)
+
+        assert record.state is S.QUEUED
+        assert record.data.started_at is None
+        assert len(harness.events) == events
+
+    async def test_the_row_that_is_checked_is_the_one_that_is_stored(self, harness: Harness) -> None:
+        record = await harness.service.add_download('alice', FILE)
+        checked: list[StoredTransfer] = []
+        store: Any = harness.service._store
+        original = store.check
+
+        def check(row: StoredTransfer) -> None:
+            checked.append(row)
+            original(row)
+
+        store.check = check
+
+        harness.service.move(record, S.CONNECTING)
+
+        assert [row.state for row in checked] == [S.CONNECTING]
+
     async def test_a_refused_change_does_nothing(self, harness: Harness, store: TransferStore) -> None:
         record = await harness.service.add_download('alice', FILE)
         events = len(harness.events)

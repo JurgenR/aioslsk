@@ -111,7 +111,9 @@ class Rooms:
         A join of the room that is in progress is waited for first, and a
         join that is asked while the room is being left waits for the leave.
         When a join was not answered in time the server is told to leave the
-        room as well
+        room as well, and the call returns when the server confirms it. When
+        that is not answered either, the room is not trusted to be joined and
+        the next join asks the server again
 
         :raise RequestTimeoutError: the server did not answer
         :raise NotConnectedError: there is no connection to the server, or it

@@ -21,7 +21,7 @@ from aioslsk._model.events import (
     RoomUserJoined,
     RoomUserLeft,
 )
-from aioslsk._model.rooms import RoomList, RoomMember
+from aioslsk._model.rooms import RoomList, RoomMember, RoomSnapshot
 from aioslsk._transport.errors import ConnectionLost
 from aioslsk._transport.types import CloseReason
 from aioslsk._util.clock import ManualClock
@@ -364,13 +364,79 @@ class TestLeavingWhileJoining:
         await clock.advance(10)
 
         assert isinstance(await joining, RequestTimeoutError)
-        assert await leaving is None
         assert w.sent == [m.JoinRoom.Request('lounge', False), m.LeaveRoom.Request('lounge')]
         # The server answers both, in the order it got them
         await w.h.receive(joined())
         await w.h.receive(m.LeaveRoom.Response('lounge'))
+        assert await leaving is None
         assert w.rooms.joined == []
         assert not w.rooms.get('lounge').joined  # type: ignore[union-attr]
+
+    async def test_a_join_after_the_late_answer_waits_for_the_leave(
+        self, w: World, scope: TaskScope, clock: ManualClock
+    ):
+        joining = scope.spawn(outcome(w.rooms.join('lounge')), name='join')
+        await let_the_loop_run()
+        leaving = scope.spawn(outcome(w.rooms.leave('lounge')), name='leave')
+        await let_the_loop_run()
+        await clock.advance(10)
+        assert isinstance(await joining, RequestTimeoutError)
+        await w.h.receive(joined())  # the late answer to the first join
+
+        again = scope.spawn(outcome(w.rooms.join('lounge')), name='join again')
+        await let_the_loop_run()
+        assert not again.done()  # not the room as the late answer left it
+        assert w.sent.count(m.JoinRoom.Request('lounge', False)) == 1
+
+        await w.h.receive(m.LeaveRoom.Response('lounge'))
+        await let_the_loop_run()
+        assert await leaving is None
+        assert w.sent.count(m.JoinRoom.Request('lounge', False)) == 2
+        await w.h.receive(joined())
+
+        assert isinstance(await again, RoomSnapshot)
+        assert w.rooms.get('lounge').joined  # type: ignore[union-attr]
+
+    async def test_a_leave_that_is_not_answered_makes_the_next_join_ask_again(
+        self, w: World, scope: TaskScope, clock: ManualClock
+    ):
+        joining = scope.spawn(outcome(w.rooms.join('lounge')), name='join')
+        await let_the_loop_run()
+        leaving = scope.spawn(outcome(w.rooms.leave('lounge')), name='leave')
+        await let_the_loop_run()
+        await clock.advance(10)
+        assert isinstance(await joining, RequestTimeoutError)
+        await w.h.receive(joined())
+
+        await clock.advance(10)  # nobody answers the leave either
+
+        assert isinstance(await leaving, RequestTimeoutError)
+        assert not w.rooms.get('lounge').joined  # type: ignore[union-attr]
+        again = scope.spawn(outcome(w.rooms.join('lounge')), name='join again')
+        await let_the_loop_run()
+        assert w.sent.count(m.JoinRoom.Request('lounge', False)) == 2
+        await w.h.receive(joined())
+        assert isinstance(await again, RoomSnapshot)
+
+    async def test_a_reconnect_between_the_replies_leaves_nothing_to_wait_for(
+        self, w: World, scope: TaskScope, clock: ManualClock
+    ):
+        joining = scope.spawn(outcome(w.rooms.join('lounge')), name='join')
+        await let_the_loop_run()
+        leaving = scope.spawn(outcome(w.rooms.leave('lounge')), name='leave')
+        await let_the_loop_run()
+        await clock.advance(10)
+        assert isinstance(await joining, RequestTimeoutError)
+
+        w.h.requests.fail_server(w.h.requests.generation, ConnectionLost(CloseReason.EOF))
+
+        assert isinstance(await leaving, NotConnectedError)
+        await self.next_session(w)
+        again = scope.spawn(outcome(w.rooms.join('lounge')), name='join again')
+        await let_the_loop_run()
+        assert w.sent.count(m.JoinRoom.Request('lounge', False)) == 1
+        await w.h.receive(joined())
+        assert isinstance(await again, RoomSnapshot)
 
     async def test_a_join_that_is_lost_with_the_connection_needs_no_leave(self, w: World, scope: TaskScope):
         joining = scope.spawn(outcome(w.rooms.join('lounge')), name='join')

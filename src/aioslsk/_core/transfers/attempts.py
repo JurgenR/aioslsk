@@ -126,6 +126,8 @@ class TransferAttempt:
     its state: that is not a reason to stop
     """
     stop_reason: str | None = field(default=None, repr=False)
+    released: bool = False
+    """The slot and the ticket are given back and the outcome is told"""
 
     @property
     def key(self) -> AttemptKey:
@@ -201,7 +203,9 @@ class AttemptRunner:
         self._closed = True
 
     def has_room(self, username: str) -> bool:
-        """Whether an attempt with ``username`` may start now"""
+        """Whether an attempt with ``username`` may start now. Advice only:
+        :meth:`reserve` decides
+        """
         if self._closed:
             return False
 
@@ -221,11 +225,11 @@ class AttemptRunner:
         same slot or ticket
 
         :return: the attempt, ``None`` when the ticket or the transfer is
-            taken or no attempt may start. It does not run before
-            :meth:`launch`
+            taken or there is no room for an attempt. It does not run
+            before :meth:`launch`
         """
         key = (record.username, ticket)
-        if self._closed or key in self._attempts or record.id in self._by_transfer:
+        if not self.has_room(record.username) or key in self._attempts or record.id in self._by_transfer:
             return None
 
         attempt = TransferAttempt(
@@ -269,6 +273,7 @@ class AttemptRunner:
             leftover.abort()
 
         if first:
+            attempt.released = True
             self._unregister(attempt)
 
     def _register(self, attempt: TransferAttempt) -> None:
@@ -371,23 +376,42 @@ class AttemptRunner:
 
         finally:
             first, leftover = self._conclude(attempt, outcome)
-            # What is still open is closed before the slot is free: whoever
-            # starts the next try does not meet this one
-            if leftover is not None:
-                await run_to_completion(leftover.close())
+            try:
+                # What is still open is closed before the slot is free:
+                # whoever starts the next try does not meet this one
+                if leftover is not None:
+                    await self._close_leftover(leftover)
 
-            if first:
-                self._release(attempt)
+            finally:
+                # Also when the clean-up is cancelled or fails: the
+                # reservation is given back once, whatever happened to what
+                # it held
+                if first:
+                    self._release(attempt)
+
+    @staticmethod
+    async def _close_leftover(connection: FileConnection) -> None:
+        try:
+            await run_to_completion(connection.close())
+
+        except asyncio.CancelledError:
+            raise
+
+        except Exception:
+            logger.warning("a file connection could not be closed, aborting it", exc_info=True)
+            connection.abort()
 
     def _on_task_done(self, attempt: TransferAttempt, task: asyncio.Task[None]) -> None:
         """A task that was cancelled before its first step never runs its
         ``finally``, and the attempt still has to end
         """
-        first, leftover = self._conclude(attempt, AttemptOutcome.cancelled())
+        _, leftover = self._conclude(attempt, AttemptOutcome.cancelled())
         if leftover is not None:
             leftover.abort()
 
-        if first:
+        # An attempt that settled its outcome and was cut short before it
+        # released is released here, once
+        if not attempt.released:
             self._release(attempt)
 
     def _conclude(self, attempt: TransferAttempt, outcome: AttemptOutcome) -> tuple[bool, FileConnection | None]:
@@ -412,6 +436,10 @@ class AttemptRunner:
 
     def _release(self, attempt: TransferAttempt) -> None:
         """Free the slot and the ticket, and report how the attempt ended"""
+        if attempt.released:
+            return
+
+        attempt.released = True
         self._unregister(attempt)
         assert attempt.outcome is not None
         try:

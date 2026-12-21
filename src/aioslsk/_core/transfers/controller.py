@@ -526,7 +526,21 @@ class TransferController:
             logger.exception("the offer of %s from %s could not be taken", record.remote_path, record.username)
             run.attempt = None
             self.attempts.abandon(attempt)
+            self._recover_admission(record)
             self.refuse(connection, ticket, REASON_CANCELLED)
+
+    def _recover_admission(self, record: TransferRecord) -> None:
+        """The state changed and something after it failed: the transfer is
+        not left connecting without a worker, it waits in the queue again
+        """
+        if record.removed or record.state is not TransferState.CONNECTING:
+            return
+
+        try:
+            self._move(record, TransferState.QUEUED)
+
+        except Exception:
+            logger.exception("transfer %d could not be queued again after a failed offer", record.id)
 
     def refuse(self, connection: MessageConnection, ticket: int, reason: str) -> None:
         """Tell the peer that its offer is not taken"""
@@ -593,9 +607,10 @@ class TransferController:
                 return  # not the attempt of the transfer any more
 
             run.attempt = None
-            self._forget_request(record)
             if record.removed or record.state not in ACTIVE:
                 return
+
+            self._forget_request(record)
 
             if outcome.kind is OutcomeKind.FAILED and outcome.failure is not None:
                 self._failed(
@@ -659,18 +674,36 @@ class TransferController:
 
         :raise InvalidTransition: the state table does not allow it
         """
-        previous = self._service.move(record, to, failure, step=step, retry=retry)
-        self._changed(record, previous)
+        previous = self._service.move(record, to, failure, step=step, retry=retry, publish=False)
+        self._changed(record, previous, publish=True)
 
-    def _changed(self, record: TransferRecord, previous: TransferState) -> None:
+    def _changed(self, record: TransferRecord, previous: TransferState, *, publish: bool = False) -> None:
+        """What follows a change of state, in an order that does not change.
+        The change is announced once what it implies is applied, so the
+        snapshot of the event is the one that a reader finds afterwards
+        """
+        if previous in ACTIVE and record.state not in ACTIVE:
+            # The try is not the one that decides about the transfer any
+            # more. It keeps what it holds until the runner has closed it,
+            # and the outcome that it delivers later decides nothing
+            run = self._runtime.get(record.id)
+            if run is not None:
+                run.attempt = None
+
         # Whatever the peer holds for the transfer was for the state that it
         # left: a pause is answered with "Cancelled" and the peer drops the
         # file, and a transfer that comes back is a new request
         self._forget_request(record)
-        if record.state is TransferState.QUEUED:
-            self._schedule(record)
+        try:
+            if record.state is TransferState.QUEUED:
+                self._schedule(record)
 
-        self._progress.moved(record)
+            self._progress.moved(record)
+
+        finally:
+            if publish:
+                self._service.announce(record, previous)
+
         if record.state in FINISHED and record.id not in self._removing:
             self._settle(record)
 
@@ -723,6 +756,7 @@ class TransferController:
         self.queue.cancel_all()
         for record in self._queued():
             self._forget_request(record)
+            self._lose_place(record)
 
     def user_status_changed(self, username: str, status: UserStatus | None, previous: UserStatus | None) -> None:
         """``users.status_changed``: online asks, offline waits"""
@@ -734,6 +768,7 @@ class TransferController:
             # the transfers that are paused: they ask again when they resume
             for record in self._service.unfinished(username):
                 self._forget_request(record)
+                self._lose_place(record)
 
         # The failures from before are no reason to wait for a peer that is back
         back = previous is UserStatus.OFFLINE and status is not None and status is not UserStatus.OFFLINE
@@ -752,7 +787,11 @@ class TransferController:
         """Schedule a transfer from a task that does a few at a time: one task
         however many transfers there are, and what it finds is up to date
         """
-        self._fanout.pop(record.id, None)
+        earlier = self._fanout.pop(record.id, None)
+        if earlier is not None and earlier[1] == self._generation:
+            # What an earlier trigger asked for is not lost to a later one
+            clear_delay = clear_delay or earlier[2]
+
         self._fanout[record.id] = (record, self._generation, clear_delay)
         if self._draining is not None and not self._draining.done():
             return
@@ -774,12 +813,27 @@ class TransferController:
                 if generation != self._generation or record.removed or record.state is not TransferState.QUEUED:
                     continue
 
-                if clear_delay and record.data.retry.next_attempt_at is not None:
+                if clear_delay and record.data.retry.next_attempt_at is not None and self._is_back(record.username):
                     self._service.set_retry(record, replace(record.data.retry, next_attempt_at=None))
 
                 self._schedule(record)
 
             await self._clock.sleep(0)
+
+    def _is_back(self, username: str) -> bool:
+        """The peer is there now: an old message that it came back does not
+        clear the delay of a peer that went away again
+        """
+        status = self._users.status(username)
+        return status is not None and status is not UserStatus.OFFLINE
+
+    def _lose_place(self, record: TransferRecord) -> None:
+        """The peer drops its queue for us when we or it go away: the place
+        that it told us is not a place any more
+        """
+        queue = record.activity.queue
+        if record.state is TransferState.QUEUED and queue is not None and queue.position is not None:
+            self._service.set_queue(record, replace(queue, position=None))
 
     # Deciding what a queued transfer does
 

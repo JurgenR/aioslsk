@@ -16,13 +16,22 @@ from aioslsk._core.transfers.service import TransferService
 from aioslsk._model.config import DownloadConfig, RetryPolicy, TransferConfig
 from aioslsk._model.enums import QueueLocation, QueueWait, TransferFailure, TransferState, UserStatus
 from aioslsk._model.errors import PeerError
+from aioslsk._model.events import Event, TransferStateChanged
 from aioslsk._transport.requests import RequestRegistry
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
 from aioslsk._util.tasks import TaskScope
-from aioslsk.protocol import messages as m
 from aioslsk.protocol.codec import Channel
-from tests.unit.core.transfers.helpers import FakePeers, FakeUsers, MemoryStorage, MemoryStore, lost, make_controller
+from aioslsk.protocol import messages as m
+from tests.unit.core.transfers.helpers import (
+    FakePeerConnection,
+    FakePeers,
+    FakeUsers,
+    MemoryStorage,
+    MemoryStore,
+    lost,
+    make_controller,
+)
 from tests.unit.transport.helpers import FakeConnection
 from tests.waiting import let_the_loop_run
 
@@ -38,7 +47,8 @@ class Harness:
         self.scope = scope
         self.policy = RetryPolicy()
         self.users = FakeUsers()
-        self.service = TransferService(MemoryStore(), lambda event: None, clock, scope, self.users)  # type: ignore[arg-type]
+        self.events: list[Event] = []
+        self.service = TransferService(MemoryStore(), self.events.append, clock, scope, self.users)  # type: ignore[arg-type]
         self.peers = FakePeers()
         self.requests = RequestRegistry(clock, strict=True)
         self.controller = make_controller(
@@ -673,3 +683,179 @@ class TestRequestsOnTheirWay:
 
         assert h.peers.asked() == 2
         h.controller.session_ended()
+
+
+class TestOutcomeOfAnOlderTry:
+    """An outcome that is delivered after the transfer moved on decides
+    nothing, also when the transfer is queued again by then
+    """
+
+    async def test_it_does_not_cancel_the_request_of_the_resume(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        h.peers.hold = asyncio.Event()
+        record = await h.download()
+        await h.settle()
+        h.controller._move(record, S.CONNECTING)
+        attempt = SimpleNamespace(transfer=record)
+        h.controller._run(record).attempt = attempt  # type: ignore[assignment]
+
+        async with h.service.lock(record):
+            pausing = asyncio.ensure_future(h.controller.pause(record))
+            resuming = asyncio.ensure_future(h.controller.resume(record))
+            await h.settle()  # both wait for the lock, the outcome comes after them
+            ending = asyncio.ensure_future(
+                h.controller._attempt_ended(attempt, AttemptOutcome.failed(F.CONNECTION_FAILED, 'x'))  # type: ignore[arg-type]
+            )
+            await h.settle()
+
+        await asyncio.gather(pausing, resuming, ending)
+        await h.settle()
+
+        run = h.controller._runtime[record.id]
+        assert record.state is S.QUEUED
+        assert (run.phase, run.request != 0) == (_Phase.SENDING, True)
+        h.peers.hold.set()
+        await h.settle()
+        assert h.peers.asked() == 1  # the one of the resume: the first was dropped when the try began
+        assert run.phase is _Phase.SENT
+        assert record.data.retry.attempts == 0  # the old failure counts for nothing
+
+    async def test_it_is_dropped_when_the_transfer_was_paused_in_the_meantime(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        record = await h.download()
+        await h.settle()
+        h.controller._move(record, S.CONNECTING)
+        attempt = SimpleNamespace(transfer=record)
+        h.controller._run(record).attempt = attempt  # type: ignore[assignment]
+
+        h.controller._move(record, S.PAUSED)
+        await h.controller._attempt_ended(attempt, AttemptOutcome.failed(F.CONNECTION_FAILED, 'x'))  # type: ignore[arg-type]
+
+        assert record.state is S.PAUSED
+        assert record.data.retry.attempts == 0
+
+
+class TestWhatTheEventsShow:
+    async def test_the_queued_event_of_a_retry_shows_what_the_transfer_waits_for(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        record = await h.download()
+        await h.settle()
+        h.controller._move(record, S.CONNECTING)
+        h.events.clear()
+
+        await h.end_try(record, AttemptOutcome.failed(F.CONNECTION_FAILED, 'it failed'))
+
+        changed = [e for e in h.events if isinstance(e, TransferStateChanged)]
+        assert [e.snapshot.state for e in changed] == [S.QUEUED]
+        event = changed[0].snapshot
+        assert event.retry is not None and event.retry.next_attempt_at is not None
+        assert event.queue is not None and event.queue.waiting_for is QueueWait.RETRY
+        assert event == h.service.snapshot(record)
+
+    async def test_the_queued_event_of_a_transfer_whose_peer_is_away_says_so(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.OFFLINE
+        record = await h.download()
+        await h.settle()
+        h.controller._move(record, S.CONNECTING)
+        h.events.clear()
+
+        h.controller._move(record, S.QUEUED)
+
+        event = next(e for e in h.events if isinstance(e, TransferStateChanged)).snapshot
+        assert event.queue is not None and event.queue.waiting_for is QueueWait.PEER_ONLINE
+
+    async def test_the_place_is_not_kept_when_the_session_ends(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        record = await h.download()
+        await h.settle()
+        h.controller.place_in_queue(record, 7)
+        assert record.activity.queue is not None and record.activity.queue.position == 7
+
+        h.controller.session_ended()
+
+        assert record.activity.queue is not None and record.activity.queue.position is None
+
+    async def test_the_place_is_not_kept_when_the_peer_goes_away(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        record = await h.download()
+        await h.settle()
+        h.controller.place_in_queue(record, 7)
+
+        h.online('alice', UserStatus.OFFLINE)
+
+        assert record.activity.queue is not None and record.activity.queue.position is None
+
+
+class TestStatusesThatCoalesce:
+    async def test_a_peer_that_came_back_and_changed_status_still_starts_at_once(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.OFFLINE
+        record = await h.download()
+        await h.settle()
+        await h.fail_try(record)
+        assert record.data.retry.next_attempt_at is not None
+
+        h.online('alice', UserStatus.ONLINE)
+        h.online('alice', UserStatus.AWAY)  # before anything was drained
+        await h.settle()
+
+        assert record.data.retry.next_attempt_at is None
+        assert h.peers.asked() == 1
+
+    async def test_a_peer_that_came_back_and_went_away_again_keeps_the_delay(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.OFFLINE
+        record = await h.download()
+        await h.settle()
+        await h.fail_try(record)
+
+        h.online('alice', UserStatus.ONLINE)
+        h.online('alice', UserStatus.OFFLINE)
+        await h.settle()
+
+        assert record.data.retry.next_attempt_at is not None
+        assert record.activity.queue is not None and record.activity.queue.waiting_for is QueueWait.PEER_ONLINE
+        assert h.peers.asked() == 0
+
+
+class TestAdmissionThatFails:
+    async def test_a_store_that_refuses_the_change_leaves_the_transfer_queued(self, h: Harness, monkeypatch):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        record = await h.download()
+        await h.settle()
+        events = len(h.events)
+
+        def refuse(row):  # type: ignore[no-untyped-def]
+            raise RuntimeError("the store is gone")
+
+        monkeypatch.setattr(h.service._store, 'put', refuse)
+        connection = FakePeerConnection()
+
+        h.controller.peer_offered(record, 5, 100, connection)  # type: ignore[arg-type]
+        await h.settle()
+
+        assert record.state is S.QUEUED
+        assert len(h.controller.attempts) == 0
+        assert len(h.events) == events
+        assert h.controller.attempts.has_room('alice')
+
+    async def test_a_failure_after_the_state_changed_queues_the_transfer_again(self, h: Harness, monkeypatch):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        record = await h.download()
+        await h.settle()
+        original = h.controller._progress.moved
+        calls = 0
+
+        def failing(record):  # type: ignore[no-untyped-def]
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("the progress reporter failed")
+
+            original(record)
+
+        monkeypatch.setattr(h.controller._progress, 'moved', failing)
+
+        h.controller.peer_offered(record, 5, 100, FakePeerConnection())  # type: ignore[arg-type]
+        await h.settle()
+
+        assert record.state is S.QUEUED
+        assert len(h.controller.attempts) == 0

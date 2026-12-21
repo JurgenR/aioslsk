@@ -450,23 +450,37 @@ class TransferService:
         :raise ValueError: the store cannot hold the data
         """
         self._require_owned(record)
+        now = self._clock.time()
+        # The change is made to a copy first and stored: whatever refuses it,
+        # the table, the store or its queue, leaves the record, the store and
+        # the events as they were. What follows cannot fail for the record
+        trial = TransferRecord(copy.copy(record.data), copy.copy(record.activity), record.lock)
+        transition(trial, to, now, failure)
+        if retry is not KEEP:
+            trial.data.retry = retry
+
+        stored = to_stored(trial.data)
+        self._store.check(stored)
+        self._store.put(stored)
         data = record.data
-        # What the store refuses is found before anything is changed, so a
-        # refusal leaves the record as it was
-        self._store.check(to_stored(data if retry is KEEP else replace(data, retry=retry)))
-        previous = transition(record, to, self._clock.time(), failure)
+        previous = transition(record, to, now, failure)
         if retry is not KEEP:
             data.retry = retry
 
         if step is not KEEP:
             record.activity.step = step
 
-        self._store.put(to_stored(data))
         self._sync_following(record)
         if publish:
-            self._publish(TransferStateChanged(self.snapshot(record), previous))
+            self.announce(record, previous)
 
         return previous
+
+    def announce(self, record: TransferRecord, previous: TransferState) -> None:
+        """Publish the state of a record that was moved with ``publish=False``
+        as it is now
+        """
+        self._publish(TransferStateChanged(self.snapshot(record), previous))
 
     def set_size(self, record: TransferRecord, size: int) -> None:
         """Set the size that the peer announced

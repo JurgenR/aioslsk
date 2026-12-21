@@ -39,7 +39,7 @@ from tests.unit.core.transfers.helpers import (
     start_download,
 )
 from tests.unit.transport.helpers import Streams, socket_pair
-from tests.waiting import eventually, let_the_loop_run
+from tests.waiting import eventually, let_the_loop_run, until_reached
 
 S = TransferState
 FAILURE = FailureInfo(TransferFailure.REMOTE_REJECTED, None, 'x')
@@ -725,6 +725,100 @@ class TestEndsOnce:
             attempt.task.cancel()
             await eventually(lambda: world.ended)
             await let_the_loop_run()
+
+        assert len(world.ended) == 1
+        assert len(world.registry) == 0
+
+    async def _blocked_close(self, world: World, record: TransferRecord):
+        """An attempt whose leftover connection is being closed, the close
+        waits for ``release``
+        """
+        world.peer.hold = asyncio.Event()
+        attempt = world.start(record)
+        assert attempt is not None
+        await let_the_loop_run()
+        reached, release = asyncio.Event(), asyncio.Event()
+        return attempt, reached, release
+
+    async def test_a_cancellation_during_the_final_close_still_releases_the_attempt(self, world: World):
+        record = await world.download()
+        attempt, reached, release = await self._blocked_close(world, record)
+
+        async with socket_pair() as (ours, theirs):
+            connection = world.offer(ours)
+            real = connection.close
+
+            async def close() -> None:
+                reached.set()
+                await release.wait()
+                await real()
+
+            connection.close = close  # type: ignore[method-assign]
+            uploader = Uploader(theirs)
+            await uploader.send_ticket()
+            await let_the_loop_run()
+
+            world.registry.cancel(record)
+            await until_reached(reached, attempt.task)  # type: ignore[arg-type]
+            assert len(world.registry) == 1  # held until what it holds is closed
+            assert world.ended == []
+
+            assert attempt.task is not None
+            attempt.task.cancel()  # and once more, during the clean-up
+            await let_the_loop_run()
+            release.set()
+            await eventually(lambda: world.ended)
+            assert await uploader.is_closed_by_us()
+
+        assert len(world.ended) == 1
+        assert world.outcome.kind is OutcomeKind.CANCELLED
+        assert len(world.registry) == 0
+        assert world.registry.has_room('alice')
+        assert world.registry.get(record) is None
+
+    async def test_a_new_attempt_can_start_after_a_cancelled_clean_up(self, world: World):
+        record = await world.download()
+        attempt, reached, release = await self._blocked_close(world, record)
+
+        async with socket_pair() as (ours, theirs):
+            connection = world.offer(ours)
+            real = connection.close
+
+            async def close() -> None:
+                reached.set()
+                await release.wait()
+                await real()
+
+            connection.close = close  # type: ignore[method-assign]
+            await Uploader(theirs).send_ticket()
+            await let_the_loop_run()
+            world.registry.cancel(record)
+            await until_reached(reached, attempt.task)  # type: ignore[arg-type]
+            release.set()
+            await eventually(lambda: world.ended)
+
+        world.peer.hold = None
+        world.service.move(record, S.QUEUED)  # what the controller does with the outcome
+        assert world.start(record, ticket=TICKET + 1) is not None
+
+    async def test_a_close_that_fails_aborts_the_connection_and_releases(self, world: World):
+        record = await world.download()
+        attempt, _, _ = await self._blocked_close(world, record)
+
+        async with socket_pair() as (ours, theirs):
+            connection = world.offer(ours)
+
+            async def close() -> None:
+                raise OSError("cannot close")
+
+            connection.close = close  # type: ignore[method-assign]
+            uploader = Uploader(theirs)
+            await uploader.send_ticket()
+            await let_the_loop_run()
+            world.registry.cancel(record)
+            await eventually(lambda: world.ended)
+
+            assert await uploader.is_closed_by_us()
 
         assert len(world.ended) == 1
         assert len(world.registry) == 0
