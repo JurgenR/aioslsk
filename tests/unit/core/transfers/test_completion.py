@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
-from aioslsk._core.transfers.finalise import FinalisationRecord, Phase, Strategy
+from aioslsk._core.transfers.filesystem_finaliser import FinalisationRecord, Phase, Strategy
 from aioslsk._core.transfers.record import InvalidTransition, TransferRecord
 from aioslsk._model.enums import TransferFailure, TransferState
 from aioslsk._model.errors import StoreError

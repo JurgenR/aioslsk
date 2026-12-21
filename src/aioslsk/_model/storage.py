@@ -131,7 +131,8 @@ class DownloadStorage(Protocol):
         :param target: where it goes, a number is added when the name is
             taken. ``None`` for a storage that declares ``needs_target = False``,
             which then needs no download directory either
-        :return: the path of the file, ``None`` for storage without files
+        :return: not used by the library, the path that ``log.commit()`` is
+            given is what counts
         :raise OSError: it could not be done
         """
 

@@ -221,6 +221,16 @@ class RequestRegistry:
         scope: _Scope = ('peer', username)
         return sum(1 for key in self._waiters.keys() if key[0] == scope)
 
+    def fail_peers(self, exc: BaseException) -> int:
+        """Fail every expectation of a reply from a peer
+
+        A peer may answer over another connection, so closing one connection
+        does not end a request. This is for when nothing can answer any more
+
+        :return: the number of expectations that were failed
+        """
+        return sum(self._waiters.fail(key, exc) for key in self._waiters.keys() if key[0][0] == 'peer')
+
     def fail_server(self, generation: int, exc: BaseException) -> int:
         """Fail every expectation of a server session, all at once
 

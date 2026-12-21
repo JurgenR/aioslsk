@@ -386,8 +386,8 @@ class Client:
         """Build the transfers, wire them and bring them up to date with the
         database, before anything can start a try
 
-        This is the only place with all the wiring of the transfers. It runs
-        after the database opened because the files of the partial downloads
+        The transfers wire their own parts, what is left here is what they
+        share with the rest of the client. It runs after the database opened because the files of the partial downloads
         carry the id of this installation
         """
         storage = self._download_storage
@@ -409,16 +409,6 @@ class Client:
             self._destination_policy,
             strict=self._strict,
         )
-        service = transfers.service
-        # The attempts first: a transfer that leaves the active states ends
-        # its try before the requester decides what is next
-        service.changed.connect(transfers.attempts.on_changed)
-        service.changed.connect(transfers.requester.on_changed)
-        service.changed.connect(transfers.on_changed)
-        service.added.connect(transfers.requester.on_added)
-        service.removed.connect(transfers.attempts.on_removed)
-        service.removed.connect(transfers.requester.on_removed)
-        service.removed.connect(transfers.on_removed)
         self._users.status_changed.connect(transfers.requester.on_user_status)
         self._connector.set_acceptor(PeerKind.FILE, transfers.attempts.accept_file_connection)
         transfers.register_handlers(self._router)
@@ -528,6 +518,9 @@ class Client:
             # Nothing new comes in, then what is there is closed, then what runs
             await self._step('the listener', self._listener.close, LISTENER_TIMEOUT, failures)
             await self._step('the peer pool', self._pool.close, POOL_TIMEOUT, failures)
+            # Nothing answers any more: whoever waits for a peer is told so now
+            # and not when the request times out
+            self._requests.fail_peers(ClientStoppedError("the client stopped"))
             await self._step('the server link', lambda: self._link.close(CloseReason.REQUESTED), LINK_TIMEOUT, failures)
             await self._step(
                 'the tasks', lambda: self._scope.close(TASKS_TIMEOUT), TASKS_TIMEOUT + TASKS_MARGIN, failures

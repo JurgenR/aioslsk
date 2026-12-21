@@ -7,7 +7,7 @@ record at the moment something is published
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -129,7 +129,8 @@ def transition(
 ) -> TransferState:
     """Move ``record`` to ``to``, the only place that changes a state
 
-    Checks the table, sets the state and the times that go with it, and
+    Checks the table, sets the state and what goes with it (the times, the
+    queue, a failure, the delay of a retry that a resume cancels), and
     returns the state it came from. Nothing is awaited and nothing is
     published, that is up to the caller
 
@@ -177,6 +178,11 @@ def transition(
 
     if previous in RESTARTABLE and to is S.QUEUED:
         _start_over(record)
+
+    elif previous is S.PAUSED and to is S.QUEUED and record.retry.next_attempt_at is not None:
+        # Whoever resumes does not want to wait for the delay. It is cleared
+        # here so the row and the event that follow carry the decision
+        record.retry = replace(record.retry, next_attempt_at=None)
 
     return previous
 

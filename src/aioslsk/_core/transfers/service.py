@@ -95,6 +95,9 @@ def from_stored(row: StoredTransfer) -> TransferRecord:
         created_at=row.created_at,
         state=row.state,
         size=row.size,
+        # The row keeps no counter. What a complete transfer received is its
+        # size, for what is not over nothing is known until the data is opened
+        bytes_transferred=row.size if row.state is TransferState.COMPLETE and row.size is not None else 0,
         failure=failure,
         retry=RetryInfo(row.retry_attempts, next_attempt_at, row.retry_last_failure),
         started_at=row.started_at,
@@ -517,9 +520,11 @@ class TransferService:
 
 
 def _finished(record: TransferRecord, local_path: Path | None) -> None:
-    """What a completed download keeps: where it is, and nothing of how it got
-    there
+    """What a completed download keeps: where it is and its size, and nothing
+    of how it got there
     """
     record.local_path = local_path
     record.finalisation = None
     record.incomplete_path = record.partial_size = None
+    if record.size is not None:
+        record.bytes_transferred = record.size

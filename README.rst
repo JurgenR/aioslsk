@@ -19,35 +19,30 @@ Installation
 Quick Start
 ===========
 
-Starting the client and sending a private message:
+Starting the client, sending a private message and downloading a file:
 
 .. code-block:: python
 
     import asyncio
-    from aioslsk.client import SoulSeekClient
-    from aioslsk.commands import PrivateMessageCommand
-    from aioslsk.settings import Settings, CredentialsSettings
-
-    # Create default settings and configure credentials
-    settings: Settings = Settings(
-        credentials=CredentialsSettings(
-            username='my_user',
-            password='Secret123'
-        )
-    )
+    from aioslsk import Client, Config, Credentials
 
     async def main():
-        client: SoulSeekClient = SoulSeekClient(settings)
+        config = Config(Credentials('my_user', 'Secret123'))
 
-        await client.start()
-        await client.login()
+        # Starting connects to the server and logs in, leaving the block stops
+        async with Client(config) as client:
+            await client.chat.send('my_friend', 'Hi!')
 
-        # Send a private message
-        await client.execute(PrivateMessageCommand('my_friend', 'Hi!'))
-
-        await client.stop()
+            transfer = await client.transfers.download(
+                'my_friend', '@@music\\Artist\\Album\\01 - Track.flac')
+            snapshot = await transfer.wait()
+            print(snapshot.state, snapshot.local_path)
 
     asyncio.run(main())
+
+Everything that happens is published as an event, see ``client.events``. A
+``Transfer`` is a handle: it stays valid when the client is restarted and
+``snapshot()`` tells what the transfer is now
 
 
 Development

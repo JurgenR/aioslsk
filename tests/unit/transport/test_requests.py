@@ -151,6 +151,26 @@ class TestSessions:
 
 
 class TestPeers:
+    async def test_failing_the_peers_fails_every_request_to_a_peer_and_nothing_else(
+        self, registry: RequestRegistry, clock: ManualClock
+    ):
+        generation = registry.begin_session()
+        async with (
+            registry.expect(PeerTransferReply.Request, peer='alice', key=3) as one,
+            registry.expect(PeerTransferReply.Request, peer='bob', key=4) as two,
+            registry.expect(GetUserStatus.Response, key='alice') as server,
+        ):
+            tasks = [asyncio.create_task(e.wait(600)) for e in (one, two)]
+            await clock.settle()
+
+            assert registry.fail_peers(ConnectionError('stopped')) == 2
+
+            for task in tasks:
+                with pytest.raises(ConnectionError):
+                    await task
+            assert registry.resolve(status('alice'), FakeConnection(generation=generation)) == 1
+            await server.wait(1)
+
     async def test_a_peer_reply_is_matched_on_the_name_of_the_peer(self, registry: RequestRegistry):
         reply = PeerTransferReply.Request(ticket=3, allowed=True, filesize=10)
         async with registry.expect(PeerTransferReply.Request, peer='alice', key=3) as expectation:

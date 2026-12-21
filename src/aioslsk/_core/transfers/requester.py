@@ -174,10 +174,6 @@ class DownloadRequester:
         self._forget_request(record)
 
         if record.state is TransferState.QUEUED:
-            if previous is TransferState.PAUSED and record.retry.next_attempt_at is not None:
-                # Whoever resumes does not want to wait for the delay
-                self._service.set_retry(record, replace(record.retry, next_attempt_at=None))
-
             self._schedule(record)
 
     def on_removed(self, record: TransferRecord) -> None:
