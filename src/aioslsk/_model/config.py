@@ -6,22 +6,27 @@ together with the services that read them
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 import string
+from types import MappingProxyType
 
-from .enums import ListenErrorMode, OnExists, PeerConnectMode
+from .enums import BlockFlag, ListenErrorMode, OnExists, PeerConnectMode
 from .paths import StrPath, to_path
 
 __all__ = [
     'Config',
     'Credentials',
     'DownloadConfig',
+    'InterestsConfig',
     'LimitsConfig',
     'NetworkConfig',
     'Reconnect',
     'RetryPolicy',
+    'RoomsConfig',
     'TransferConfig',
+    'UsersConfig',
 ]
 
 DEFAULT_SERVER_HOST: str = 'server.slsknet.org'
@@ -210,6 +215,93 @@ class TransferConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class UsersConfig:
+    """The users that are treated differently
+
+    :param friends: users that are followed for as long as they are listed
+    :param blocked: users that are refused, by what is refused. A user
+        that maps to no flag is not blocked
+    """
+
+    friends: frozenset[str] = frozenset()
+    blocked: Mapping[str, BlockFlag] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, 'friends', _names('friends', self.friends))
+        blocked = {}
+        for name, flags in dict(self.blocked).items():
+            if not isinstance(name, str) or not name:
+                raise ValueError(f"blocked has an invalid user name {name!r}")
+            if not isinstance(flags, BlockFlag):
+                raise ValueError(f"the flags of blocked user {name!r} are not a BlockFlag : {flags!r}")
+            if flags:
+                blocked[name] = flags
+
+        object.__setattr__(self, 'blocked', MappingProxyType(blocked))
+
+    def __hash__(self) -> int:
+        return hash((self.friends, frozenset(self.blocked.items())))
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, UsersConfig):
+            return NotImplemented
+
+        return self.friends == other.friends and dict(self.blocked) == dict(other.blocked)
+
+
+@dataclass(frozen=True, slots=True)
+class RoomsConfig:
+    """Joining rooms
+
+    :param auto_join: rooms that are joined every time the client has logged
+        in. Empty joins none
+    :param rejoin_on_reconnect: after the connection was lost, also join the
+        other rooms that were joined at that moment
+    """
+
+    auto_join: tuple[str, ...] = ()
+    rejoin_on_reconnect: bool = True
+
+    def __post_init__(self) -> None:
+        names = tuple(dict.fromkeys(self.auto_join))
+        for name in names:
+            if not isinstance(name, str) or not name:
+                raise ValueError(f"auto_join has an invalid room name {name!r}")
+
+        object.__setattr__(self, 'auto_join', names)
+
+
+@dataclass(frozen=True, slots=True)
+class InterestsConfig:
+    """What we tell the server that we like and dislike"""
+
+    liked: frozenset[str] = frozenset()
+    hated: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        liked = _names('liked', self.liked)
+        hated = _names('hated', self.hated)
+        both = liked & hated
+        if both:
+            raise ValueError(f"{sorted(both)} cannot be both liked and hated")
+
+        object.__setattr__(self, 'liked', liked)
+        object.__setattr__(self, 'hated', hated)
+
+
+def _names(what: str, names: Iterable[str]) -> frozenset[str]:
+    if isinstance(names, str):
+        raise ValueError(f"{what} must be a collection of names, not a single string")
+
+    result = frozenset(names)
+    for name in result:
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"{what} has an invalid name {name!r}")
+
+    return result
+
+
+@dataclass(frozen=True, slots=True)
 class Config:
     """Everything a user would see as a setting
 
@@ -222,6 +314,9 @@ class Config:
     network: NetworkConfig = field(default_factory=NetworkConfig)
     data_dir: StrPath | None = None
     transfers: TransferConfig = field(default_factory=TransferConfig)
+    users: UsersConfig = field(default_factory=UsersConfig)
+    rooms: RoomsConfig = field(default_factory=RoomsConfig)
+    interests: InterestsConfig = field(default_factory=InterestsConfig)
 
     def __post_init__(self) -> None:
         if self.data_dir is not None:

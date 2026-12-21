@@ -15,6 +15,48 @@ class UserStatus(enum.Enum):
     ONLINE = 2
 
 
+class BlockFlag(enum.Flag):
+    """What is refused to a blocked user, flags can be combined"""
+
+    NONE = 0
+    MESSAGES = enum.auto()
+    """Private messages from the user are dropped"""
+    SHARES = enum.auto()
+    """The user does not get our shares or search results"""
+    UPLOADS = enum.auto()
+    """The user cannot download from us"""
+    ROOMS = enum.auto()
+    """Messages of the user in rooms are dropped"""
+    ALL = MESSAGES | SHARES | UPLOADS | ROOMS
+
+
+class UploadPermission(enum.Enum):
+    """Who may upload to a user, as a peer describes it"""
+
+    NO_ONE = 0
+    EVERYONE = 1
+    USERS_IN_LIST = 2
+    PERMITTED_LIST = 3
+
+
+class RoomRole(enum.Enum):
+    """What we are in a room"""
+
+    NONE = 'none'
+    MEMBER = 'member'
+    OPERATOR = 'operator'
+    OWNER = 'owner'
+
+
+class RoomLeftReason(enum.Enum):
+    """Why we are no longer in a room"""
+
+    REQUESTED = 'requested'
+    """We left, or were removed from the room"""
+    DISCONNECTED = 'disconnected'
+    """The session with the server ended"""
+
+
 class ListenErrorMode(enum.Enum):
     """When failing to open a listening port stops the client from starting"""
 

@@ -761,9 +761,9 @@ class MockServer:
             public_message = PublicChatMessage.Response(
                 room=room.name, username=peer.user.name, message=message.message
             )
-            for peer in self.get_valid_peers():
-                if peer.user.enable_public_chat:
-                    public_futures.append(public_message)
+            for receiver in self.get_valid_peers():
+                if receiver.user.enable_public_chat:
+                    public_futures.append(receiver.send_message(public_message))
 
         if public_futures:
             await asyncio.gather(*public_futures, return_exceptions=True)
@@ -1251,6 +1251,7 @@ class MockServer:
     ):
 
         peer.user.enable_private_rooms = message.enable
+        await peer.send_message(TogglePrivateRoomInvites.Response(message.enable))
 
     @on_message(ToggleParentSearch.Request)
     async def on_toggle_parent_search(

@@ -67,8 +67,8 @@ KEYS: dict[type[MessageDataclass], tuple[str, ...]] = {
     m.PrivateRoomMembershipRevoked.Response: ('room',),
     m.PrivateRoomRevokeMembership.Response: ('room', 'username'),
     m.PrivateRoomRevokeOperator.Response: ('room', 'username'),
-    m.RoomChatMessage.Response: ('room', 'message'),
-    m.RoomTickerAdded.Response: ('room', 'ticker'),
+    m.RoomChatMessage.Response: ('room', 'username', 'message'),
+    m.RoomTickerAdded.Response: ('room', 'username', 'ticker'),
     m.TogglePrivateRoomInvites.Response: ('enabled',),
 }
 

@@ -36,6 +36,23 @@ async def test_callers_for_a_key_share_one_request(coalescer: Coalescer[str, int
     assert len(coalescer) == 0
 
 
+async def test_a_request_in_flight_can_be_asked_for(coalescer: Coalescer[str, int]):
+    release = asyncio.Event()
+
+    async def request() -> int:
+        await release.wait()
+        return 7
+
+    caller = asyncio.ensure_future(coalescer.run('a', request))
+    await let_the_loop_run()
+
+    assert 'a' in coalescer
+    assert 'b' not in coalescer
+    release.set()
+    await caller
+    assert 'a' not in coalescer
+
+
 async def test_an_error_reaches_every_caller_and_is_not_a_failure_of_the_scope(coalescer: Coalescer[str, int]):
     release = asyncio.Event()
 

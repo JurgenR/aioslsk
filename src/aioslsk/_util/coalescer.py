@@ -46,6 +46,10 @@ class Coalescer(Generic[K, T]):
         """Requests in flight, which is empty when idle"""
         return len(self._in_flight)
 
+    def __contains__(self, key: object) -> bool:
+        """A request for ``key`` is in flight"""
+        return key in self._in_flight
+
     async def run(self, key: K, make: Callable[[], Coroutine[Any, Any, T]]) -> T:
         """Wait for the request of ``key``, starting it if none is in flight
 

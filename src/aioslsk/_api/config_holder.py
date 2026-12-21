@@ -14,12 +14,20 @@ import logging
 from typing import Protocol
 
 from .._model.config import Config
-from .._model.events import ConfigChanged, Event
+from .._model.events import (
+    ConfigChanged,
+    Event,
+    FriendAdded,
+    FriendRemoved,
+    UserBlocked,
+    UserUnblocked,
+)
 from .._util.config_view import ConfigView
 
 __all__ = [
     'ConfigHolder',
     'ConfigHook',
+    'derived_events',
     'restart_required',
 ]
 
@@ -41,6 +49,18 @@ def restart_required(old: Config, new: Config) -> bool:
     effect when the client starts again
     """
     return old.credentials != new.credentials or _ports(old) != _ports(new) or old.data_dir != new.data_dir
+
+
+def derived_events(old: Config, new: Config) -> list[Event]:
+    """The events that follow from a change of the configuration, in
+    addition to ``ConfigChanged``
+    """
+    events: list[Event] = []
+    events.extend(FriendAdded(name) for name in sorted(new.users.friends - old.users.friends))
+    events.extend(FriendRemoved(name) for name in sorted(old.users.friends - new.users.friends))
+    events.extend(UserBlocked(name) for name in sorted(new.users.blocked.keys() - old.users.blocked.keys()))
+    events.extend(UserUnblocked(name) for name in sorted(old.users.blocked.keys() - new.users.blocked.keys()))
+    return events
 
 
 def _ports(config: Config) -> tuple[int | None, int | None]:
@@ -121,6 +141,8 @@ class ConfigHolder:
             self._current = new
             failures = self._run_hooks(old, new)
             self._publish(ConfigChanged(new, old, restart_required=restart))
+            for event in derived_events(old, new):
+                self._publish(event)
 
         if self.strict and failures:
             raise failures[0]

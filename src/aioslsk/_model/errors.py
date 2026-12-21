@@ -16,6 +16,8 @@ __all__ = [
     'ListenError',
     'PeerError',
     'RequestTimeoutError',
+    'RoomJoinError',
+    'ServerRefusedError',
     'StoreError',
     'StoreVersionError',
     'SubscriptionOverflowError',
@@ -44,6 +46,22 @@ class RequestTimeoutError(AioSlskError):
     def __init__(self, request: str) -> None:
         super().__init__(f"no reply to {request}")
         self.request: str = request
+
+
+class ServerRefusedError(AioSlskError):
+    """The server refused what was asked, and said why"""
+
+    def __init__(self, reason: str = '') -> None:
+        super().__init__(reason or "refused by the server")
+        self.reason: str = reason
+
+
+class RoomJoinError(ServerRefusedError):
+    """The server did not let us join a room"""
+
+    def __init__(self, room: str, reason: str = '') -> None:
+        super().__init__(reason or f"cannot join room {room!r}")
+        self.room: str = room
 
 
 class PeerError(AioSlskError):
