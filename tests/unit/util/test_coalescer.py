@@ -176,3 +176,30 @@ class TestWaiting:
         release.set()
 
         assert await caller == 7
+
+
+async def test_a_request_that_is_started_is_in_flight_at_once(coalescer: Coalescer[str, int]):
+    release = asyncio.Event()
+
+    async def request() -> int:
+        await release.wait()
+        return 7
+
+    coalescer.start('a', request)
+
+    assert 'a' in coalescer
+    caller = asyncio.ensure_future(coalescer.run('a', request))
+    await let_the_loop_run()
+    release.set()
+    assert await caller == 7
+    assert len(coalescer) == 0
+
+
+async def test_a_request_that_is_started_and_fails_is_no_error_for_the_scope(coalescer: Coalescer[str, int]):
+    async def request() -> int:
+        raise ValueError("no")
+
+    coalescer.start('a', request)
+    await let_the_loop_run()
+
+    assert len(coalescer) == 0

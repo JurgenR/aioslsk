@@ -530,9 +530,11 @@ class TransferService:
         :meth:`move`
         """
         self._require_owned(record)
-        self._store.check(to_stored(replace(record.data, retry=retry)))
+        stored = to_stored(replace(record.data, retry=retry))
+        self._store.check(stored)
+        # The record is changed once the store has the row
+        self._store.put(stored)
         record.data.retry = retry
-        self._store.put(to_stored(record.data))
 
     async def store_finalisation(self, record: TransferRecord, data: str | None) -> None:
         """Store what a storage keeps to finish a download after a crash,

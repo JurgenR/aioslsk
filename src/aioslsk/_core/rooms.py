@@ -10,7 +10,7 @@ from types import MappingProxyType
 
 from .._model.config import RoomsConfig, UsersConfig
 from .._model.enums import BlockFlag, RoomLeftReason, RoomRole
-from .._model.errors import AioSlskError, RequestTimeoutError, RoomJoinError
+from .._model.errors import AioSlskError, NotConnectedError, RequestTimeoutError, RoomJoinError
 from .._model.events import (
     Event,
     PublicChatMessageReceived,
@@ -102,7 +102,6 @@ class Rooms:
         left or when the server refuses it, a session that ends keeps them
         """
         self._confirmed: int = 0
-        self._listing: RoomList = RoomList()
         self._online: bool = False
         self._invites: bool | None = None
         self._public_chat: bool | None = None
@@ -222,7 +221,6 @@ class Rooms:
 
         # What the server told cannot be trusted anymore
         self._rooms.clear()
-        self._listing = RoomList()
 
     async def _rejoin_room(self, name: str, private: bool) -> None:
         try:
@@ -235,9 +233,8 @@ class Rooms:
 
     async def room_list(self) -> RoomList:
         """The list of rooms, as the server sends it now"""
-        await ask(self._link, m.RoomList.Response, m.RoomList.Request(), share=True)
-        # The handler has the list before the caller is woken
-        return self._listing
+        reply = await ask(self._link, m.RoomList.Response, m.RoomList.Request(), share=True)
+        return _room_list(reply)
 
     async def join(self, name: str, private: bool = False) -> RoomSnapshot:
         """Join a room, the room is created when it does not exist
@@ -339,25 +336,30 @@ class Rooms:
             error = await self._joins.wait((name, private))
             unanswered = unanswered or isinstance(error, RequestTimeoutError)
 
+        # A join that was not answered may still join the room, the server
+        # answers in order: the leave is done when its answer is in, which is
+        # after the join's. A join of the room waits for it
         room = self._rooms.get(name)
-        if room is not None and room.joined:
+        if unanswered or (room is not None and room.joined):
             await self._leave(name)
 
-        elif unanswered:
-            # The answer to the join may still come, the server answers in
-            # order: the leave is done when its answer is in, which is after
-            # the join's. A join of the room waits for it
-            try:
-                await self._leave(name)
-
-            except RequestTimeoutError:
-                # Nothing is known of the room: the next join asks again
-                # instead of trusting what a late answer made of it
-                self._forget_membership(name, RoomLeftReason.REQUESTED)
-                raise
-
     async def _leave(self, name: str) -> None:
-        await ask(self._link, m.LeaveRoom.Response, m.LeaveRoom.Request(name), key=name)
+        try:
+            await ask(self._link, m.LeaveRoom.Response, m.LeaveRoom.Request(name), key=name)
+
+        except RequestTimeoutError:
+            # Nothing is known of the room: the next join asks again instead of
+            # trusting what a late answer made of it
+            self._forget_membership(name, RoomLeftReason.REQUESTED)
+            raise
+
+    async def _leave_unwanted(self, name: str) -> None:
+        try:
+            await self._leave(name)
+
+        except (RequestTimeoutError, NotConnectedError) as exc:
+            # Not asked again: the next session starts without the room
+            logger.warning("could not leave room %s that was joined late : %s", name, exc)
 
     async def send_message(self, name: str, text: str) -> None:
         """Say something in a room that we are in, returns when the server
@@ -525,11 +527,17 @@ class Rooms:
             self._wanted[room.name] = room.private
 
         elif room.name not in self._leaves:
-            logger.info("left room %s again, it was joined after we gave up on it", room.name)
-            send_if_connected(self._link, m.LeaveRoom.Request(room.name), what="the leave of an unwanted room")
+            logger.info("leaving room %s, it was joined after we gave up on it", room.name)
+            # In the place of the leave of a caller, so that a join of the room
+            # waits for the answer instead of trusting the membership
+            self._leaves.start(room.name, lambda: self._leave_unwanted(room.name))
 
     def _on_left(self, message: m.LeaveRoom.Response, connection: MessageConnection) -> None:
-        self._wanted.pop(message.room, None)
+        if not self._joining(message.room):
+            # The answer of an earlier leave does not undo a join that is
+            # in progress, the server answers in order
+            self._wanted.pop(message.room, None)
+
         self._forget_membership(message.room, RoomLeftReason.REQUESTED)
 
     def _forget_membership(self, name: str, reason: RoomLeftReason) -> None:
@@ -647,7 +655,6 @@ class Rooms:
                 me, set(listed), set(listing.private_owned), set(listing.private), set(listing.private_operated)
             )
 
-        self._listing = listing
         self._publish(RoomListUpdated(listing))
 
     def _reconcile_roles(
