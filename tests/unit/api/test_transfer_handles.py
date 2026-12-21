@@ -48,14 +48,6 @@ class Rig:
             self.storage,
             strict=True,
         )
-        service = self.transfers.service
-        service.changed.connect(self.transfers.attempts.on_changed)
-        service.changed.connect(self.transfers.requester.on_changed)
-        service.changed.connect(self.transfers.on_changed)
-        service.added.connect(self.transfers.requester.on_added)
-        service.removed.connect(self.transfers.attempts.on_removed)
-        service.removed.connect(self.transfers.requester.on_removed)
-        service.removed.connect(self.transfers.on_removed)
         self.running = True
         self.store_id = 'store-1'
         self.api = TransfersApi(lambda: (self.transfers, self.store_id), lambda: self.running)

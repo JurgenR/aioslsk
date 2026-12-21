@@ -28,7 +28,7 @@ from ..._model.types import TransferId
 from ..._util.config_view import ConfigView
 from ..._util.tasks import run_uninterruptible
 from .fileops import FileOps
-from .finalise import Finaliser, FinalisationRecord
+from .filesystem_finaliser import Finaliser, FinalisationRecord
 
 __all__ = ['FileSystemDownloadStorage']
 

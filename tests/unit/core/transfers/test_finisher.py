@@ -8,7 +8,7 @@ import pytest
 import pytest_asyncio
 
 from aioslsk._core.transfers.destination import DestinationPlanner
-from aioslsk._core.transfers.finalise import FinalisationRecord, Phase, Strategy
+from aioslsk._core.transfers.filesystem_finaliser import FinalisationRecord, Phase, Strategy
 from aioslsk._core.transfers.finisher import StorageFinisher
 from aioslsk._core.transfers.memory import MemoryDownloadStorage
 from aioslsk._core.transfers.record import InvalidTransition, TransferRecord, snapshot_of

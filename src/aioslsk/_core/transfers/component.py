@@ -9,6 +9,7 @@ the lock of the transfer, so whoever comes first wins
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import Callable, Coroutine
 import logging
 from pathlib import Path
@@ -92,9 +93,16 @@ class Transfers:
         )
         self._scope: TaskScope = scope
         self._waiting: dict[int, set[asyncio.Future[Any]]] = {}
-        self._removing: set[int] = set()
+        self._removing: Counter[int] = Counter()
         self._operations: set[asyncio.Task[Any]] = set()
         self._stopped: bool = False
+
+        # What the parts of the transfers tell each other is wired here: the
+        # order of the steps is part of the rules, and a transfers object that
+        # lacks one of them looks usable but is not
+        self.service.added.connect(self.requester.on_added)
+        self.service.changed.connect(self._on_changed)
+        self.service.removed.connect(self._on_removed)
 
     def _destination(self, record: TransferRecord) -> Path | None:
         plan = PlannedDestination(record.layout_dir or '', record.directory_override, record.filename_override)
@@ -310,14 +318,17 @@ class Transfers:
 
     async def _remove(self, record: TransferRecord) -> None:
         # The abort on the way is not what a waiter is told about, the removal is
-        self._removing.add(record.id)
+        self._removing[record.id] += 1
         try:
             await self.finisher.remove(record, self.attempts.stop)
 
         finally:
-            self._removing.discard(record.id)
-            if not record.removed and record.state in FINISHED:
-                self._settle(record)
+            self._removing[record.id] -= 1
+            if not self._removing[record.id]:
+                del self._removing[record.id]
+                # The removal failed: the transfer is what it is now
+                if not record.removed and record.state in FINISHED:
+                    self._settle(record)
 
     async def request_place_in_queue(self, record: TransferRecord) -> int:
         """Ask the peer for the place of the download in its queue
@@ -330,15 +341,19 @@ class Transfers:
         if record.direction is not TransferDirection.DOWNLOAD or record.state is not TransferState.QUEUED:
             raise InvalidTransition(record, TransferState.QUEUED, "the transfer is not waiting in a queue")
 
+        # The handler of the reply updates the record, a newer position that
+        # came in the meantime must not be overwritten by this one
         place = await self.requester.request_place_in_queue(record)
         self._require_running()
-        self.requester.place_in_queue(record, place)
         return place
 
     async def wait(self, record: TransferRecord) -> TransferSnapshot:
         """Return the transfer as it is when it becomes ``COMPLETE``, ``FAILED``
         or ``ABORTED``. The first of these after the call counts, also when the
         transfer is resumed before the caller runs again
+
+        When the transfer is being removed, the removal is what is waited for:
+        the transfer is gone or, when that fails, it is as it was left
 
         :raise StaleTransferError: the transfer was removed
         :raise ClientStoppedError: the client stops meanwhile
@@ -347,7 +362,9 @@ class Transfers:
         if record.removed:
             raise StaleTransferError(f"transfer {record.id} was removed")
 
-        if record.state in FINISHED:
+        # A transfer that is being removed is aborted on the way. Whoever
+        # asks now waits for the outcome of the removal like the others
+        if record.state in FINISHED and record.id not in self._removing:
             return self.service.snapshot(record)
 
         future = asyncio.get_running_loop().create_future()
@@ -361,14 +378,21 @@ class Transfers:
             if not waiting:
                 self._waiting.pop(record.id, None)
 
-    # Told by the service, connected in the composition root
+    # Told by the service
 
-    def on_changed(self, record: TransferRecord, previous: TransferState) -> None:
+    def _on_changed(self, record: TransferRecord, previous: TransferState) -> None:
+        # The attempt first: a transfer that leaves the active states ends its
+        # try before the requester decides what is next. The waiters come last,
+        # they are told what everything else settled
+        self.attempts.on_changed(record, previous)
+        self.requester.on_changed(record, previous)
         self.progress.on_changed(record, previous)
         if record.state in FINISHED and record.id not in self._removing:
             self._settle(record)
 
-    def on_removed(self, record: TransferRecord) -> None:
+    def _on_removed(self, record: TransferRecord) -> None:
+        self.attempts.on_removed(record)
+        self.requester.on_removed(record)
         self._wake(record.id, StaleTransferError(f"transfer {record.id} was removed"))
 
     def _settle(self, record: TransferRecord) -> None:

@@ -295,6 +295,21 @@ class TestRestartRequired:
         # ... except for what takes effect at once
         assert holder.effective().network.upnp is False
 
+    async def test_the_effective_configuration_is_made_once_until_something_changes(self, holder: ConfigHolder):
+        holder.capture()
+
+        first = holder.effective()
+        assert holder.effective() is first
+
+        await holder.update_config(make_config(upnp=False))
+        second = holder.effective()
+        assert second is not first and second.network.upnp is False
+        assert holder.effective() is second
+
+        holder.release()
+        holder.capture()
+        assert holder.effective() is not second
+
     async def test_the_next_start_takes_the_new_values(self, holder: ConfigHolder):
         holder.capture()
         await holder.update_config(make_config(listening_port=1234))

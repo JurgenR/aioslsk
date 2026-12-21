@@ -616,6 +616,41 @@ class TestLoad:
         assert 'same file' in caplog.text
 
 
+def test_a_complete_transfer_has_received_all_of_it_after_the_trip_through_a_row() -> None:
+    row = to_stored(
+        TransferRecord(
+            id=TransferId(3),
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            created_at=1000.0,
+            state=S.COMPLETE,
+            size=300,
+            bytes_transferred=300,
+            local_path=Path('/c/d'),
+        )
+    )
+
+    assert from_stored(row).bytes_transferred == 300
+
+
+def test_what_is_not_over_has_no_count_after_the_trip_through_a_row() -> None:
+    row = to_stored(
+        TransferRecord(
+            id=TransferId(3),
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            created_at=1000.0,
+            state=S.PAUSED,
+            size=300,
+            bytes_transferred=120,
+        )
+    )
+
+    assert from_stored(row).bytes_transferred == 0
+
+
 def test_a_record_survives_the_trip_through_a_row() -> None:
     record = TransferRecord(
         id=TransferId(3),
@@ -638,6 +673,19 @@ def test_a_record_survives_the_trip_through_a_row() -> None:
 
     for name in record.__slots__:
         assert getattr(again, name) == getattr(record, name), name
+
+
+class TestCompleteDownload:
+    async def test_a_recovered_completion_counts_all_of_the_size(self, harness: Harness) -> None:
+        record = await harness.service.add_download('alice', FILE)
+        harness.service.set_size(record, 300)
+        harness.service.move(record, S.PAUSED)
+        assert record.bytes_transferred == 0
+
+        await harness.service.complete_download(record, Path('/music/x.flac'), recovering=True)
+
+        assert record.state is S.COMPLETE
+        assert harness.service.snapshot(record).bytes_transferred == 300
 
 
 class TestAddedAndSetters:

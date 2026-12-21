@@ -236,6 +236,24 @@ class TestWatching:
         assert info == UserInfo('bob', 'Hello there', b'picture', 2, 5, True, UploadPermission.EVERYONE)
         assert alice.of(UserInfoReceived) == [UserInfoReceived('bob', info)]
 
+    async def test_stopping_ends_a_question_to_a_peer_that_does_not_answer(self, start):
+        bob = await start('bob')
+        alice = await start('alice')
+        received: list[str | None] = []
+        bob.client._router.register(
+            m.PeerUserInfoRequest.Request,
+            lambda message, connection: received.append(connection.username),
+            owner='silent-peer',
+        )
+        asked = asyncio.ensure_future(alice.client.users.get_info('bob'))
+        await eventually(lambda: received)
+        assert not asked.done()
+
+        await alice.client.stop()
+
+        with pytest.raises(ClientStoppedError):
+            await asked
+
     async def test_a_friend_is_followed_and_blocking_is_a_setting(self, start):
         await start('bob')
         alice = await start('alice')

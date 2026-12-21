@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -18,13 +19,16 @@ from aioslsk._core.transfers.storage import FileSystemDownloadStorage
 from aioslsk._model.config import DownloadConfig, TransferConfig
 from aioslsk._model.enums import TransferFailure, TransferState, UserStatus
 from aioslsk._model.errors import ClientStoppedError, UnsafeDownloadPathError
-from aioslsk._model.events import Event
-from aioslsk._model.transfers import FailureInfo
+from aioslsk._model.events import Event, TransferStateChanged
+from aioslsk._model.transfers import FailureInfo, RetryInfo
 from aioslsk._transport.requests import RequestRegistry
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
 from aioslsk._util.tasks import TaskScope
+from aioslsk.protocol import messages as m
+from aioslsk.protocol.codec import Channel
 from tests.unit.core.transfers.helpers import Crash, FaultyOps, MemoryStore
+from tests.unit.transport.helpers import FakeConnection
 from tests.waiting import let_the_loop_run, until_reached
 
 S = TransferState
@@ -73,6 +77,7 @@ class Rig:
                 view.select(lambda c: c.download), INSTALL, ops=self.ops, platform='linux', use_links=use_links
             )
         )
+        self.requests = RequestRegistry(strict=True)
         self.transfers = Transfers(
             self.store,  # type: ignore[arg-type]
             self.published.append,
@@ -81,18 +86,10 @@ class Rig:
             view,
             FakeUsers(),
             FakePeers(),
-            RequestRegistry(strict=True),
+            self.requests,
             self.storage,  # type: ignore[arg-type]
             strict=True,
         )
-        service = self.transfers.service
-        service.changed.connect(self.transfers.attempts.on_changed)
-        service.changed.connect(self.transfers.requester.on_changed)
-        service.changed.connect(self.transfers.on_changed)
-        service.added.connect(self.transfers.requester.on_added)
-        service.removed.connect(self.transfers.attempts.on_removed)
-        service.removed.connect(self.transfers.requester.on_removed)
-        service.removed.connect(self.transfers.on_removed)
 
     @property
     def target(self) -> Path:
@@ -180,6 +177,24 @@ class TestDownload:
         await rig.transfers.stop()
 
 
+class TestPlaceInQueue:
+    async def test_a_newer_position_is_not_overwritten_by_the_older_reply(self, rig: Rig):
+        record = await rig.download(S.QUEUED, data=None)
+        task = asyncio.ensure_future(rig.transfers.request_place_in_queue(record))
+        await let_the_loop_run()
+        connection = FakeConnection(Channel.PEER, 'alice')
+        requester = rig.transfers.requester
+
+        # Two replies in one write: the handler runs for both before the
+        # caller that waits for the first one runs again
+        requester.place_in_queue(record, 9)
+        rig.requests.resolve(m.PeerPlaceInQueueReply.Request(REMOTE, 9), connection)  # type: ignore[arg-type]
+        requester.place_in_queue(record, 5)
+
+        assert await task == 9
+        assert record.queue is not None and record.queue.position == 5
+
+
 class TestPauseAndResume:
     async def test_a_queued_download_is_paused_and_resumed(self, rig: Rig):
         record = await rig.download(S.QUEUED, data=None)
@@ -189,6 +204,21 @@ class TestPauseAndResume:
         await rig.transfers.resume(record)
 
         assert record.state is S.QUEUED
+
+    async def test_a_resume_cancels_the_delay_of_a_retry_in_the_event_and_the_row(self, rig: Rig):
+        record = await rig.download(S.QUEUED, data=None)
+        rig.transfers.service.set_retry(record, RetryInfo(2, datetime(2030, 1, 1, tzinfo=timezone.utc)))
+        await rig.transfers.pause(record)
+        assert rig.store.rows[record.id].retry_next_at is not None
+        rig.published.clear()
+
+        await rig.transfers.resume(record)
+
+        assert record.retry.next_attempt_at is None
+        assert record.retry.attempts == 2
+        [event] = [e for e in rig.published if isinstance(e, TransferStateChanged)]
+        assert event.snapshot.retry.next_attempt_at is None
+        assert rig.store.rows[record.id].retry_next_at is None
 
     async def test_pausing_twice_is_one_pause(self, rig: Rig):
         record = await rig.download(S.QUEUED, data=None)
@@ -877,6 +907,58 @@ class TestWaitSettles:
 
         with pytest.raises(StaleTransferError):
             await waiting
+
+    async def test_a_wait_that_starts_during_a_removal_waits_for_it(self, rig: Rig):
+        record = await rig.download()
+        gate = Gate(rig)
+        removing = asyncio.ensure_future(rig.transfers.remove(record))
+        await until_reached(gate.reached, removing)
+        assert record.state is S.ABORTED
+
+        waiting = asyncio.ensure_future(rig.transfers.wait(record))
+        await let_the_loop_run()
+        assert not waiting.done()
+
+        gate.release.set()
+        await removing
+
+        with pytest.raises(StaleTransferError):
+            await waiting
+
+    async def test_waiters_of_a_removal_that_fails_get_the_transfer_as_it_is(self, rig: Rig):
+        record = await rig.download()
+        gate = Gate(rig, fail=OSError(5, 'disk'))
+        before = asyncio.ensure_future(rig.transfers.wait(record))
+        await let_the_loop_run()
+        removing = asyncio.ensure_future(rig.transfers.remove(record))
+        await until_reached(gate.reached, removing)
+        after = asyncio.ensure_future(rig.transfers.wait(record))
+        await let_the_loop_run()
+        assert not before.done() and not after.done()
+
+        gate.release.set()
+        with pytest.raises(OSError, match='disk'):
+            await removing
+
+        assert (await before).state is S.ABORTED
+        assert (await after).state is S.ABORTED
+        assert not record.removed
+
+    async def test_removals_at_the_same_time_leave_nothing_behind(self, rig: Rig):
+        record = await rig.download()
+        gate = Gate(rig)
+        removals = [asyncio.ensure_future(rig.transfers.remove(record)) for _ in range(2)]
+        await until_reached(gate.reached, removals[0])
+        waiting = asyncio.ensure_future(rig.transfers.wait(record))
+        await let_the_loop_run()
+
+        gate.release.set()
+        await asyncio.gather(*removals)
+
+        with pytest.raises(StaleTransferError):
+            await waiting
+        assert not rig.transfers._removing
+        assert rig.transfers._waiting == {}
 
     async def test_a_terminal_state_that_came_first_beats_a_stop(self, rig: Rig):
         record = await rig.download(S.QUEUED, data=None)

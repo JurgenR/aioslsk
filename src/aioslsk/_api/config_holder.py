@@ -79,6 +79,10 @@ class ConfigHolder:
         self.strict: bool = strict
         self._current: Config = config
         self._effective: Config | None = None
+        self._merged: tuple[Config, Config, Config] | None = None
+        """The effective configuration made from the current one and the one
+        of the start, kept while neither changes
+        """
         self._publish: Callable[[Event], None] = publish
         self._lock: asyncio.Lock = asyncio.Lock()
         self._hooks: list[ConfigHook] = []
@@ -163,7 +167,11 @@ class ConfigHolder:
             return self._current
 
         current = self._current
-        return dataclasses.replace(
+        merged = self._merged
+        if merged is not None and merged[0] is current and merged[1] is effective:
+            return merged[2]
+
+        result = dataclasses.replace(
             current,
             credentials=effective.credentials,
             data_dir=effective.data_dir,
@@ -173,3 +181,5 @@ class ConfigHolder:
                 obfuscated_port=effective.network.obfuscated_port,
             ),
         )
+        self._merged = (current, effective, result)
+        return result

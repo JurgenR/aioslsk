@@ -9,7 +9,7 @@ import sys
 import pytest
 import pytest_asyncio
 
-from aioslsk._core.transfers.finalise import FinalisationRecord, Phase, Strategy, numbered, staging_name
+from aioslsk._core.transfers.filesystem_finaliser import FinalisationRecord, Phase, Strategy, numbered, staging_name
 from aioslsk._core.transfers.record import snapshot_of
 from aioslsk._core.transfers.storage import FileSystemDownloadStorage
 from aioslsk._model.config import DownloadConfig
