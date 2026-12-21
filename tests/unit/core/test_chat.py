@@ -12,6 +12,7 @@ from aioslsk._model.events import Event, PrivateMessageReceived
 from aioslsk._transport.errors import ConnectionLost
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
+from aioslsk._util.tasks import TaskScope
 from aioslsk.protocol import messages as m
 from tests.unit.core.wire import Wire
 
@@ -19,8 +20,8 @@ TIMESTAMP = 1_700_000_100
 
 
 class Harness:
-    def __init__(self, clock: ManualClock) -> None:
-        self.wire = Wire(clock)
+    def __init__(self, clock: ManualClock, scope: TaskScope) -> None:
+        self.wire = Wire(clock, scope)
         self.config = UsersConfig()
         self.events: list[Event] = []
         self.chat = Chat(self.wire.link, ConfigView(lambda: self.config), self.events.append)
@@ -31,8 +32,8 @@ class Harness:
 
 
 @pytest.fixture
-def h(clock: ManualClock) -> Harness:
-    return Harness(clock)
+def h(clock: ManualClock, scope: TaskScope) -> Harness:
+    return Harness(clock, scope)
 
 
 class TestReceiving:

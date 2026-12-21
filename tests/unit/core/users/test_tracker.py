@@ -14,8 +14,8 @@ from tests.waiting import let_the_loop_run
 
 class Harness:
     def __init__(self, scope: TaskScope, clock: ManualClock) -> None:
-        self.link = Link()
         self.requests = RequestRegistry(clock, strict=True)
+        self.link = Link(self.requests, scope)
         self.tracker = Tracker(self.link, self.requests, scope, clock)
 
     def answer(self, username: str) -> int:
@@ -87,6 +87,43 @@ class TestWatching:
         assert h.link.sent == [m.AddUser.Request('alice')]
         h.answer('alice')
         await let_the_loop_run()
+
+
+class TestWatchAgain:
+    async def test_a_worker_that_ends_does_not_replace_the_one_of_a_new_watch(self, h: Harness):
+        h.tracker.session_started()
+        h.tracker.watch('alice')
+        await let_the_loop_run()
+        old = h.tracker._watches['alice'].worker
+
+        h.tracker.unwatch('alice')
+        h.tracker.watch('alice')
+        await let_the_loop_run()
+        new = h.tracker._watches['alice'].worker
+
+        assert new is not old
+        assert old is not None and old.cancelled()
+        h.answer('alice')
+        await let_the_loop_run()
+        assert h.tracker._watches['alice'].worker is None  # the new one is done
+        assert h.link.sent.count(m.AddUser.Request('alice')) == 2
+        assert m.RemoveUser.Request('alice') in h.link.sent
+
+    async def test_a_new_session_starts_the_watch_again(self, h: Harness):
+        h.tracker.session_started()
+        h.tracker.watch('alice')
+        await let_the_loop_run()
+        h.answer('alice')
+        await let_the_loop_run()
+        h.tracker.session_ended()
+        h.link.sent.clear()
+
+        h.tracker.session_started()
+        await let_the_loop_run()
+
+        assert h.link.sent == [m.AddUser.Request('alice')]
+        h.tracker.unwatch('alice')
+        assert h.link.sent[-1] == m.RemoveUser.Request('alice')
 
 
 class TestRetries:

@@ -29,9 +29,8 @@ from typing import cast
 
 from .._model.config import Credentials, NetworkConfig
 from .._model.enums import PeerConnectMode
-from .._model.errors import PeerError
+from .._model.errors import PeerError, RequestTimeoutError
 from .._util.clock import Clock, SystemClock
-from .._util.coalescer import Coalescer
 from .._util.config_view import ConfigView
 from .._util.tasks import TaskScope
 from .._util.tickets import TicketGenerator
@@ -40,8 +39,8 @@ from ..protocol import messages as m
 from ..protocol.codec import Channel
 from .connection import FileConnection, MessageConnection
 from .constants import (
-    ADDRESS_REQUEST_TIMEOUT,
     MAX_CONNECT_REQUESTS,
+    NO_ADDRESS,
     PEER_CONNECT_TIMEOUT,
     PEER_INDIRECT_CONNECT_TIMEOUT,
     PEER_READ_TIMEOUT,
@@ -64,8 +63,6 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 PeerConnection = MessageConnection | FileConnection
-NO_ADDRESS: str = '0.0.0.0'
-"""What the server answers when it does not know the address of a user"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,11 +136,10 @@ class PeerConnector:
         self._acceptors: dict[PeerKind, Acceptor] = {}
         self._pierce: KeyedWaiters[int, Streams] = KeyedWaiters(self._clock, strict=scope.strict)
         self._fulfilling: int = 0
-        self._addresses: Coalescer[tuple[int, str], Endpoint] = Coalescer(scope)
 
     def __len__(self) -> int:
         """Connections and addresses being waited for, empty when idle"""
-        return len(self._pierce) + len(self._addresses)
+        return len(self._pierce)
 
     def register_handlers(self, router: Router) -> None:
         router.register(m.ConnectToPeer.Response, self._on_connect_to_peer, owner='connector')
@@ -356,23 +352,16 @@ class PeerConnector:
         return cast(Streams, value)
 
     async def _find(self, username: str) -> Endpoint:
-        """Ask the server where a peer is
+        """Ask the server where a peer is, with the port to connect to
 
-        Callers that ask for the same user at the same time share one request
+        The question is shared with everyone else who asks for the address of
+        the user in this session
         """
         try:
-            key = (self._link.generation, username)
-        except ConnectionLost as exc:
-            raise PeerError("not connected to the server") from exc
-
-        return await self._addresses.run(key, lambda: self._ask_address(username))
-
-    async def _ask_address(self, username: str) -> Endpoint:
-        try:
-            async with self._requests.expect(m.GetPeerAddress.Response, key=username) as expectation:
-                self._link.send_nowait(m.GetPeerAddress.Request(username))
-                reply = await expectation.wait(ADDRESS_REQUEST_TIMEOUT)
-        except TimeoutError as exc:
+            reply = await self._link.request(
+                m.GetPeerAddress.Request(username), m.GetPeerAddress.Response, key=username, share=True
+            )
+        except RequestTimeoutError as exc:
             raise PeerError(f"the server did not say where {username} is") from exc
         except ConnectionLost as exc:
             raise PeerError("not connected to the server") from exc

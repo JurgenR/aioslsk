@@ -386,7 +386,12 @@ class TestStop:
 
         await rig.transfers.stop()
 
-        for operation in (rig.transfers.controller.pause, rig.transfers.controller.resume, rig.transfers.controller.abort, rig.transfers.controller.remove):
+        for operation in (
+            rig.transfers.controller.pause,
+            rig.transfers.controller.resume,
+            rig.transfers.controller.abort,
+            rig.transfers.controller.remove,
+        ):
             with pytest.raises(ClientStoppedError):
                 await operation(record)
         with pytest.raises(ClientStoppedError):

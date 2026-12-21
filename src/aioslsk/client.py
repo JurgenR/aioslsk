@@ -182,7 +182,7 @@ class Client:
         self._database: Database = Database(effective.select(_data_dir), on_failure=self._fail)
         self._transfer_store: TransferStore = TransferStore(self._database)
 
-        self._requests: RequestRegistry = RequestRegistry(strict=self._strict)
+        self._requests: RequestRegistry = RequestRegistry(self._clock, strict=self._strict)
         self._router: Router = Router(self._requests, strict=self._strict)
         self._decoder: Decoder = Decoder()
         self._limits: RateLimits = RateLimits(network.select(lambda n: n.limits), self._clock)
@@ -216,13 +216,7 @@ class Client:
             self._users, self._link, self._pool, self._requests, self._bus.publish, users_scope, self._clock
         )
         self._chat: Chat = Chat(self._link, users_config, self._bus.publish)
-        self._interests: Interests = Interests(
-            self._link,
-            self._requests,
-            effective.select(lambda c: c.interests),
-            self._bus.publish,
-            self._scope.child('interests'),
-        )
+        self._interests: Interests = Interests(self._link, effective.select(lambda c: c.interests), self._bus.publish)
         self._rooms: Rooms = Rooms(
             self._link,
             self._requests,

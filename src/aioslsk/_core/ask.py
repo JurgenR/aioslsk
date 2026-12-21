@@ -1,31 +1,55 @@
-"""Sending a request to the server and waiting for its answer"""
+"""Talking to the server: asking, sending and the error of a lost connection"""
 
 from __future__ import annotations
 
 from collections.abc import Generator, Hashable
 from contextlib import contextmanager
+import logging
 from typing import Protocol, TypeVar
 
-from .._model.errors import NotConnectedError, RequestTimeoutError
+from .._model.errors import NotConnectedError
+from .._transport.constants import SERVER_REQUEST_TIMEOUT
 from .._transport.errors import ConnectionLost
-from .._transport.requests import NO_KEY, RequestRegistry
+from .._transport.requests import NO_KEY
 from ..protocol.primitives import MessageDataclass
 
 __all__ = [
     'REQUEST_TIMEOUT',
+    'ServerPort',
+    'ServerSender',
     'ask',
     'not_connected',
+    'send_if_connected',
     'to_not_connected',
 ]
 
+logger = logging.getLogger(__name__)
+
 R = TypeVar('R', bound=MessageDataclass)
 
-REQUEST_TIMEOUT: float = 10.0
+REQUEST_TIMEOUT: float = SERVER_REQUEST_TIMEOUT
 """Seconds to wait for the answer of the server"""
 
 
-class _Sender(Protocol):
+class ServerSender(Protocol):
+    """Where messages for the server, or for a peer, are written"""
+
     def send_nowait(self, *messages: MessageDataclass) -> None: ...
+
+
+class ServerPort(ServerSender, Protocol):
+    """The connection to the server, which also answers questions"""
+
+    async def send(self, *messages: MessageDataclass) -> None: ...
+    async def request(
+        self,
+        message: MessageDataclass,
+        reply_type: type[R],
+        *,
+        key: Hashable = NO_KEY,
+        share: bool = False,
+        timeout: float = REQUEST_TIMEOUT,
+    ) -> R: ...
 
 
 def to_not_connected(exc: ConnectionLost) -> NotConnectedError:
@@ -51,27 +75,40 @@ def not_connected() -> Generator[None]:
 
 
 async def ask(
-    link: _Sender,
-    requests: RequestRegistry,
+    link: ServerPort,
     reply_type: type[R],
-    request: MessageDataclass,
+    message: MessageDataclass,
     *,
     key: Hashable = NO_KEY,
+    share: bool = False,
     timeout: float = REQUEST_TIMEOUT,
 ) -> R:
-    """Send ``request`` and return the reply of the server that has ``key``
+    """Send ``message`` and return the reply of the server that has ``key``
 
-    The wish for the reply is registered before the request is sent
-
+    :param share: the callers that ask the same at the same time share one
+        request, for reads only, see :class:`.ServerRequests`
     :raise RequestTimeoutError: no reply came within ``timeout`` seconds
     :raise NotConnectedError: there is no connection to the server, or it
         closed before the reply came. The server may have received the request
     """
-    async with requests.expect(reply_type, key=key) as expectation:
-        with not_connected():
-            link.send_nowait(request)
-            try:
-                return await expectation.wait(timeout)
+    with not_connected():
+        return await link.request(message, reply_type, key=key, share=share, timeout=timeout)
 
-            except TimeoutError as exc:
-                raise RequestTimeoutError(type(request).__qualname__.split('.')[0]) from exc
+
+def send_if_connected(sender: ServerSender, *messages: MessageDataclass, what: str) -> bool:
+    """Write messages when the connection is there, for what nobody waits for
+
+    :param what: what the messages are, for the log
+    :return: whether the messages were written
+    """
+    if not messages:
+        return True
+
+    try:
+        sender.send_nowait(*messages)
+
+    except ConnectionLost:
+        logger.debug("%s not sent, the connection is gone", what)
+        return False
+
+    return True

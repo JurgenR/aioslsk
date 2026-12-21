@@ -46,7 +46,6 @@ from ..._model.errors import ClientStoppedError
 from ..._model.storage import DownloadStorage, RecoveryKind
 from ..._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnapshot
 from ..._transport.connection import MessageConnection
-from ..._transport.errors import ConnectionLost
 from ..._transport.requests import RequestRegistry
 from ..._util.clock import Clock
 from ..._util.config_view import ConfigView
@@ -54,6 +53,7 @@ from ..._util.tasks import ScopeClosedError, TaskScope
 from ..._util.timers import BackgroundTask, Timer
 from ...protocol import messages as m
 from ..session import SessionInfo
+from ..ask import send_if_connected
 from .attempts import REASON_CANCELLED, REASON_COMPLETE, REASON_QUEUED, AttemptOutcome, AttemptRunner, OutcomeKind
 from .attempts import TransferAttempt
 from .destination import DestinationPlanner
@@ -544,10 +544,11 @@ class TransferController:
 
     def refuse(self, connection: MessageConnection, ticket: int, reason: str) -> None:
         """Tell the peer that its offer is not taken"""
-        try:
-            connection.send_nowait(m.PeerTransferReply.Request(ticket=ticket, allowed=False, reason=reason))
-        except ConnectionLost:
-            logger.debug("could not refuse ticket %d", ticket)
+        send_if_connected(
+            connection,
+            m.PeerTransferReply.Request(ticket=ticket, allowed=False, reason=reason),
+            what=f"the refusal of ticket {ticket}",
+        )
 
     def queue_failed(self, record: TransferRecord, reason: str) -> None:
         """The peer could not queue the file, with ``reason``"""

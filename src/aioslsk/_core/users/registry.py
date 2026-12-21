@@ -32,6 +32,7 @@ from .tracker import Tracker
 __all__ = [
     'FollowReason',
     'UserRegistry',
+    'parse_status',
 ]
 
 logger = logging.getLogger(__name__)
@@ -43,13 +44,27 @@ SERVER_REASONS: frozenset[FollowReason] = frozenset(
 """The reasons that need the server to be asked to tell about the user"""
 
 
+def parse_status(value: int, username: str) -> UserStatus | None:
+    """The status that the server means, ``None`` when it is not one we know
+
+    A value that we do not know is a status that we have no word for, so what
+    is known of the user stays as it is. An answer to a question has to say
+    something, it says the user is offline
+    """
+    try:
+        return UserStatus(value)
+
+    except ValueError:
+        logger.warning("unknown status %d for %s", value, username)
+        return None
+
+
 @dataclass(slots=True)
 class _Entry:
     reasons: Counter[FollowReason] = field(default_factory=Counter)
     status: UserStatus | None = None
     status_updated_at: datetime | None = None
     stats: UserStats | None = None
-    tracked: bool = False
 
     def needs_server(self) -> bool:
         return any(self.reasons[reason] > 0 for reason in SERVER_REASONS)
@@ -157,9 +172,9 @@ class UserRegistry:
         if entry is None:
             entry = self._entries[username] = _Entry()
 
+        needed = entry.needs_server()
         entry.reasons[reason] += 1
-        if reason in SERVER_REASONS and not entry.tracked:
-            entry.tracked = True
+        if not needed and entry.needs_server():
             self._tracker.watch(username)
 
         if announce and reason is FollowReason.WATCH and entry.reasons[reason] == 1:
@@ -174,14 +189,14 @@ class UserRegistry:
             logger.warning("%s is not followed for %s", username, reason.name)
             return
 
+        needed = entry.needs_server()
         entry.reasons[reason] -= 1
         if entry.reasons[reason] == 0:
             del entry.reasons[reason]
             if reason is FollowReason.WATCH:
                 self._publish(UserUnwatched(username))
 
-        if entry.tracked and not entry.needs_server():
-            entry.tracked = False
+        if needed and not entry.needs_server():
             self._tracker.unwatch(username)
 
         if not entry.reasons:
@@ -246,12 +261,11 @@ class UserRegistry:
             return
 
         if not isinstance(status, UserStatus):
-            try:
-                status = UserStatus(status)
-
-            except ValueError:
-                logger.warning("unknown status %d for %s", status, username)
+            parsed = parse_status(status, username)
+            if parsed is None:
                 return
+
+            status = parsed
 
         previous = entry.status
         if previous is status:

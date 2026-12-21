@@ -503,6 +503,102 @@ class TestLeavingWhileJoining:
         assert m.JoinRoom.Request('lounge', False) in w.sent
 
 
+class TestIntent:
+    """What we asked for is not what the server confirmed"""
+
+    async def test_a_late_answer_after_a_leave_is_corrected_once(self, w: World, scope: TaskScope, clock: ManualClock):
+        joining = scope.spawn(outcome(w.rooms.join('lounge')), name='join')
+        await let_the_loop_run()
+        await clock.advance(10)
+        assert isinstance(await joining, RequestTimeoutError)
+
+        await w.rooms.leave('lounge')  # nothing is known of the room
+        assert w.sent == [m.JoinRoom.Request('lounge', False)]
+        await w.h.receive(joined())  # the answer to the join
+
+        assert w.sent == [m.JoinRoom.Request('lounge', False), m.LeaveRoom.Request('lounge')]
+        await w.h.receive(m.LeaveRoom.Response('lounge'))
+        await let_the_loop_run()
+        assert not w.rooms.get('lounge').joined  # type: ignore[union-attr]
+        assert w.rooms.joined == []
+        assert w.events(RoomLeft) == [RoomLeft('lounge', RoomLeftReason.REQUESTED)]
+        assert w.sent.count(m.LeaveRoom.Request('lounge')) == 1
+
+    async def test_a_late_answer_during_a_leave_is_not_corrected_twice(
+        self, w: World, scope: TaskScope, clock: ManualClock
+    ):
+        joining = scope.spawn(outcome(w.rooms.join('lounge')), name='join')
+        await let_the_loop_run()
+        leaving = scope.spawn(outcome(w.rooms.leave('lounge')), name='leave')
+        await let_the_loop_run()
+        await clock.advance(10)
+        await joining
+
+        await w.h.receive(joined())
+        await w.h.receive(m.LeaveRoom.Response('lounge'))
+        await leaving
+
+        assert w.sent.count(m.LeaveRoom.Request('lounge')) == 1
+
+    async def test_the_correction_is_not_repeated_when_the_server_does_not_answer_it(
+        self, w: World, scope: TaskScope, clock: ManualClock
+    ):
+        joining = scope.spawn(outcome(w.rooms.join('lounge')), name='join')
+        await let_the_loop_run()
+        await clock.advance(10)
+        await joining
+        await w.rooms.leave('lounge')
+        await w.h.receive(joined())
+
+        await clock.advance(600)
+        await let_the_loop_run()
+
+        assert w.sent.count(m.LeaveRoom.Request('lounge')) == 1
+
+    async def test_an_answer_to_a_join_of_a_room_we_want_stays(self, w: World):
+        await w.join()
+
+        assert w.sent == [m.JoinRoom.Request('lounge', False)]
+        assert [room.name for room in w.rooms.joined] == ['lounge']
+
+    async def test_a_join_that_failed_with_the_connection_is_not_joined_again(self, w: World):
+        w.h.link.fail = True
+        with pytest.raises(NotConnectedError):
+            await w.rooms.join('lounge')
+        w.h.link.fail = False
+
+        w.rooms.session_ended()
+        w.h.users.session_ended()
+        w.clear()
+        w.h.users.session_started(INFO)
+        w.rooms.session_started(INFO)
+        await let_the_loop_run()
+
+        assert m.JoinRoom.Request('lounge', False) not in w.sent
+
+    async def test_the_order_of_the_joined_rooms_is_the_order_of_the_answers(self, w: World, scope: TaskScope):
+        first = scope.spawn(w.rooms.join('a'), name='a')
+        second = scope.spawn(w.rooms.join('b'), name='b')
+        await let_the_loop_run()
+
+        await w.h.receive(joined('b'))
+        await w.h.receive(joined('a'))
+        await first
+        await second
+
+        assert [room.name for room in w.rooms.joined] == ['b', 'a']
+
+    async def test_the_list_that_is_returned_is_the_one_that_was_published(self, w: World, scope: TaskScope):
+        task = scope.spawn(w.rooms.room_list(), name='list')
+        await let_the_loop_run()
+
+        await w.h.receive(m.RoomList.Response(['lounge'], [4], [], [], [], [], []))
+
+        listing = await task
+        assert listing.public == {'lounge': 4}
+        assert w.events(RoomListUpdated)[-1].rooms is listing
+
+
 class TestJoiningWhileLeaving:
     async def test_a_join_waits_for_the_leave(self, w: World, scope: TaskScope):
         await w.join()

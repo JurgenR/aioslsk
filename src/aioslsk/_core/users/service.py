@@ -20,8 +20,8 @@ from ..._util.coalescer import Coalescer
 from ..._util.tasks import TaskScope
 from ...protocol import messages as m
 from ...protocol.primitives import MessageDataclass
-from ..ask import REQUEST_TIMEOUT, ask, not_connected
-from .registry import FollowReason, UserRegistry
+from ..ask import REQUEST_TIMEOUT, ServerPort, ask, not_connected
+from .registry import FollowReason, UserRegistry, parse_status
 
 __all__ = [
     'UserService',
@@ -33,10 +33,6 @@ PEER_REQUEST_TIMEOUT: float = 30.0
 """Seconds to wait for the answer of a peer"""
 NO_ADDRESS: str = '0.0.0.0'
 """What the server says for a user that is not online"""
-
-
-class ServerLink(Protocol):
-    def send_nowait(self, *messages: MessageDataclass) -> None: ...
 
 
 class PeerSender(Protocol):
@@ -57,7 +53,7 @@ class UserService:
     def __init__(
         self,
         users: UserRegistry,
-        link: ServerLink,
+        link: ServerPort,
         pool: PeerSender,
         requests: RequestRegistry,
         publish: Callable[[Event], None],
@@ -65,15 +61,12 @@ class UserService:
         clock: Clock,
     ) -> None:
         self._users: UserRegistry = users
-        self._link: ServerLink = link
+        self._link: ServerPort = link
         self._pool: PeerSender = pool
         self._requests: RequestRegistry = requests
         self._publish: Callable[[Event], None] = publish
         self._clock: Clock = clock
-        self._statuses: Coalescer[str, UserStatusInfo] = Coalescer(scope)
-        self._stats: Coalescer[str, UserStats] = Coalescer(scope)
         self._infos: Coalescer[str, UserInfo] = Coalescer(scope)
-        self._addresses: Coalescer[str, PeerAddress] = Coalescer(scope)
 
     def register_handlers(self, router: Router) -> None:
         router.register(m.PeerUserInfoReply.Request, self._on_user_info, owner='users')
@@ -120,28 +113,16 @@ class UserService:
         if username == self._users.username:
             return UserStatusInfo(username, UserStatus.ONLINE, self._users.is_privileged(username))
 
-        return await self._statuses.run(username, lambda: self._ask_status(username))
-
-    async def _ask_status(self, username: str) -> UserStatusInfo:
         reply = await ask(
-            self._link, self._requests, m.GetUserStatus.Response, m.GetUserStatus.Request(username), key=username
+            self._link, m.GetUserStatus.Response, m.GetUserStatus.Request(username), key=username, share=True
         )
-        try:
-            status = UserStatus(reply.status)
-
-        except ValueError:
-            logger.warning("unknown status %d for %s", reply.status, username)
-            status = UserStatus.OFFLINE
-
+        status = parse_status(reply.status, username) or UserStatus.OFFLINE
         return UserStatusInfo(username, status, reply.privileged)
 
     async def get_stats(self, username: str) -> UserStats:
         """The stats of a user, as the server counts them"""
-        return await self._stats.run(username, lambda: self._ask_stats(username))
-
-    async def _ask_stats(self, username: str) -> UserStats:
         reply = await ask(
-            self._link, self._requests, m.GetUserStats.Response, m.GetUserStats.Request(username), key=username
+            self._link, m.GetUserStats.Response, m.GetUserStats.Request(username), key=username, share=True
         )
         stats = reply.user_stats
         return UserStats(
@@ -153,11 +134,8 @@ class UserService:
 
         :raise PeerError: the user is not online
         """
-        return await self._addresses.run(username, lambda: self._ask_address(username))
-
-    async def _ask_address(self, username: str) -> PeerAddress:
         reply = await ask(
-            self._link, self._requests, m.GetPeerAddress.Response, m.GetPeerAddress.Request(username), key=username
+            self._link, m.GetPeerAddress.Response, m.GetPeerAddress.Request(username), key=username, share=True
         )
         if reply.ip == NO_ADDRESS:
             raise PeerError(f"no address for user {username}")

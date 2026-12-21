@@ -22,9 +22,9 @@ class Harness:
     """The registry of the users with everything around it"""
 
     def __init__(self, scope: TaskScope, clock: ManualClock, users: UsersConfig | None = None) -> None:
-        self.link = Link()
         self.config: UsersConfig = users if users is not None else UsersConfig()
         self.requests = RequestRegistry(clock, strict=True)
+        self.link = Link(self.requests, scope)
         self.router = Router(self.requests, strict=True)
         self.tracker = Tracker(self.link, self.requests, scope, clock)
         self.events: list[Event] = []

@@ -78,6 +78,34 @@ class TestFollowing:
         assert h.link.sent[-1] == m.RemoveUser.Request('alice')
         assert h.users.is_followed('alice')
 
+    async def test_the_server_is_asked_once_for_reasons_that_need_it(self, h: Harness):
+        h.users.follow('alice', FollowReason.WATCH)
+        h.users.follow('alice', T)
+        h.users.follow('alice', T)
+        await let_the_loop_run()
+        assert h.link.sent == [m.AddUser.Request('alice')]
+
+        h.users.unfollow('alice', T)
+        h.users.unfollow('alice', FollowReason.WATCH)
+        assert h.link.sent == [m.AddUser.Request('alice')]  # one transfer is left
+
+        h.users.unfollow('alice', T)
+        assert h.link.sent[-1] == m.RemoveUser.Request('alice')
+        assert 'alice' not in h.tracker
+
+    async def test_a_reason_that_needs_the_server_ends_the_watch_only_with_the_last(self, h: Harness):
+        h.users.follow('alice', FollowReason.ROOM)
+        h.users.follow('alice', T)
+        await let_the_loop_run()
+        h.users.follow('alice', FollowReason.WATCH)
+
+        h.users.unfollow('alice', T)
+        assert 'alice' in h.tracker
+
+        h.users.unfollow('alice', FollowReason.WATCH)
+        assert 'alice' not in h.tracker
+        assert h.users.is_followed('alice')
+
     async def test_giving_up_a_reason_that_is_not_held_is_logged(self, h: Harness, caplog: pytest.LogCaptureFixture):
         h.users.unfollow('alice', T)
 

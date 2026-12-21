@@ -4,23 +4,18 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import logging
-from typing import Protocol
 
 from .._model.config import Config, InterestsConfig
 from .._model.events import Event, RecommendationsReceived, SimilarUsersReceived, UserInterestsReceived
 from .._model.interests import Recommendation, Recommendations, SimilarUser
 from .._model.users import UserInterests
 from .._transport.connection import MessageConnection
-from .._transport.errors import ConnectionLost
-from .._transport.requests import RequestRegistry
 from .._transport.router import Router
-from .._util.coalescer import Coalescer
 from .._util.config_view import ConfigView
-from .._util.tasks import TaskScope
 from ..protocol import messages as m
 from ..protocol import primitives
 from ..protocol.primitives import MessageDataclass
-from .ask import ask
+from .ask import ServerPort, ask, send_if_connected
 from .session import SessionInfo
 
 __all__ = [
@@ -28,10 +23,6 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
-
-
-class ServerLink(Protocol):
-    def send_nowait(self, *messages: MessageDataclass) -> None: ...
 
 
 def _recommendations(
@@ -65,27 +56,18 @@ class Interests:
 
     :param config: the part of the configuration with the interests
     :param publish: gives an event to the public event bus
-    :param scope: where the requests that callers share are run
     """
 
     def __init__(
         self,
-        link: ServerLink,
-        requests: RequestRegistry,
+        link: ServerPort,
         config: ConfigView[InterestsConfig],
         publish: Callable[[Event], None],
-        scope: TaskScope,
     ) -> None:
-        self._link: ServerLink = link
-        self._requests: RequestRegistry = requests
+        self._link: ServerPort = link
         self._config: ConfigView[InterestsConfig] = config
         self._publish: Callable[[Event], None] = publish
         self._online: bool = False
-        self._items: Coalescer[str, Recommendations] = Coalescer(scope)
-        self._item_users: Coalescer[str, tuple[SimilarUser, ...]] = Coalescer(scope)
-        self._user_interests: Coalescer[str, UserInterests] = Coalescer(scope)
-        self._own: Coalescer[str, Recommendations] = Coalescer(scope)
-        self._own_users: Coalescer[str, tuple[SimilarUser, ...]] = Coalescer(scope)
 
     def register_handlers(self, router: Router) -> None:
         router.register(m.GetRecommendations.Response, self._on_recommendations, owner='interests')
@@ -121,79 +103,45 @@ class Interests:
         if not self._online or not messages:
             return
 
-        try:
-            self._link.send_nowait(*messages)
-
-        except ConnectionLost:
-            # The next session sends everything again
-            logger.debug("the interests were not sent, the server connection is gone")
+        # The next session sends everything again
+        send_if_connected(self._link, *messages, what="the interests")
 
     # Asking
 
     async def recommendations(self) -> Recommendations:
         """The recommendations for the interests that we have"""
-        return await self._own.run('', self._ask_recommendations)
-
-    async def _ask_recommendations(self) -> Recommendations:
-        reply = await ask(self._link, self._requests, m.GetRecommendations.Response, m.GetRecommendations.Request())
+        reply = await ask(self._link, m.GetRecommendations.Response, m.GetRecommendations.Request(), share=True)
         return _recommendations(reply.recommendations, reply.unrecommendations)
 
     async def global_recommendations(self) -> Recommendations:
         """The recommendations that go for all users"""
-        return await self._own.run('global', self._ask_global_recommendations)
-
-    async def _ask_global_recommendations(self) -> Recommendations:
         reply = await ask(
-            self._link, self._requests, m.GetGlobalRecommendations.Response, m.GetGlobalRecommendations.Request()
+            self._link, m.GetGlobalRecommendations.Response, m.GetGlobalRecommendations.Request(), share=True
         )
         return _recommendations(reply.recommendations, reply.unrecommendations)
 
     async def item_recommendations(self, item: str) -> Recommendations:
         """The recommendations that go with an item"""
-        return await self._items.run(item, lambda: self._ask_item_recommendations(item))
-
-    async def _ask_item_recommendations(self, item: str) -> Recommendations:
         reply = await ask(
-            self._link,
-            self._requests,
-            m.GetItemRecommendations.Response,
-            m.GetItemRecommendations.Request(item),
-            key=item,
+            self._link, m.GetItemRecommendations.Response, m.GetItemRecommendations.Request(item), key=item, share=True
         )
         return _recommendations(reply.recommendations)
 
     async def similar_users(self, item: str | None = None) -> tuple[SimilarUser, ...]:
         """The users that are like us, or the ones that like an item"""
         if item is None:
-            return await self._own_users.run('', self._ask_similar_users)
+            reply = await ask(self._link, m.GetSimilarUsers.Response, m.GetSimilarUsers.Request(), share=True)
+            return _similar_users(reply.users)
 
-        return await self._item_users.run(item, lambda: self._ask_item_similar_users(item))
-
-    async def _ask_similar_users(self) -> tuple[SimilarUser, ...]:
-        reply = await ask(self._link, self._requests, m.GetSimilarUsers.Response, m.GetSimilarUsers.Request())
-        return _similar_users(reply.users)
-
-    async def _ask_item_similar_users(self, item: str) -> tuple[SimilarUser, ...]:
-        reply = await ask(
-            self._link,
-            self._requests,
-            m.GetItemSimilarUsers.Response,
-            m.GetItemSimilarUsers.Request(item),
-            key=item,
+        item_reply = await ask(
+            self._link, m.GetItemSimilarUsers.Response, m.GetItemSimilarUsers.Request(item), key=item, share=True
         )
-        return _item_similar_users(reply.usernames)
+        return _item_similar_users(item_reply.usernames)
 
     async def get_user_interests(self, username: str) -> UserInterests:
         """What a user likes and hates"""
-        return await self._user_interests.run(username, lambda: self._ask_user_interests(username))
-
-    async def _ask_user_interests(self, username: str) -> UserInterests:
         reply = await ask(
-            self._link,
-            self._requests,
-            m.GetUserInterests.Response,
-            m.GetUserInterests.Request(username),
-            key=username,
+            self._link, m.GetUserInterests.Response, m.GetUserInterests.Request(username), key=username, share=True
         )
         return _user_interests(reply)
 
