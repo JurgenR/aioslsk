@@ -274,8 +274,6 @@ class TestStatus:
 class TestStats:
     async def test_the_stats_of_a_followed_user_are_kept(self, h: Harness, clock: ManualClock):
         h.users.follow('alice', FollowReason.WATCH)
-        updates: list[str] = []
-        h.users.stats_updated.connect(lambda name, stats: updates.append(name))
 
         await h.receive(m.GetUserStats.Response('alice', STATS))
 
@@ -283,7 +281,6 @@ class TestStats:
         assert stats is not None
         assert (stats.avg_speed, stats.uploads, stats.shared_files, stats.shared_folders) == (1000, 5, 20, 2)
         assert stats.updated_at == datetime.fromtimestamp(clock.time(), UTC)
-        assert updates == ['alice']
         assert UserStatsUpdated('alice') in h.events
 
     async def test_the_stats_of_other_users_are_ignored(self, h: Harness):
@@ -361,14 +358,13 @@ class TestWatching:
 
 class TestPrivileges:
     async def test_the_list_replaces_the_set(self, h: Harness):
-        changes: list[tuple[str, bool]] = []
-        h.users.privileges_changed.connect(lambda name, privileged: changes.append((name, privileged)))
-
         await h.receive(m.PrivilegedUsers.Response(['alice', 'bob']))
+        assert h.users.is_privileged('alice') and h.users.is_privileged('bob')
+
         await h.receive(m.PrivilegedUsers.Response(['bob', 'carol']))
 
-        assert changes == [('alice', True), ('bob', True), ('alice', False), ('carol', True)]
-        assert h.users.is_privileged('bob') and not h.users.is_privileged('alice')
+        assert not h.users.is_privileged('alice')
+        assert h.users.is_privileged('bob') and h.users.is_privileged('carol')
 
     async def test_a_user_is_added(self, h: Harness):
         await h.receive(m.AddPrivilegedUser.Response('alice'))

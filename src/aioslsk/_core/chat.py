@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
 import logging
 
 from .._model.config import UsersConfig
@@ -11,6 +10,7 @@ from .._model.enums import BlockFlag
 from .._model.events import Event, PrivateMessageReceived
 from .._transport.connection import MessageConnection
 from .._transport.router import Router
+from .._util.clock import epoch_to_datetime
 from .._util.config_view import ConfigView
 from ..protocol import messages as m
 from .ask import ServerPort, not_connected, send_if_connected
@@ -80,7 +80,7 @@ class Chat:
             PrivateMessageReceived(
                 message.username,
                 message.message,
-                datetime.fromtimestamp(message.timestamp, UTC),
+                epoch_to_datetime(message.timestamp),
                 from_server=message.username == SERVER_USERNAME,
             )
         )

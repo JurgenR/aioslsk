@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import datetime
 import logging
 from typing import Protocol
 
@@ -15,7 +15,7 @@ from ..._transport.connection import MessageConnection
 from ..._transport.errors import ConnectionLost
 from ..._transport.requests import RequestRegistry
 from ..._transport.router import Router
-from ..._util.clock import Clock
+from ..._util.clock import Clock, epoch_to_datetime
 from ..._util.coalescer import Coalescer
 from ..._util.tasks import TaskScope
 from ...protocol import messages as m
@@ -173,7 +173,7 @@ class UserService:
             self._link.send_nowait(m.GiveUserPrivileges.Request(username, days))
 
     def _now(self) -> datetime:
-        return datetime.fromtimestamp(self._clock.time(), UTC)
+        return epoch_to_datetime(self._clock.time())
 
     # What peers send
 

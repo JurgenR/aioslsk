@@ -5,14 +5,13 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import logging
-from collections.abc import Hashable
+from collections.abc import Callable, Hashable
 from typing import TypeVar
 
 from .._model.config import Credentials, NetworkConfig
 from .._model.errors import AuthenticationError
 from .._util.clock import Clock, SystemClock
 from .._util.config_view import ConfigView
-from .._util.signal import Signal
 from .._util.tasks import TaskScope
 from .._util.timers import BackgroundTask
 from ..protocol import messages as m
@@ -87,7 +86,7 @@ class ServerLink:
         scope: TaskScope,
         clock: Clock | None = None,
     ) -> None:
-        self.closed: Signal[CloseReason] = Signal('server-closed', strict=scope.strict)
+        self._on_closed: Callable[[CloseReason], None] | None = None
         self._config: ConfigView[NetworkConfig] = config
         self._router: Router = router
         self._requests: RequestRegistry = requests
@@ -101,6 +100,13 @@ class ServerLink:
         self._keepalive: BackgroundTask = BackgroundTask(
             scope, SERVER_PING_INTERVAL, self._ping, name='server-keepalive', preempt_wait=True
         )
+
+    def set_close_handler(self, handler: Callable[[CloseReason], None]) -> None:
+        """Call ``handler`` when a connection that was made ends, and not when
+        it is closed by :meth:`close`. It updates state or starts a task and
+        does not raise
+        """
+        self._on_closed = handler
 
     @property
     def connected(self) -> bool:
@@ -283,8 +289,8 @@ class ServerLink:
 
         self._finished = True
         self._requests.fail_server(connection.generation, ConnectionLost(reason, "the server connection ended"))
-        if notify:
-            self.closed.emit(reason)
+        if notify and self._on_closed is not None:
+            self._on_closed(reason)
 
     async def _ping(self) -> None:
         if self.connected:

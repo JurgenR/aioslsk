@@ -353,9 +353,7 @@ class EventBus:
         self._scope: TaskScope | None = None
         self._mro: dict[type[Event], tuple[type[Event], ...]] = {}
         self._subjects: dict[type[Event], Subject] = {}
-        self._coalescing: set[type[Event]] = set()
-        self._merges: dict[type[Event], Merge] = {}
-        self._closing: bool = False
+        self._coalescing: dict[type[Event], Merge | None] = {}
         self._runners: set[asyncio.Task[None]] = set()
         """The tasks that are calling callbacks"""
 
@@ -374,23 +372,20 @@ class EventBus:
         self._subjects[base] = subject
         self._mro.clear()
 
-    def set_coalescing(self, *event_types: type[Event]) -> None:
-        """A queued event of these classes is replaced by a newer one about
-        the same subject, for subscriptions that coalesce
-        """
-        self._coalescing.update(event_types)
+    def set_coalescing(self, event_type: type[Event], merge: Merge | None = None) -> None:
+        """A queued event of this class is replaced by a newer one about the
+        same subject, for subscriptions that coalesce
 
-    def set_merge(self, event_type: type[Event], merge: Merge) -> None:
-        """Make an event that replaces a queued one of its class the sum of
-        both, ``merge(queued, new)``, instead of only the new one. For an
-        event that carries more than one subject, such as a batch of
-        progress updates
+        :param merge: ``merge(queued, new)`` makes what replaces the queued
+            event the sum of both, instead of only the new one. For an event
+            that carries more than one subject, such as a batch of progress
+            updates
         """
-        self._merges[event_type] = merge
+        self._coalescing[event_type] = merge
 
     def merged(self, queued: Event, new: Event) -> Event:
         """What replaces ``queued`` when ``new`` takes its place"""
-        merge = self._merges.get(type(new))
+        merge = self._coalescing.get(type(new))
         return new if merge is None else merge(queued, new)
 
     def publish(self, event: Event) -> None:

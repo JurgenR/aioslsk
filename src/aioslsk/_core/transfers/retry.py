@@ -17,7 +17,8 @@ import random
 from ..._model.config import RetryPolicy
 from ..._model.enums import TransferFailure
 from ..._model.transfers import FailureInfo, RetryInfo
-from .record import epoch_to_datetime
+from ..._util.backoff import BACKOFF_JITTER, backoff
+from ..._util.clock import epoch_to_datetime
 
 __all__ = [
     'BACKOFF_JITTER',
@@ -29,11 +30,6 @@ __all__ = [
     'failure_for_reason',
     'sample_jitter',
 ]
-
-BACKOFF_JITTER: float = 0.2
-"""The delay varies by this fraction, either way"""
-BACKOFF_FACTOR: float = 2.0
-BACKOFF_MAX_DOUBLINGS: int = 32
 
 RETRIED: frozenset[TransferFailure] = frozenset({TransferFailure.CONNECTION_FAILED, TransferFailure.INTERRUPTED})
 """The failures that can pass, the others end the transfer"""
@@ -72,10 +68,9 @@ def backoff_delay(policy: RetryPolicy, failures: int, jitter: float = 0.0) -> fl
     :param jitter: the fraction that the delay is changed by, see
         :func:`sample_jitter`. The delay is never above ``max_backoff``
     """
-    maximum = policy.max_backoff.total_seconds()
-    doublings = min(max(failures - 1, 0), BACKOFF_MAX_DOUBLINGS)
-    delay = min(policy.initial_backoff.total_seconds() * BACKOFF_FACTOR**doublings, maximum)
-    return min(float(delay * (1 + jitter)), maximum)
+    return backoff(
+        policy.initial_backoff.total_seconds(), policy.max_backoff.total_seconds(), max(failures - 1, 0), jitter
+    )
 
 
 def failure_for_reason(reason: str) -> TransferFailure:

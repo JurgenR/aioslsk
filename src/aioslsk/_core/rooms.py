@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 import logging
 from types import MappingProxyType
 
@@ -30,7 +30,7 @@ from .._transport.connection import MessageConnection
 from .._transport.errors import ConnectionLost
 from .._transport.requests import RequestRegistry
 from .._transport.router import Router
-from .._util.clock import Clock
+from .._util.clock import Clock, epoch_to_datetime
 from .._util.coalescer import Coalescer
 from .._util.config_view import ConfigView
 from .._util.tasks import TaskScope
@@ -764,7 +764,7 @@ class Rooms:
         self._publish(RoomOperatorChanged(name, username, granted))
 
     def _now(self) -> datetime:
-        return datetime.fromtimestamp(self._clock.time(), UTC)
+        return epoch_to_datetime(self._clock.time())
 
 
 def _room_list(message: m.RoomList.Response) -> RoomList:

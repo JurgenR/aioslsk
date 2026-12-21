@@ -942,7 +942,9 @@ class TransferController:
         run.phase = _Phase.SENT
         # A place that came while the request was being sent is kept
         queue = record.activity.queue
-        self._service.set_queue(record, QueueInfo(QueueLocation.REMOTE, position=None if queue is None else queue.position))
+        self._service.set_queue(
+            record, QueueInfo(QueueLocation.REMOTE, position=None if queue is None else queue.position)
+        )
 
     def _forget_request(self, record: TransferRecord) -> None:
         """Nothing is known to be asked for the transfer, and a request that

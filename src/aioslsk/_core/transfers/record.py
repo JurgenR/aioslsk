@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
 from pathlib import Path
 
 from ..._model.enums import (
@@ -26,6 +25,7 @@ from ..._model.enums import (
 )
 from ..._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnapshot
 from ..._model.types import TransferId
+from ..._util.clock import epoch_to_datetime
 
 __all__ = [
     'ACTIVE',
@@ -36,7 +36,6 @@ __all__ = [
     'TransferActivity',
     'TransferData',
     'TransferRecord',
-    'epoch_to_datetime',
     'snapshot_of',
     'transition',
 ]
@@ -256,11 +255,6 @@ def _start_over(record: TransferRecord) -> None:
     data.finalisation = None
     data.local_path = None
     record.activity.bytes_transferred = 0
-
-
-def epoch_to_datetime(value: float) -> datetime:
-    """Seconds since the epoch as a moment in UTC"""
-    return datetime.fromtimestamp(value, tz=timezone.utc)
 
 
 def snapshot_of(record: TransferRecord, destination: Path | None = None) -> TransferSnapshot:

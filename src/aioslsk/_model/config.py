@@ -73,7 +73,8 @@ class Reconnect:
     """Connecting again after the connection to the server is lost
 
     The delay doubles with every attempt that fails, from ``initial_delay`` up
-    to ``max_delay``, and it varies by 20% either way
+    to ``max_delay``, and it varies by 20% either way. It is never longer
+    than ``max_delay``, also not with the variation
     """
 
     enabled: bool = True

@@ -144,7 +144,13 @@ class TestLogin:
         server, _ = mock_server
         alice = await make_peer('alice')
         closed: list[CloseReason] = []
-        alice.client._link.closed.connect(closed.append)
+        session_handler = alice.client._session.on_server_closed
+
+        def on_closed(reason: CloseReason) -> None:
+            closed.append(reason)
+            session_handler(reason)
+
+        alice.client._link.set_close_handler(on_closed)
 
         await server.disconnect_peers()
 

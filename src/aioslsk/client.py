@@ -157,8 +157,7 @@ class Client:
         # Progress of transfers is merged in the queues that coalesce, and
         # nothing about a transfer overtakes another event about transfers
         self._bus.set_subject(TransferEvent, lambda event: 'transfers')
-        self._bus.set_coalescing(TransfersProgressed)
-        self._bus.set_merge(TransfersProgressed, merge_progress)
+        self._bus.set_coalescing(TransfersProgressed, merge_progress)
         self._build()
 
     def _make_clock(self) -> Clock:
@@ -209,9 +208,7 @@ class Client:
         users_config = effective.select(lambda c: c.users)
         users_scope = self._scope.child('users')
         self._tracker: Tracker = Tracker(self._link, self._requests, users_scope, self._clock)
-        self._users: UserRegistry = UserRegistry(
-            self._tracker, users_config, self._bus.publish, self._clock, strict=self._strict
-        )
+        self._users: UserRegistry = UserRegistry(self._tracker, users_config, self._bus.publish, self._clock)
         self._user_service: UserService = UserService(
             self._users, self._link, self._pool, self._requests, self._bus.publish, users_scope, self._clock
         )
@@ -249,7 +246,7 @@ class Client:
         # order in which they end it
         self._session.participants.extend([self._users, self._interests, self._rooms])
         self._connector.set_acceptor(PeerKind.PEER, self._pool.adopt)
-        self._link.closed.connect(self._session.on_server_closed)
+        self._link.set_close_handler(self._session.on_server_closed)
         self._holder.set_hooks([self._limits, self._users, self._interests])
         self._users_api._replay_watches()  # the facade is part of the client
 
@@ -411,7 +408,7 @@ class Client:
             storage,
             self._destination_policy,
         )
-        self._users.status_changed.connect(transfers.controller.user_status_changed)
+        self._users.set_status_listener(transfers.controller.user_status_changed)
         self._connector.set_acceptor(PeerKind.FILE, transfers.controller.attempts.accept_file_connection)
         transfers.register_handlers(self._router)
         self._session.participants.append(transfers.controller)

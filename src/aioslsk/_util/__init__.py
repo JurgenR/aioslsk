@@ -1,4 +1,4 @@
-"""Leaf utilities: task scopes, the clock, waiters, signals, rate limiting
+"""Leaf utilities: task scopes, the clock, waiters, rate limiting
 
 Nothing here depends on the rest of aioslsk. This is also the only place
 where the library may use the loop's clock, ``asyncio.sleep`` or

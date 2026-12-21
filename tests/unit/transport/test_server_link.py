@@ -59,7 +59,7 @@ async def setup(server: FakeServer, clock: ManualClock, scope: TaskScope, leaks)
     config = NetworkConfig(server_host=LOCALHOST, server_port=server.port)
     link = ServerLink(ConfigView.fixed(config), router, requests, decoder, scope.child('server'), clock)
     setup = Setup(server, link, router, requests)
-    link.closed.connect(setup.closed.append)
+    link.set_close_handler(setup.closed.append)
     yield setup
     await link.close()
     await decoder.close()
