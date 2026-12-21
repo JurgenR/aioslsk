@@ -1,29 +1,36 @@
-"""The users that are followed, and their status
+"""The users that are followed, and what is known about them
 
 A user is followed for as long as there is a reason to, and the server tells
-us when the status of a followed user changes. Only what the transfers need is
-here for now: following a peer for each of its unfinished transfers
+us when the status of a followed user changes. Everything that is known about
+a followed user is kept here, so one place has the data for the users facade,
+the members of a room and the peers of transfers
 """
 
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 import enum
 import logging
-from typing import Protocol
 
-from ..._model.enums import UserStatus
+from ..._model.config import Config, UsersConfig
+from ..._model.enums import BlockFlag, UserStatus
+from ..._model.events import Event, UserStatsUpdated, UserStatusChanged, UserUnwatched, UserWatched
+from ..._model.users import UserSnapshot, UserStats
 from ..._transport.connection import MessageConnection
-from ..._transport.errors import ConnectionLost
 from ..._transport.router import Router
+from ..._util.clock import Clock, SystemClock
+from ..._util.config_view import ConfigView
 from ..._util.signal import Signal
 from ...protocol import messages as m
-from ...protocol.primitives import MessageDataclass
+from ...protocol import primitives
 from ..session import SessionInfo
+from .tracker import Tracker
 
 __all__ = [
     'FollowReason',
-    'ServerSender',
     'UserRegistry',
 ]
 
@@ -33,136 +40,296 @@ logger = logging.getLogger(__name__)
 class FollowReason(enum.Enum):
     """Why a user is followed, a user is followed while there is a reason"""
 
+    SELF = 'self'
+    """Ourselves, for as long as the session lasts"""
+    FRIEND = 'friend'
+    """The user is in the friends of the configuration"""
+    WATCH = 'watch'
+    """A watch was opened, counted for each watch"""
+    ROOM = 'room'
+    """The user is in a room that we are in, counted for each room. The server
+    tells the status of these users by itself
+    """
     TRANSFER = 'transfer'
     """An unfinished transfer with the user, counted for each transfer"""
 
 
-class ServerSender(Protocol):
-    def send_nowait(self, *messages: MessageDataclass) -> None: ...
+SERVER_REASONS: frozenset[FollowReason] = frozenset(
+    {FollowReason.SELF, FollowReason.FRIEND, FollowReason.WATCH, FollowReason.TRANSFER}
+)
+"""The reasons that need the server to be asked to tell about the user"""
+
+
+@dataclass(slots=True)
+class _Entry:
+    reasons: Counter[FollowReason] = field(default_factory=Counter)
+    status: UserStatus | None = None
+    status_updated_at: datetime | None = None
+    stats: UserStats | None = None
+    tracked: bool = False
+
+    def needs_server(self) -> bool:
+        return any(self.reasons[reason] > 0 for reason in SERVER_REASONS)
 
 
 class UserRegistry:
-    """Followed users and the last status the server told us for each
+    """Followed users and what the server told us about each
 
-    :param link: where the requests to the server go
+    :param tracker: asks the server to tell about the users that need it
+    :param config: the part of the configuration with the friends and the
+        blocked users
+    :param publish: gives an event to the public event bus
     :param strict: raise what is only logged otherwise
     """
 
-    def __init__(self, link: ServerSender, *, strict: bool = False) -> None:
-        self._link: ServerSender = link
-        self._reasons: dict[str, Counter[FollowReason]] = {}
-        self._statuses: dict[str, UserStatus | None] = {}
+    def __init__(
+        self,
+        tracker: Tracker,
+        config: ConfigView[UsersConfig],
+        publish: Callable[[Event], None],
+        clock: Clock | None = None,
+        *,
+        strict: bool = False,
+    ) -> None:
+        self._tracker: Tracker = tracker
+        self._config: ConfigView[UsersConfig] = config
+        self._publish: Callable[[Event], None] = publish
+        self._clock: Clock = clock if clock is not None else SystemClock()
+        self._entries: dict[str, _Entry] = {}
+        self._privileged: set[str] = set()
+        self._friends: set[str] = set()
+        """The friends that are followed, which lags behind the configuration
+        until the next change of it or the next session
+        """
         self._online: bool = False
+        self._username: str | None = None
         self.status_changed: Signal[[str, UserStatus | None, UserStatus | None]] = Signal(
             'users.status_changed', strict=strict
         )
         """``(username, status, previous)``. ``None`` is a status that is not
         known, which it is when the session is over
         """
+        self.stats_updated: Signal[[str, UserStats]] = Signal('users.stats_updated', strict=strict)
+        """``(username, stats)``"""
+        self.privileges_changed: Signal[[str, bool]] = Signal('users.privileges_changed', strict=strict)
+        """``(username, privileged)``"""
 
     def __len__(self) -> int:
-        return len(self._reasons)
+        return len(self._entries)
+
+    @property
+    def username(self) -> str | None:
+        """Our own name, while there is a session"""
+        return self._username
 
     def register_handlers(self, router: Router) -> None:
         router.register(m.AddUser.Response, self._on_add_user, owner='users')
         router.register(m.GetUserStatus.Response, self._on_user_status, owner='users')
+        router.register(m.GetUserStats.Response, self._on_user_stats, owner='users')
+        router.register(m.PrivilegedUsers.Response, self._on_privileged_users, owner='users')
+        router.register(m.AddPrivilegedUser.Response, self._on_add_privileged_user, owner='users')
+
+    # What is known
 
     def status(self, username: str) -> UserStatus | None:
         """The status of a followed user, ``None`` when it is not known"""
-        return self._statuses.get(username)
+        entry = self._entries.get(username)
+        return None if entry is None else entry.status
 
     def is_followed(self, username: str) -> bool:
-        return username in self._reasons
+        return username in self._entries
+
+    def is_privileged(self, username: str) -> bool:
+        return username in self._privileged
+
+    def snapshot(self, username: str) -> UserSnapshot | None:
+        """What is known about a followed user. After the session ended
+        nothing is, as the server no longer sends updates
+        """
+        entry = self._entries.get(username)
+        if entry is None or not self._online:
+            return None
+
+        config = self._config()
+        return UserSnapshot(
+            username,
+            entry.status,
+            entry.status_updated_at,
+            username in self._privileged,
+            entry.stats,
+            username in config.friends,
+            config.blocked.get(username, BlockFlag.NONE),
+            entry.reasons[FollowReason.WATCH] > 0,
+        )
+
+    # Following
 
     def follow(self, username: str, reason: FollowReason) -> None:
         """Follow a user, once more for ``reason``"""
-        reasons = self._reasons.get(username)
-        if reasons is None:
-            reasons = self._reasons[username] = Counter()
-            self._statuses[username] = None
-            self._add(username)
+        entry = self._entries.get(username)
+        if entry is None:
+            entry = self._entries[username] = _Entry()
 
-        reasons[reason] += 1
+        entry.reasons[reason] += 1
+        if reason in SERVER_REASONS and not entry.tracked:
+            entry.tracked = True
+            self._tracker.watch(username)
+
+        if reason is FollowReason.WATCH and entry.reasons[reason] == 1:
+            self._publish(UserWatched(username))
 
     def unfollow(self, username: str, reason: FollowReason) -> None:
         """Give up one reason to follow a user, the user is not followed when
         none is left
         """
-        reasons = self._reasons.get(username)
-        if reasons is None or reasons[reason] <= 0:
+        entry = self._entries.get(username)
+        if entry is None or entry.reasons[reason] <= 0:
             logger.warning("%s is not followed for %s", username, reason.name)
             return
 
-        reasons[reason] -= 1
-        if reasons[reason] == 0:
-            del reasons[reason]
+        entry.reasons[reason] -= 1
+        if entry.reasons[reason] == 0:
+            del entry.reasons[reason]
+            if reason is FollowReason.WATCH:
+                self._publish(UserUnwatched(username))
 
-        if not reasons:
-            del self._reasons[username]
-            del self._statuses[username]
-            self._remove(username)
+        if entry.tracked and not entry.needs_server():
+            entry.tracked = False
+            self._tracker.unwatch(username)
+
+        if not entry.reasons:
+            del self._entries[username]
+
+    def config_changed(self, old: Config, new: Config) -> None:
+        """The configuration changed: the friends are followed"""
+        self._sync_friends()
+
+    def _sync_friends(self) -> None:
+        wanted = set(self._config().friends)
+        for username in sorted(wanted - self._friends):
+            self._friends.add(username)
+            self.follow(username, FollowReason.FRIEND)
+
+        for username in sorted(self._friends - wanted):
+            self._friends.discard(username)
+            self.unfollow(username, FollowReason.FRIEND)
 
     # The session
 
     def session_started(self, info: SessionInfo) -> None:
         self._online = True
-        for username in self._reasons:
-            self._add(username)
+        self._username = info.username
+        if info.privileged is True:
+            self._privileged.add(info.username)
+
+        # Whoever is followed already is asked for again, then who is followed
+        # for a reason that comes with the session
+        self._tracker.session_started()
+        self.follow(info.username, FollowReason.SELF)
+        self.apply_status(info.username, UserStatus.ONLINE)
+        self._sync_friends()
 
     def session_ended(self) -> None:
         self._online = False
-        for username, previous in list(self._statuses.items()):
+        self._tracker.session_ended()
+        if self._username is not None:
+            self.unfollow(self._username, FollowReason.SELF)
+            self._username = None
+
+        self._privileged.clear()
+        for username, entry in list(self._entries.items()):
+            previous = entry.status
+            entry.status = None
+            entry.status_updated_at = None
+            entry.stats = None
             if previous is not None:
-                self._statuses[username] = None
                 self.status_changed.emit(username, None, previous)
 
     # What the server sends
 
-    def _on_add_user(self, message: m.AddUser.Response, connection: MessageConnection) -> None:
-        if message.username not in self._reasons:
+    def apply_status(self, username: str, status: UserStatus | int, privileged: bool | None = None) -> None:
+        """Take over the status of a user, nothing happens for a user that is
+        not followed
+        """
+        if privileged is not None:
+            self._set_privileged(username, privileged)
+
+        entry = self._entries.get(username)
+        if entry is None:
             return
 
-        if not message.exists:
-            self._set(message.username, UserStatus.OFFLINE)
-        elif message.status is not None:
-            self._set_value(message.username, message.status)
+        if not isinstance(status, UserStatus):
+            try:
+                status = UserStatus(status)
 
-    def _on_user_status(self, message: m.GetUserStatus.Response, connection: MessageConnection) -> None:
-        if message.username in self._reasons:
-            self._set_value(message.username, message.status)
+            except ValueError:
+                logger.warning("unknown status %d for %s", status, username)
+                return
 
-    def _set_value(self, username: str, value: int) -> None:
-        try:
-            status = UserStatus(value)
-        except ValueError:
-            logger.warning("unknown status %d for %s", value, username)
-            return
-
-        self._set(username, status)
-
-    def _set(self, username: str, status: UserStatus) -> None:
-        previous = self._statuses[username]
+        previous = entry.status
         if previous is status:
             return
 
-        self._statuses[username] = status
+        entry.status = status
+        entry.status_updated_at = self._now()
         self.status_changed.emit(username, status, previous)
+        self._publish(UserStatusChanged(username, previous))
 
-    # What goes to the server
-
-    def _add(self, username: str) -> None:
-        self._send(m.AddUser.Request(username))
-
-    def _remove(self, username: str) -> None:
-        self._send(m.RemoveUser.Request(username))
-
-    def _send(self, message: MessageDataclass) -> None:
-        if not self._online:
+    def apply_stats(self, username: str, stats: primitives.UserStats) -> None:
+        """Take over the stats of a user, nothing happens for a user that is
+        not followed
+        """
+        entry = self._entries.get(username)
+        if entry is None:
             return
 
-        try:
-            self._link.send_nowait(message)
-        except ConnectionLost:
-            # The server connection went and the session is about to end, the
-            # next session adds every followed user again
-            logger.debug("%s not sent, the server connection is gone", type(message).__qualname__)
+        entry.stats = UserStats(
+            stats.avg_speed, stats.uploads, stats.shared_file_count, stats.shared_folder_count, self._now()
+        )
+        self.stats_updated.emit(username, entry.stats)
+        self._publish(UserStatsUpdated(username))
+
+    def _on_add_user(self, message: m.AddUser.Response, connection: MessageConnection) -> None:
+        if message.username not in self._entries:
+            return
+
+        if not message.exists:
+            self.apply_status(message.username, UserStatus.OFFLINE)
+
+        else:
+            if message.status is not None:
+                self.apply_status(message.username, message.status)
+            if message.user_stats is not None:
+                self.apply_stats(message.username, message.user_stats)
+
+    def _on_user_status(self, message: m.GetUserStatus.Response, connection: MessageConnection) -> None:
+        self.apply_status(message.username, message.status, message.privileged)
+
+    def _on_user_stats(self, message: m.GetUserStats.Response, connection: MessageConnection) -> None:
+        self.apply_stats(message.username, message.user_stats)
+
+    def _on_privileged_users(self, message: m.PrivilegedUsers.Response, connection: MessageConnection) -> None:
+        users = set(message.users)
+        for username in sorted(self._privileged - users):
+            self._set_privileged(username, False)
+
+        for username in sorted(users - self._privileged):
+            self._set_privileged(username, True)
+
+    def _on_add_privileged_user(self, message: m.AddPrivilegedUser.Response, connection: MessageConnection) -> None:
+        self._set_privileged(message.username, True)
+
+    def _set_privileged(self, username: str, privileged: bool) -> None:
+        if (username in self._privileged) == privileged:
+            return
+
+        if privileged:
+            self._privileged.add(username)
+
+        else:
+            self._privileged.discard(username)
+
+        self.privileges_changed.emit(username, privileged)
+
+    def _now(self) -> datetime:
+        return datetime.fromtimestamp(self._clock.time(), UTC)

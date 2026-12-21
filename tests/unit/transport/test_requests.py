@@ -39,7 +39,7 @@ class TestKeys:
 
     def test_key_of_a_message(self):
         assert message_key(status('bob')) == 'bob'
-        assert message_key(RoomChatMessage.Response(room='r', username='u', message='hi')) == ('r', 'hi')
+        assert message_key(RoomChatMessage.Response(room='r', username='u', message='hi')) == ('r', 'u', 'hi')
         assert message_key(CheckPrivileges.Response(time_left=1)) is NO_KEY
 
 

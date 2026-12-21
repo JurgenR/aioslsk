@@ -17,13 +17,23 @@ from types import TracebackType
 from typing import ClassVar, Self
 
 from ._api.bus import EventBus, Events
+from ._api.chat import Chat as ChatApi
 from ._api.config_holder import ConfigHolder
+from ._api.interests import Interests as InterestsApi
+from ._api.rooms import Rooms as RoomsApi
 from ._api.transfers import Transfers as TransfersApi
+from ._api.users import Users as UsersApi
+from ._api.users import UsersParts
+from ._core.chat import Chat
+from ._core.interests import Interests
+from ._core.rooms import Rooms
 from ._core.session import Session
 from ._core.transfers.component import Transfers
 from ._core.transfers.progress import merge_progress
 from ._core.transfers.storage import FileSystemDownloadStorage
 from ._core.users.registry import UserRegistry
+from ._core.users.service import UserService
+from ._core.users.tracker import Tracker
 from ._model.config import Config
 from ._model.enums import ClientState, StateReason
 from ._model.errors import ClientStoppedError
@@ -129,6 +139,19 @@ class Client:
         self._store_id: str = ''
         self._owned_storage: FileSystemDownloadStorage | None = None
         self._transfers_api: TransfersApi = TransfersApi(self._current_transfers, self._is_running)
+        self._users_api: UsersApi = UsersApi(
+            lambda: UsersParts(self._users, self._user_service, self._interests),
+            self._holder.mutate_config,
+            lambda: self._holder.current,
+            self._is_running,
+        )
+        self._chat_api: ChatApi = ChatApi(lambda: self._chat, self._is_running)
+        self._rooms_api: RoomsApi = RoomsApi(
+            lambda: self._rooms, self._holder.mutate_config, lambda: self._holder.current, self._is_running
+        )
+        self._interests_api: InterestsApi = InterestsApi(
+            lambda: self._interests, self._holder.mutate_config, self._is_running
+        )
         # Progress of transfers is merged in the queues that coalesce, and
         # nothing about a transfer overtakes another event about transfers
         self._bus.set_subject(TransferEvent, lambda event: 'transfers')
@@ -181,7 +204,33 @@ class Client:
             network, self._connector, self._link, self._scope.child('listener'), self._clock
         )
         self._pool: PeerPool = PeerPool(self._connector, self._router, self._requests, self._scope.child('pool'))
-        self._users: UserRegistry = UserRegistry(self._link, strict=self._strict)
+        users_config = effective.select(lambda c: c.users)
+        users_scope = self._scope.child('users')
+        self._tracker: Tracker = Tracker(self._link, self._requests, users_scope, self._clock)
+        self._users: UserRegistry = UserRegistry(
+            self._tracker, users_config, self._bus.publish, self._clock, strict=self._strict
+        )
+        self._user_service: UserService = UserService(
+            self._users, self._link, self._pool, self._requests, self._bus.publish, users_scope, self._clock
+        )
+        self._chat: Chat = Chat(self._link, users_config, self._bus.publish)
+        self._interests: Interests = Interests(
+            self._link,
+            self._requests,
+            effective.select(lambda c: c.interests),
+            self._bus.publish,
+            self._scope.child('interests'),
+        )
+        self._rooms: Rooms = Rooms(
+            self._link,
+            self._requests,
+            self._users,
+            effective.select(lambda c: c.rooms),
+            users_config,
+            self._bus.publish,
+            self._scope.child('rooms'),
+            self._clock,
+        )
         self._session: Session = Session(
             self._link,
             self._listener,
@@ -196,10 +245,16 @@ class Client:
         self._connector.register_handlers(self._router)
         self._session.register_handlers(self._router)
         self._users.register_handlers(self._router)
-        self._session.participants.append(self._users)
+        self._user_service.register_handlers(self._router)
+        self._chat.register_handlers(self._router)
+        self._interests.register_handlers(self._router)
+        self._rooms.register_handlers(self._router)
+        # The order in which the services start their session, and the reverse
+        # order in which they end it
+        self._session.participants.extend([self._users, self._interests, self._rooms])
         self._connector.set_acceptor(PeerKind.PEER, self._pool.adopt)
         self._link.closed.connect(self._session.on_server_closed)
-        self._holder.set_hooks([self._limits])
+        self._holder.set_hooks([self._limits, self._users, self._interests])
 
     # What the application can see
 
@@ -222,6 +277,26 @@ class Client:
     def transfers(self) -> TransfersApi:
         """Downloads, and the transfers that exist"""
         return self._transfers_api
+
+    @property
+    def users(self) -> UsersApi:
+        """Who is followed and what is known about them, friends and blocking"""
+        return self._users_api
+
+    @property
+    def chat(self) -> ChatApi:
+        """Private messages"""
+        return self._chat_api
+
+    @property
+    def rooms(self) -> RoomsApi:
+        """The rooms that exist and the ones that we joined"""
+        return self._rooms_api
+
+    @property
+    def interests(self) -> InterestsApi:
+        """What we like and what the server recommends"""
+        return self._interests_api
 
     def _is_running(self) -> bool:
         return self.state not in (ClientState.STOPPED, ClientState.STOPPING)

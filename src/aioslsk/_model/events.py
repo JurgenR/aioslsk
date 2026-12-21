@@ -8,24 +8,55 @@ every event about the client itself
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
 from .config import Config
-from .enums import ClientState, StateReason, TransferState
+from .enums import ClientState, RoomLeftReason, StateReason, TransferState, UserStatus
+from .interests import Recommendations, SimilarUser
+from .rooms import RoomList
 from .transfers import TransferSnapshot
 from .types import TransferId
+from .users import UserInfo, UserInterests
 
 __all__ = [
     'AdminMessageReceived',
+    'ChatEvent',
     'ClientEvent',
     'ClientStateChanged',
     'ConfigChanged',
     'Event',
+    'FriendAdded',
+    'FriendRemoved',
+    'InterestEvent',
     'Kicked',
+    'PrivateMessageReceived',
+    'PublicChatMessageReceived',
+    'RecommendationsReceived',
+    'RoomEvent',
+    'RoomJoined',
+    'RoomLeft',
+    'RoomListUpdated',
+    'RoomMembershipChanged',
+    'RoomMessageReceived',
+    'RoomOperatorChanged',
+    'RoomTickerChanged',
+    'RoomUserJoined',
+    'RoomUserLeft',
+    'SimilarUsersReceived',
     'TransferAdded',
     'TransferEvent',
     'TransferRemoved',
     'TransferStateChanged',
     'TransfersProgressed',
+    'UserBlocked',
+    'UserEvent',
+    'UserInfoReceived',
+    'UserInterestsReceived',
+    'UserStatsUpdated',
+    'UserStatusChanged',
+    'UserUnblocked',
+    'UserUnwatched',
+    'UserWatched',
 ]
 
 
@@ -112,3 +143,222 @@ class TransferRemoved(TransferEvent):
     transfer_id: TransferId
     snapshot: TransferSnapshot
     """The transfer as it was when it was removed"""
+
+
+@dataclass(frozen=True, slots=True)
+class UserEvent(Event):
+    """Events about users"""
+
+
+@dataclass(frozen=True, slots=True)
+class UserStatusChanged(UserEvent):
+    """The status of a followed user is now another one
+
+    It does not come for the reset that follows a lost connection. The first
+    status after a reconnect has ``previous=None``
+    """
+
+    user: str
+    previous: UserStatus | None
+
+
+@dataclass(frozen=True, slots=True)
+class UserStatsUpdated(UserEvent):
+    """The stats of a followed user were replaced"""
+
+    user: str
+
+
+@dataclass(frozen=True, slots=True)
+class UserInfoReceived(UserEvent):
+    """A user answered a request for its information"""
+
+    username: str
+    info: UserInfo
+
+
+@dataclass(frozen=True, slots=True)
+class UserInterestsReceived(UserEvent):
+    """The server answered a request for the interests of a user"""
+
+    username: str
+    interests: UserInterests
+
+
+@dataclass(frozen=True, slots=True)
+class UserWatched(UserEvent):
+    """The first watch of a user was opened"""
+
+    user: str
+
+
+@dataclass(frozen=True, slots=True)
+class UserUnwatched(UserEvent):
+    """The last watch of a user was closed"""
+
+    user: str
+
+
+@dataclass(frozen=True, slots=True)
+class FriendAdded(UserEvent):
+    """A user was added to the friends of the configuration"""
+
+    user: str
+
+
+@dataclass(frozen=True, slots=True)
+class FriendRemoved(UserEvent):
+    """A user was removed from the friends of the configuration"""
+
+    user: str
+
+
+@dataclass(frozen=True, slots=True)
+class UserBlocked(UserEvent):
+    """A user was added to the blocked users of the configuration"""
+
+    user: str
+
+
+@dataclass(frozen=True, slots=True)
+class UserUnblocked(UserEvent):
+    """A user was removed from the blocked users of the configuration"""
+
+    user: str
+
+
+@dataclass(frozen=True, slots=True)
+class ChatEvent(Event):
+    """Events about private chat"""
+
+
+@dataclass(frozen=True, slots=True)
+class PrivateMessageReceived(ChatEvent):
+    """A user, or the server, sent us a private message"""
+
+    username: str
+    text: str
+    timestamp: datetime
+    from_server: bool
+    """The message came from the server itself and not from a user"""
+
+
+@dataclass(frozen=True, slots=True)
+class RoomEvent(Event):
+    """Events about rooms"""
+
+
+@dataclass(frozen=True, slots=True)
+class RoomJoined(RoomEvent):
+    """We are in the room, the snapshot of the room has its members"""
+
+    room: str
+
+
+@dataclass(frozen=True, slots=True)
+class RoomLeft(RoomEvent):
+    """We are no longer in the room"""
+
+    room: str
+    reason: RoomLeftReason
+
+
+@dataclass(frozen=True, slots=True)
+class RoomUserJoined(RoomEvent):
+    """A user entered a room that we are in"""
+
+    room: str
+    user: str
+
+
+@dataclass(frozen=True, slots=True)
+class RoomUserLeft(RoomEvent):
+    """A user left a room that we are in"""
+
+    room: str
+    user: str
+
+
+@dataclass(frozen=True, slots=True)
+class RoomMessageReceived(RoomEvent):
+    """A message in a room that we are in"""
+
+    room: str
+    user: str
+    text: str
+    timestamp: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class PublicChatMessageReceived(RoomEvent):
+    """A message of the public chat, which carries what is said in every
+    public room
+    """
+
+    room_name: str
+    user: str
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class RoomTickerChanged(RoomEvent):
+    """The ticker of a user in a room that we are in was set or removed"""
+
+    room: str
+    username: str
+    ticker: str | None
+    """``None`` when it was removed"""
+
+
+@dataclass(frozen=True, slots=True)
+class RoomMembershipChanged(RoomEvent):
+    """A user became a member of a private room, or stopped being one. The
+    user can be ourselves
+    """
+
+    room: str
+    username: str
+    granted: bool
+
+
+@dataclass(frozen=True, slots=True)
+class RoomOperatorChanged(RoomEvent):
+    """A user became an operator of a private room, or stopped being one. The
+    user can be ourselves
+    """
+
+    room: str
+    username: str
+    granted: bool
+
+
+@dataclass(frozen=True, slots=True)
+class RoomListUpdated(RoomEvent):
+    """The server sent the list of rooms"""
+
+    rooms: RoomList
+
+
+@dataclass(frozen=True, slots=True)
+class InterestEvent(Event):
+    """Events about interests and recommendations"""
+
+
+@dataclass(frozen=True, slots=True)
+class RecommendationsReceived(InterestEvent):
+    """The server answered a request for recommendations"""
+
+    recommendations: Recommendations
+    item: str | None = None
+    """The item that was asked about, when it was a request for an item"""
+    is_global: bool = False
+    """The recommendations are those of all users"""
+
+
+@dataclass(frozen=True, slots=True)
+class SimilarUsersReceived(InterestEvent):
+    """The server answered a request for similar users"""
+
+    users: tuple[SimilarUser, ...]
+    item: str | None = None
+    """The item that was asked about, when it was a request for an item"""
