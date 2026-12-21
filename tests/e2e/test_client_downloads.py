@@ -16,7 +16,7 @@ import pytest
 import pytest_asyncio
 
 from aioslsk import Client, ClientState, Config, Credentials
-from aioslsk._core.transfers.memory import MemoryDownloadStorage
+from aioslsk._core.storage.memory import MemoryDownloadStorage
 from aioslsk._model.config import DownloadConfig, NetworkConfig, RetryPolicy, TransferConfig
 from aioslsk._model.enums import PeerConnectMode, TransferFailure, TransferState
 from aioslsk.errors import ClientStoppedError, InvalidTransferOperation, TransferFailedError, TransferRemovedError

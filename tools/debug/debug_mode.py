@@ -8,6 +8,7 @@ To use:
 1. Create a settings.json file with the desired settings under ``tools/debug/``
 2. Run ``uv run python -m tools.debug.debug_mode``
 """
+
 from aioslsk.settings import Settings
 from aioslsk.client import SoulSeekClient
 from aioslsk import commands as cmds
@@ -41,7 +42,6 @@ SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 
 
 class AsyncIOInteractiveConsole(code.InteractiveConsole):
-
     def __init__(self, locals, loop):
         super().__init__(locals)
         self.compile.compiler.flags |= ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
@@ -95,7 +95,6 @@ class AsyncIOInteractiveConsole(code.InteractiveConsole):
 
 
 class REPLThread(threading.Thread):
-
     def run(self):
         try:
             banner = (
@@ -106,16 +105,12 @@ class REPLThread(threading.Thread):
                 f'{getattr(sys, "ps1", ">>> ")}import asyncio'
             )
 
-            console.interact(
-                banner=banner,
-                exitmsg='exiting asyncio REPL...')
+            console.interact(banner=banner, exitmsg='exiting asyncio REPL...')
         finally:
-            warnings.filterwarnings(
-                'ignore',
-                message=r'^coroutine .* was never awaited$',
-                category=RuntimeWarning)
+            warnings.filterwarnings('ignore', message=r'^coroutine .* was never awaited$', category=RuntimeWarning)
 
             loop.call_soon_threadsafe(loop.stop)
+
 
 #### END
 
@@ -126,32 +121,22 @@ if __name__ == '__main__':
     LOG_DIR_PATH = os.path.join(SCRIPT_DIR, 'logs')
 
     import argparse
+
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        '--cache-dir',
-        help="Optional transfer/shares cache directory"
-    )
-    parser.add_argument(
-        '--settings',
-        help="Optional path to a settings.json file",
-        default=DEFAULT_SETTINGS_FILE
-    )
+    parser.add_argument('--cache-dir', help="Optional transfer/shares cache directory")
+    parser.add_argument('--settings', help="Optional path to a settings.json file", default=DEFAULT_SETTINGS_FILE)
     parser.add_argument(
         '--log-config-preset',
         help="Use one of the provided logging files from the config/ directory",
         choices=('log_full', 'log_filter_search'),
-        default='log_full'
+        default='log_full',
     )
     parser.add_argument(
         '--log-config',
-        help=(
-            "Optional path to a JSON logging configuration file. If not set uses "
-            "the --log-config-preset option"
-        )
+        help=("Optional path to a JSON logging configuration file. If not set uses the --log-config-preset option"),
     )
 
     args = parser.parse_args()
-
 
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
@@ -176,7 +161,6 @@ if __name__ == '__main__':
 
     logging.config.dictConfig(log_config)
 
-
     # Load settings and start the client
     with open(args.settings, 'r') as fh:
         settings_dct = json.load(fh)
@@ -185,20 +169,14 @@ if __name__ == '__main__':
     client = SoulSeekClient(
         settings,
         transfer_cache=TransferShelveCache(args.cache_dir) if args.cache_dir else None,
-        shares_cache=SharesShelveCache(args.cache_dir) if args.cache_dir else None
+        shares_cache=SharesShelveCache(args.cache_dir) if args.cache_dir else None,
     )
 
     loop.run_until_complete(client.start())
     loop.run_until_complete(client.login())
 
-    repl_locals = {
-        'asyncio': asyncio,
-        'client': client,
-        'cmds': cmds
-    }
-    for key in {'__name__', '__package__',
-                '__loader__', '__spec__',
-                '__builtins__', '__file__'}:
+    repl_locals = {'asyncio': asyncio, 'client': client, 'cmds': cmds}
+    for key in {'__name__', '__package__', '__loader__', '__spec__', '__builtins__', '__file__'}:
         repl_locals[key] = locals()[key]
 
     console = AsyncIOInteractiveConsole(repl_locals, loop)

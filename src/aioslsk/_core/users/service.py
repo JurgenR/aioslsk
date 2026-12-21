@@ -20,7 +20,7 @@ from ..._util.coalescer import Coalescer
 from ..._util.tasks import TaskScope
 from ...protocol import messages as m
 from ...protocol.primitives import MessageDataclass
-from ..ask import REQUEST_TIMEOUT, ask
+from ..ask import REQUEST_TIMEOUT, ask, not_connected
 from .registry import FollowReason, UserRegistry
 
 __all__ = [
@@ -106,6 +106,10 @@ class UserService:
     def unwatch(self, username: str) -> None:
         self._users.unfollow(username, FollowReason.WATCH)
 
+    def rewatch(self, username: str) -> None:
+        """Follow a user for a watch that exists already, without waiting"""
+        self._users.follow(username, FollowReason.WATCH, announce=False)
+
     # Asking
 
     async def get_status(self, username: str) -> UserStatusInfo:
@@ -169,18 +173,26 @@ class UserService:
 
     async def _ask_info(self, username: str) -> UserInfo:
         async with self._requests.expect(m.PeerUserInfoReply.Request, peer=username) as expectation:
-            await self._pool.send(username, m.PeerUserInfoRequest.Request())
             try:
+                await self._pool.send(username, m.PeerUserInfoRequest.Request())
                 reply = await expectation.wait(PEER_REQUEST_TIMEOUT)
 
             except TimeoutError as exc:
                 raise RequestTimeoutError('PeerUserInfoRequest') from exc
 
+            except ConnectionLost as exc:
+                # The connection to the user, not the one to the server
+                raise PeerError(f"the connection to {username} was lost") from exc
+
         return to_user_info(username, reply)
 
     def give_privileges(self, username: str, days: int) -> None:
-        """Give some of our privileged days to a user"""
-        self._link.send_nowait(m.GiveUserPrivileges.Request(username, days))
+        """Give some of our privileged days to a user
+
+        :raise NotConnectedError: there is no connection to the server
+        """
+        with not_connected():
+            self._link.send_nowait(m.GiveUserPrivileges.Request(username, days))
 
     def _now(self) -> datetime:
         return datetime.fromtimestamp(self._clock.time(), UTC)

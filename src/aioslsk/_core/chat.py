@@ -16,6 +16,7 @@ from .._transport.router import Router
 from .._util.config_view import ConfigView
 from ..protocol import messages as m
 from ..protocol.primitives import MessageDataclass
+from .ask import not_connected
 
 __all__ = [
     'Chat',
@@ -53,12 +54,22 @@ class Chat:
         router.register(m.PrivateChatMessage.Response, self._on_private_message, owner='chat')
 
     async def send(self, username: str, text: str) -> None:
-        """Send a private message to a user"""
-        await self._link.send(m.PrivateChatMessage.Request(username, text))
+        """Send a private message to a user
+
+        :raise NotConnectedError: there is no connection to the server. When
+            the connection is lost while the message is written, it may or may
+            not have arrived
+        """
+        with not_connected():
+            await self._link.send(m.PrivateChatMessage.Request(username, text))
 
     async def send_many(self, usernames: Sequence[str], text: str) -> None:
-        """Send the same private message to several users"""
-        await self._link.send(m.PrivateChatMessageUsers.Request(list(usernames), text))
+        """Send the same private message to several users
+
+        :raise NotConnectedError: see :meth:`send`
+        """
+        with not_connected():
+            await self._link.send(m.PrivateChatMessageUsers.Request(list(usernames), text))
 
     def _on_private_message(self, message: m.PrivateChatMessage.Response, connection: MessageConnection) -> None:
         # The server repeats a message until it is acknowledged, also for the

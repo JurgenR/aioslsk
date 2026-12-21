@@ -67,6 +67,26 @@ class Coalescer(Generic[K, T]):
 
         return outcome
 
+    async def wait(self, key: K) -> Exception | None:
+        """Wait until the request of ``key`` is done, if there is one
+
+        A caller that only needs to know that the request ended, whatever
+        came of it. The request is not touched when the caller is cancelled
+
+        :return: what the request raised, ``None`` when there was no request,
+            when it was cancelled and when it succeeded
+        """
+        task = self._in_flight.get(key)
+        if task is None:
+            return None
+
+        await asyncio.wait([task])
+        if task.cancelled():
+            return None
+
+        outcome = task.result()
+        return outcome.error if isinstance(outcome, _Failed) else None
+
     def _forget(self, key: K, task: asyncio.Task[T | _Failed]) -> None:
         # A newer request for the key may have taken the place of this one
         if self._in_flight.get(key) is task:

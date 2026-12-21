@@ -11,12 +11,12 @@ from pathlib import Path
 import sys
 
 from aioslsk._core.transfers.destination import DestinationPlanner
-from aioslsk._core.transfers.fileops import FileOps
-from aioslsk._core.transfers.finisher import StorageFinisher
+from aioslsk._util.fileops import FileOps
+from tests.unit.core.transfers.helpers import FakeUsers, make_controller
 from aioslsk._core.transfers.record import snapshot_of
 from aioslsk._core.transfers.service import TransferService
-from aioslsk._core.transfers.storage import FileSystemDownloadStorage
-from aioslsk._model.config import DownloadConfig
+from aioslsk._core.storage.filesystem import FileSystemDownloadStorage
+from aioslsk._model.config import DownloadConfig, TransferConfig
 from aioslsk._model.enums import TransferState
 from aioslsk._store.db import Database
 from aioslsk._store.transfer_store import TransferStore
@@ -34,11 +34,18 @@ async def main(root: Path, point: str, kind: str, across: bool) -> None:
     database = Database(ConfigView.fixed(root / 'data'))
     await database.open()
     scope = TaskScope('crash-child')
-    service = TransferService(TransferStore(database), lambda event: None, SystemClock(), scope)
+    service = TransferService(TransferStore(database), lambda event: None, SystemClock(), scope, FakeUsers())
 
     ops: FileOps = CrashOps(point, kind=kind, across=across, code=CRASHED)
     storage = FileSystemDownloadStorage(view, INSTALL, ops=ops, **storage_arguments(kind))
-    finisher = StorageFinisher(service, storage, DestinationPlanner(view), view)
+    controller = make_controller(
+        service,
+        storage,
+        DestinationPlanner(view),
+        ConfigView.fixed(TransferConfig(download=config)),
+        scope,
+        SystemClock(),
+    )
 
     record = await service.add_download('alice', REMOTE)
     service.move(record, TransferState.CONNECTING)
@@ -54,7 +61,7 @@ async def main(root: Path, point: str, kind: str, across: bool) -> None:
         target = root / 'downloads' / 'track.flac'
         target.write_bytes((root / 'taken').read_bytes())
 
-    await finisher.complete(record)
+    await controller.finalise(record)
 
     # The point was never reached
     await storage.close()

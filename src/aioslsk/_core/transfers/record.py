@@ -1,12 +1,19 @@
-"""The record of a transfer and the rules for changing its state
+"""What is kept of a transfer and the rules for changing its state
 
-A record is internal and mutable, only the :class:`TransferService` changes
-it. Handles and events see a :class:`TransferSnapshot`, which is built from the
-record at the moment something is published
+A transfer keeps three kinds of data apart. The *data* is what is stored and
+its state. The *activity* is what a snapshot shows of the try in progress: the
+step, the speed, the bytes and where the transfer waits. What the controller
+and the workers hold for a transfer (tasks, connections, timers) is not data
+of the transfer, it is theirs. The record joins the data and the activity with
+the lock of the transfer. It is internal and mutable, only the
+:class:`.TransferService` changes it. Handles and events see a
+:class:`.TransferSnapshot`, which is built from the record at the moment
+something is published
 """
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,10 +28,15 @@ from ..._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnaps
 from ..._model.types import TransferId
 
 __all__ = [
+    'ACTIVE',
+    'FINISHED',
     'RECOVERABLE_COMPLETE',
     'TRANSITIONS',
     'InvalidTransition',
+    'TransferActivity',
+    'TransferData',
     'TransferRecord',
+    'epoch_to_datetime',
     'snapshot_of',
     'transition',
 ]
@@ -63,8 +75,8 @@ class InvalidTransition(Exception):
 
 
 @dataclass(slots=True, eq=False)
-class TransferRecord:
-    """Everything the library knows of one transfer
+class TransferData:
+    """What is stored of a transfer, and its state
 
     Times are seconds since the epoch. Paths are absolute
     """
@@ -76,15 +88,10 @@ class TransferRecord:
     created_at: float
     state: TransferState = S.QUEUED
     size: int | None = None
-    bytes_transferred: int = 0
-    speed: float = 0.0
-    queue: QueueInfo | None = None
     retry: RetryInfo = field(default_factory=lambda: RetryInfo(attempts=0))
     failure: FailureInfo | None = None
     started_at: float | None = None
     finished_at: float | None = None
-    step: AttemptStep | None = None
-    """The step of the try in progress, ``None`` while there is none"""
     directory_override: str | None = None
     filename_override: str | None = None
     layout_dir: str | None = None
@@ -93,25 +100,73 @@ class TransferRecord:
     """The announced size that the partial data belongs to"""
     finalisation: str | None = None
     local_path: Path | None = None
-    generation: int = 0
-    """Goes up each time the transfer starts over, so a reader can tell that
-    the data it follows is gone
+
+
+@dataclass(slots=True, eq=False)
+class TransferActivity:
+    """What a snapshot shows of the try in progress, none of it is stored"""
+
+    step: AttemptStep | None = None
+    """The step of the try in progress, ``None`` while there is none"""
+    speed: float = 0.0
+    bytes_transferred: int = 0
+    """What is known to be received. Of an unfinished transfer it is unknown
+    after a start until the storage confirms it
     """
+    queue: QueueInfo | None = None
+
+
+@dataclass(slots=True, eq=False)
+class TransferRecord:
+    """A transfer: its data, its activity and its lock
+
+    The record is what the service indexes and what a handle looks up. It is
+    not a copy: whoever holds one sees the transfer change, and ``removed``
+    tells that it is not the service's any more
+    """
+
+    data: TransferData
+    activity: TransferActivity = field(default_factory=TransferActivity)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     removed: bool = False
+    followed: bool = False
+    """The service holds a reason to follow the user for this transfer"""
 
     def __post_init__(self) -> None:
         # A transfer that is created or loaded as queued waits like one that
         # was moved there
-        if self.queue is None and self.state is S.QUEUED:
-            self.queue = _waiting_queue(self.direction)
+        if self.activity.queue is None and self.data.state is S.QUEUED:
+            self.activity.queue = _waiting_queue(self.data.direction)
 
     def __repr__(self) -> str:
-        return f"<TransferRecord {self.id} {self.direction.value} {self.state.value} {self.username!r}>"
+        record = self.data
+        return f"<TransferRecord {record.id} {record.direction.value} {record.state.value} {record.username!r}>"
+
+    @property
+    def id(self) -> TransferId:
+        return self.data.id
+
+    @property
+    def direction(self) -> TransferDirection:
+        return self.data.direction
+
+    @property
+    def username(self) -> str:
+        return self.data.username
+
+    @property
+    def remote_path(self) -> str:
+        return self.data.remote_path
+
+    @property
+    def state(self) -> TransferState:
+        return self.data.state
 
     @property
     def key(self) -> tuple[str, str, TransferDirection]:
         """What makes a transfer the same one, as a request for it sees it"""
-        return self.username, self.remote_path, self.direction
+        record = self.data
+        return record.username, record.remote_path, record.direction
 
 
 def _waiting_queue(direction: TransferDirection) -> QueueInfo:
@@ -132,7 +187,7 @@ def transition(
     Checks the table, sets the state and what goes with it (the times, the
     queue, a failure, the delay of a retry that a resume cancels), and
     returns the state it came from. Nothing is awaited and nothing is
-    published, that is up to the caller
+    published, that is up to the caller. Only the service calls it
 
     :param failure: why the transfer failed, required for ``FAILED``
     :param recovering: a recovery found the finished file of a transfer that
@@ -141,68 +196,71 @@ def transition(
     :raise InvalidTransition: the table does not allow the change, the record
         is left as it was
     """
-    previous = record.state
+    data = record.data
+    activity = record.activity
+    previous = data.state
     caught_up = recovering and to is S.COMPLETE and previous in RECOVERABLE_COMPLETE
     if to not in TRANSITIONS[previous] and not caught_up:
         raise InvalidTransition(record, to)
 
-    if previous in RESTARTABLE and record.direction is not TransferDirection.DOWNLOAD:
+    if previous in RESTARTABLE and data.direction is not TransferDirection.DOWNLOAD:
         raise InvalidTransition(record, to, "only a download can start over")
 
     if (to is S.FAILED) != (failure is not None):
         raise ValueError("a failure is given when the transfer goes to FAILED, and only then")
 
-    record.state = to
+    data.state = to
 
     if to in FINISHED:
-        record.finished_at = now
+        data.finished_at = now
     else:
-        record.finished_at = None
+        data.finished_at = None
 
     if to is S.FAILED:
-        record.failure = failure
+        data.failure = failure
     elif previous is S.FAILED:
-        record.failure = None
+        data.failure = None
 
-    if to is S.TRANSFERRING and record.started_at is None:
-        record.started_at = now
+    if to is S.TRANSFERRING and data.started_at is None:
+        data.started_at = now
 
     if to is S.QUEUED:
-        record.queue = _waiting_queue(record.direction)
+        activity.queue = _waiting_queue(data.direction)
     else:
-        record.queue = None
+        activity.queue = None
 
     if to not in ACTIVE:
-        record.step = None
-        record.speed = 0.0
+        activity.step = None
+        activity.speed = 0.0
 
     if previous in RESTARTABLE and to is S.QUEUED:
         _start_over(record)
 
-    elif previous is S.PAUSED and to is S.QUEUED and record.retry.next_attempt_at is not None:
+    elif previous is S.PAUSED and to is S.QUEUED and data.retry.next_attempt_at is not None:
         # Whoever resumes does not want to wait for the delay. It is cleared
         # here so the row and the event that follow carry the decision
-        record.retry = replace(record.retry, next_attempt_at=None)
+        data.retry = replace(data.retry, next_attempt_at=None)
 
     return previous
 
 
 def _start_over(record: TransferRecord) -> None:
     """Forget what the previous run left: the data of a restart is new"""
-    record.generation += 1
-    record.size = None
-    record.bytes_transferred = 0
-    record.started_at = None
-    record.failure = None
-    record.retry = RetryInfo(attempts=0)
-    record.incomplete_path = None
-    record.partial_size = None
-    record.finalisation = None
-    record.local_path = None
+    data = record.data
+    data.size = None
+    data.started_at = None
+    data.failure = None
+    data.retry = RetryInfo(attempts=0)
+    data.incomplete_path = None
+    data.partial_size = None
+    data.finalisation = None
+    data.local_path = None
+    record.activity.bytes_transferred = 0
 
 
-def _datetime(value: float | None) -> datetime | None:
-    return None if value is None else datetime.fromtimestamp(value, tz=timezone.utc)
+def epoch_to_datetime(value: float) -> datetime:
+    """Seconds since the epoch as a moment in UTC"""
+    return datetime.fromtimestamp(value, tz=timezone.utc)
 
 
 def snapshot_of(record: TransferRecord, destination: Path | None = None) -> TransferSnapshot:
@@ -211,25 +269,25 @@ def snapshot_of(record: TransferRecord, destination: Path | None = None) -> Tran
     :param destination: the planned final path, which the record does not
         know: it depends on the settings of the moment
     """
-    created_at = _datetime(record.created_at)
-    assert created_at is not None
+    data = record.data
+    activity = record.activity
     return TransferSnapshot(
-        id=record.id,
-        direction=record.direction,
-        username=record.username,
-        remote_path=record.remote_path,
-        state=record.state,
-        size=record.size,
-        bytes_transferred=record.bytes_transferred,
-        speed=record.speed,
+        id=data.id,
+        direction=data.direction,
+        username=data.username,
+        remote_path=data.remote_path,
+        state=data.state,
+        size=data.size,
+        bytes_transferred=activity.bytes_transferred,
+        speed=activity.speed,
         destination=destination,
-        incomplete_path=record.incomplete_path,
-        local_path=record.local_path,
-        queue=record.queue,
-        retry=record.retry,
-        failure=record.failure,
-        created_at=created_at,
-        started_at=_datetime(record.started_at),
-        finished_at=_datetime(record.finished_at),
-        connecting_step=record.step,
+        incomplete_path=data.incomplete_path,
+        local_path=data.local_path,
+        queue=activity.queue,
+        retry=data.retry,
+        failure=data.failure,
+        created_at=epoch_to_datetime(data.created_at),
+        started_at=None if data.started_at is None else epoch_to_datetime(data.started_at),
+        finished_at=None if data.finished_at is None else epoch_to_datetime(data.finished_at),
+        connecting_step=activity.step,
     )

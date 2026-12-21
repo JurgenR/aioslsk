@@ -36,7 +36,7 @@ class Destination:
     """
 
     directory: StrPath
-    """Relative to the download directory, or absolute"""
+    """Relative to the download directory"""
     filename: str | None = None
     """One name without a separator, ``None`` keeps the remote name"""
 

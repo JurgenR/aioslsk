@@ -48,6 +48,21 @@ class RequestTimeoutError(AioSlskError):
         self.request: str = request
 
 
+class NotConnectedError(AioSlskError):
+    """There is no connection to the server
+
+    It is raised when the server could not be reached by :meth:`.Client.start`,
+    for a request made while the client is ``RECONNECTING``, and for a request
+    whose connection was lost while it waited for the answer. The client
+    connects again by itself, retry when it is ``READY``
+
+    The server may or may not have received a request that was lost while it
+    waited. A message that was not acknowledged may have been delivered, and
+    a change that was not acknowledged may have been made. The cause is kept as
+    ``__cause__``
+    """
+
+
 class ServerRefusedError(AioSlskError):
     """The server refused what was asked, and said why"""
 

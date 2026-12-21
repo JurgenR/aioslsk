@@ -4,21 +4,27 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import random
 from dataclasses import replace
 from pathlib import Path
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from aioslsk._core.transfers.fileops import FileOps
-from aioslsk._core.transfers.record import TransferRecord
+from aioslsk._util.fileops import FileOps
+from aioslsk._core.transfers.controller import TransferController
+from aioslsk._core.transfers.progress import ProgressReporter
+from aioslsk._core.transfers.record import TransferData, TransferRecord
 from aioslsk._core.transfers.service import TransferService
-from aioslsk._model.enums import TransferDirection, TransferState
+from aioslsk._model.enums import AttemptStep, TransferDirection, TransferState, UserStatus
 from aioslsk._model.storage import PartialWriter
 from aioslsk._model.transfers import TransferSnapshot
 from aioslsk._model.types import TransferId
 from aioslsk._store.transfer_store import StoredTransfer, TransferStore
 from aioslsk._transport.errors import ConnectionLost
+from aioslsk._transport.requests import RequestRegistry
+from aioslsk._util.config_view import ConfigView
 from aioslsk._transport.types import CloseReason
+from aioslsk.protocol import messages as m
 
 
 class MemoryStore:
@@ -167,7 +173,7 @@ class Finisher:
         if self.error is not None:
             raise self.error
         self.states_seen.append(record.state)
-        record.local_path = Path(f'/downloads/{record.id}')
+        record.data.local_path = Path(f'/downloads/{record.id}')
         self._service.move(record, TransferState.COMPLETE)
         self.completed.append(record.id)
 
@@ -247,12 +253,133 @@ def make_record(
     incomplete_path: Path | None = None,
     username: str = 'alice',
 ) -> TransferRecord:
-    record = TransferRecord(
+    data = TransferData(
         id=TransferId(transfer_id),
         direction=TransferDirection.DOWNLOAD,
         username=username,
         remote_path=remote_path,
         created_at=0.0,
     )
-    record.incomplete_path = incomplete_path
-    return record
+    data.incomplete_path = incomplete_path
+    return TransferRecord(data)
+
+
+class FakeUsers:
+    """The users as the transfers see them: a status each, and who follows"""
+
+    def __init__(self) -> None:
+        self.statuses: dict[str, UserStatus | None] = {}
+        self.followed: dict[str, int] = {}
+
+    def status(self, username: str) -> UserStatus | None:
+        return self.statuses.get(username)
+
+    def follow(self, username: str, reason: object) -> None:
+        self.followed[username] = self.followed.get(username, 0) + 1
+
+    def unfollow(self, username: str, reason: object) -> None:
+        self.followed[username] -= 1
+        if self.followed[username] == 0:
+            del self.followed[username]
+
+
+class FakePeers:
+    """Where the messages to peers go"""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, object]] = []
+        self.error: Exception | None = None
+        self.hold: asyncio.Event | None = None
+
+    async def send(self, username: str, *messages: object) -> None:
+        if self.hold is not None:
+            await self.hold.wait()
+
+        if self.error is not None:
+            raise self.error
+
+        self.sent.extend((username, message) for message in messages)
+
+    def asked(self, username: str = 'alice') -> int:
+        return sum(
+            1 for user, message in self.sent if user == username and isinstance(message, m.PeerTransferQueue.Request)
+        )
+
+
+class NoJitter(random.Random):
+    """A delay is the one that the policy says"""
+
+    def uniform(self, a: float, b: float) -> float:
+        return 0.0
+
+
+class Hooks:
+    """What an attempt needs of the controller, without any decision"""
+
+    def __init__(self, service: TransferService, finisher: Finisher) -> None:
+        self.service = service
+        self.finisher = finisher
+        self.ended: list[tuple[TransferRecord, Any]] = []
+
+    def attempt_transferring(self, attempt: Any) -> None:
+        self.service.move(attempt.transfer, TransferState.TRANSFERRING, step=AttemptStep.TRANSFERRING)
+
+    async def finalise(self, record: TransferRecord) -> None:
+        await self.finisher.complete(record)
+
+    def attempt_finished(self, attempt: Any, outcome: Any) -> None:
+        self.ended.append((attempt.transfer, outcome))
+
+
+def start_download(registry: Any, service: Any, record: TransferRecord, ticket: int, size: int, connection: Any) -> Any:
+    """What the controller does with an offer that it accepts"""
+    attempt = registry.reserve(record, ticket, size, connection)
+    if attempt is None:
+        return None
+
+    registry.launch(attempt)
+    service.move(record, TransferState.CONNECTING, step=AttemptStep.NEGOTIATING)
+    return attempt
+
+
+class RecordingController(TransferController):
+    """A controller that keeps how the attempts ended"""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.ended: list[tuple[TransferRecord, Any]] = []
+
+    def attempt_finished(self, attempt: Any, outcome: Any) -> None:
+        self.ended.append((attempt.transfer, outcome))
+        super().attempt_finished(attempt, outcome)
+
+
+def make_controller(
+    service: TransferService,
+    storage: Any,
+    planner: Any,
+    config: Any,
+    scope: Any,
+    clock: Any,
+    *,
+    users: Any = None,
+    peers: Any = None,
+    requests: Any = None,
+    **limits: Any,
+) -> RecordingController:
+    """A controller around parts that a test brings, with the rest at hand"""
+    progress = ProgressReporter(service, lambda event: None, ConfigView.fixed(1.0), scope, clock)
+    return RecordingController(
+        service,
+        storage,
+        planner,
+        config,
+        FakeUsers() if users is None else users,
+        FakePeers() if peers is None else peers,
+        RequestRegistry(clock, strict=True) if requests is None else requests,
+        progress,
+        scope,
+        clock,
+        rng=NoJitter(),
+        **limits,
+    )

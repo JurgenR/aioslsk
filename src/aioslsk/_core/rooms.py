@@ -38,7 +38,7 @@ from .._util.tasks import TaskScope
 from .._util.waiters import wait_first
 from ..protocol import messages as m
 from ..protocol.primitives import MessageDataclass
-from .ask import REQUEST_TIMEOUT, ask
+from .ask import REQUEST_TIMEOUT, ask, not_connected
 from .session import SessionInfo
 from .users.registry import FollowReason, UserRegistry
 
@@ -263,7 +263,14 @@ class Rooms:
         :raise RoomJoinError: the server did not allow it, or a join of the
             same room with other privacy is in progress
         :raise RequestTimeoutError: the server did not answer
+        :raise NotConnectedError: there is no connection to the server, or it
+            was lost while waiting. The room may have been joined
         """
+        # A room that is being left is left first: the order of the calls is
+        # the order of the outcome
+        while name in self._leaves:
+            await self._leaves.wait(name)
+
         room = self._rooms.get(name)
         if room is not None and room.joined:
             return self._snapshot(room)
@@ -281,12 +288,13 @@ class Rooms:
             self._requests.expect(m.JoinRoom.Response, key=name) as joined,
             self._requests.expect(m.CannotCreateRoom.Response, key=name) as refused,
         ):
-            self._link.send_nowait(m.JoinRoom.Request(name, private))
-            try:
-                winner, _ = await wait_first(joined.expectation, refused.expectation, timeout=REQUEST_TIMEOUT)
+            with not_connected():
+                self._link.send_nowait(m.JoinRoom.Request(name, private))
+                try:
+                    winner, _ = await wait_first(joined.expectation, refused.expectation, timeout=REQUEST_TIMEOUT)
 
-            except TimeoutError as exc:
-                raise RequestTimeoutError('JoinRoom') from exc
+                except TimeoutError as exc:
+                    raise RequestTimeoutError('JoinRoom') from exc
 
         if winner is refused.expectation:
             raise RoomJoinError(name)
@@ -299,13 +307,44 @@ class Rooms:
         return self._snapshot(room)
 
     async def leave(self, name: str) -> None:
-        """Leave a room, it is not joined again after a reconnect"""
+        """Leave a room, it is not joined again after a reconnect unless it is
+        one of the rooms to join of the settings (``auto_join``)
+
+        A join of the room that is in progress is waited for first, its
+        outcome is not the concern of the caller. A join that was not
+        answered may still join the room, so the server is told to leave it
+        in any case. Join and leave of one room do not overtake each other
+
+        :raise RequestTimeoutError: the server did not answer
+        :raise NotConnectedError: there is no connection to the server, or it
+            was lost while waiting. The room may have been left
+        """
         self._rejoin.pop(name, None)
         room = self._rooms.get(name)
-        if room is None or not room.joined:
+        if (room is None or not room.joined) and not self._joining(name):
             return
 
-        await self._leaves.run(name, lambda: self._leave(name))
+        await self._leaves.run(name, lambda: self._leave_when_joined(name))
+
+    def _joining(self, name: str) -> bool:
+        return (name, False) in self._joins or (name, True) in self._joins
+
+    async def _leave_when_joined(self, name: str) -> None:
+        unanswered = False
+        for private in (False, True):
+            error = await self._joins.wait((name, private))
+            unanswered = unanswered or isinstance(error, RequestTimeoutError)
+
+        # The join put it back
+        self._rejoin.pop(name, None)
+        room = self._rooms.get(name)
+        if room is not None and room.joined:
+            await self._leave(name)
+
+        elif unanswered:
+            # The answer to the join may still come: the server answers in
+            # order, so the room is left when the last answer is in
+            self._send(m.LeaveRoom.Request(name))
 
     async def _leave(self, name: str) -> None:
         await ask(self._link, self._requests, m.LeaveRoom.Response, m.LeaveRoom.Request(name), key=name)
@@ -333,7 +372,9 @@ class Rooms:
         """
         self._require_joined(name)
         if not text:
-            await self._link.send(m.SetRoomTicker.Request(name, ''))
+            with not_connected():
+                await self._link.send(m.SetRoomTicker.Request(name, ''))
+
             return
 
         await ask(
@@ -396,7 +437,8 @@ class Rooms:
 
     async def drop_ownership(self, name: str) -> None:
         """Give up a private room that we own, which removes its members"""
-        await self._link.send(m.PrivateRoomDropOwnership.Request(name))
+        with not_connected():
+            await self._link.send(m.PrivateRoomDropOwnership.Request(name))
 
     async def set_public_chat(self, enabled: bool) -> None:
         """Receive what is said in every public room, as
@@ -404,7 +446,8 @@ class Rooms:
         reconnect
         """
         self._public_chat = enabled
-        await self._link.send(m.EnablePublicChat.Request() if enabled else m.DisablePublicChat.Request())
+        with not_connected():
+            await self._link.send(m.EnablePublicChat.Request() if enabled else m.DisablePublicChat.Request())
 
     async def set_private_room_invites(self, enabled: bool) -> None:
         """Whether others can make us a member of their private rooms. The

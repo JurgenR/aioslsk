@@ -24,6 +24,7 @@ from aioslsk._model.errors import (
     AuthenticationError,
     ClientStoppedError,
     DataDirLockedError,
+    NotConnectedError,
     StoreError,
     StoreVersionError,
 )
@@ -309,7 +310,7 @@ class TestStartFailing:
     async def test_a_server_that_cannot_be_reached(self, make_client):
         alice = make_client(port=free_port())
 
-        with pytest.raises(ConnectionLost):
+        with pytest.raises(NotConnectedError):
             await alice.client.start()
 
         assert alice.client.state is S.STOPPED
@@ -354,7 +355,7 @@ class TestStartFailing:
     async def test_a_failed_start_can_be_tried_again(self, mock_server, make_client):
         _, server_port = mock_server
         alice = make_client(port=free_port())
-        with pytest.raises(ConnectionLost):
+        with pytest.raises(NotConnectedError):
             await alice.client.start()
 
         await alice.client.update_config(
@@ -440,6 +441,21 @@ class TestReconnect:
 
         assert await alice.delivered() == [(S.CONNECTING, None), (S.LOGGING_IN, None), (S.READY, None)]
 
+    async def test_connect_to_a_server_that_is_gone_is_not_connected(self, mock_server, make_client):
+        server, port = mock_server
+        alice = make_client(reconnect=Reconnect(enabled=False))
+        await alice.client.start()
+        await drop(server, 'alice')
+        await alice.wait_for_state(S.DISCONNECTED)
+        server.connections[port].close()
+        await server.disconnect()
+
+        with pytest.raises(NotConnectedError) as raised:
+            await alice.client.connect()
+
+        assert isinstance(raised.value.__cause__, ConnectionLost)
+        assert alice.client.state is S.DISCONNECTED
+
     async def test_a_peer_can_still_connect_while_disconnected(self, mock_server, make_client):
         from aioslsk._transport.types import PeerKind
 
@@ -486,10 +502,11 @@ class TestRefused:
         try:
             alice = make_client(port=port)
 
-            with pytest.raises(ConnectionLost) as raised:
+            with pytest.raises(NotConnectedError) as raised:
                 await alice.client.start()
 
-            assert raised.value.reason is CloseReason.EOF
+            assert isinstance(raised.value.__cause__, ConnectionLost)
+            assert raised.value.__cause__.reason is CloseReason.EOF
             assert alice.client.state is S.STOPPED
         finally:
             refusing.close()
@@ -1034,7 +1051,7 @@ class TestCancellingManualSteps:
 
             await alice.client.stop()
 
-            with pytest.raises((ConnectionLost, ClientStoppedError)):
+            with pytest.raises((NotConnectedError, ClientStoppedError)):
                 await task
             assert alice.client.state is S.STOPPED
         finally:
@@ -1215,7 +1232,7 @@ class TestOverlappingOperations:
     ALLOWED = (
         RuntimeError,
         ClientStoppedError,
-        ConnectionLost,
+        NotConnectedError,
         AuthenticationError,
         ListenError,
         asyncio.CancelledError,
@@ -1352,7 +1369,7 @@ class TestDataDirectory:
     async def test_a_failed_start_leaves_no_database_open(self, make_client, tmp_path: Path):
         alice = make_client(data_dir=tmp_path, port=free_port())  # nothing listens there
 
-        with pytest.raises(ConnectionLost):
+        with pytest.raises(NotConnectedError):
             await alice.client.start()
 
         assert alice.client.state is S.STOPPED

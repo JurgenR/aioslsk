@@ -7,6 +7,7 @@ import pytest
 from aioslsk._core.chat import Chat
 from aioslsk._model.config import UsersConfig
 from aioslsk._model.enums import BlockFlag
+from aioslsk._model.errors import NotConnectedError
 from aioslsk._model.events import Event, PrivateMessageReceived
 from aioslsk._transport.errors import ConnectionLost
 from aioslsk._util.clock import ManualClock
@@ -86,5 +87,13 @@ class TestSending:
     async def test_sending_without_a_connection_fails(self, h: Harness):
         h.wire.link.fail = True
 
-        with pytest.raises(ConnectionLost):
+        with pytest.raises(NotConnectedError) as raised:
             await h.chat.send('alice', 'hi')
+
+        assert isinstance(raised.value.__cause__, ConnectionLost)
+
+    async def test_sending_to_several_users_without_a_connection_fails(self, h: Harness):
+        h.wire.link.fail = True
+
+        with pytest.raises(NotConnectedError):
+            await h.chat.send_many(['alice', 'bob'], 'hi')

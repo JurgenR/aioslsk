@@ -68,19 +68,36 @@ class Interests:
         """The recommendations for our interests
 
         :raise RequestTimeoutError: the server did not answer
+        :raise NotConnectedError: there is no connection to the server, or it
+            was lost while the request waited. The server may have received it
         """
         return await self._interests().recommendations()
 
     async def global_recommendations(self) -> Recommendations:
-        """The recommendations that go for all users"""
+        """The recommendations that go for all users
+
+        :raise RequestTimeoutError: the server did not answer
+        :raise NotConnectedError: there is no connection to the server, or it
+            was lost while the request waited. The server may have received it
+        """
         return await self._interests().global_recommendations()
 
     async def item_recommendations(self, item: str) -> Recommendations:
-        """The recommendations that go with an item"""
+        """The recommendations that go with an item
+
+        :raise RequestTimeoutError: the server did not answer
+        :raise NotConnectedError: there is no connection to the server, or it
+            was lost while the request waited. The server may have received it
+        """
         return await self._interests().item_recommendations(item)
 
     async def similar_users(self, item: str | None = None) -> tuple[SimilarUser, ...]:
-        """The users that are like us, or the ones that like an item"""
+        """The users that are like us, or the ones that like an item
+
+        :raise RequestTimeoutError: the server did not answer
+        :raise NotConnectedError: there is no connection to the server, or it
+            was lost while the request waited. The server may have received it
+        """
         return await self._interests().similar_users(item)
 
 

@@ -2,23 +2,26 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 import pytest_asyncio
 
-from aioslsk._core.transfers.record import InvalidTransition, TransferRecord
+from aioslsk._core.transfers.record import InvalidTransition, TransferData, TransferRecord
 from aioslsk._core.transfers.service import StaleTransferError, TransferService, from_stored, to_stored
 from aioslsk._model.enums import TransferDirection, TransferFailure, TransferState
 from aioslsk._model.errors import StoreError
 from aioslsk._model.events import Event, TransferAdded, TransferRemoved, TransferStateChanged
-from aioslsk._model.transfers import FailureInfo
+from aioslsk._model.transfers import FailureInfo, RetryInfo
 from aioslsk._model.types import TransferId
 from aioslsk._store.db import Database
 from aioslsk._store.transfer_store import MAX_INTEGER, StoredTransfer, TransferStore
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
 from aioslsk._util.tasks import ScopeClosedError, TaskScope
+from tests.unit.core.transfers.helpers import FakeUsers
 from tests.waiting import let_the_loop_run
 
 S = TransferState
@@ -40,17 +43,14 @@ def store(database: Database) -> TransferStore:
 
 
 class Harness:
-    """A service with its events and the signals it emits"""
+    """A service with its events"""
 
     def __init__(self, store: TransferStore, clock: ManualClock, scope: TaskScope) -> None:
         self.events: list[Event] = []
-        self.changes: list[tuple[int, TransferState, TransferState]] = []
-        self.removals: list[int] = []
         # What the state of the record was when each event arrived (R5)
         self.seen: list[TransferState] = []
-        self.service = TransferService(store, self._publish, clock, scope, strict=True)
-        self.service.changed.connect(lambda record, previous: self.changes.append((record.id, previous, record.state)))
-        self.service.removed.connect(lambda record: self.removals.append(record.id))
+        self.users = FakeUsers()
+        self.service = TransferService(store, self._publish, clock, scope, self.users)
 
     def _publish(self, event: Event) -> None:
         self.events.append(event)
@@ -87,7 +87,6 @@ class TestAddDownload:
 
     async def test_it_is_announced_after_it_exists(self, harness: Harness) -> None:
         seen: list[bool] = []
-        harness.service.changed.connect(lambda *_: None)
 
         def publish(event: Event) -> None:
             assert isinstance(event, TransferAdded)
@@ -114,7 +113,7 @@ class TestAddDownload:
         second = await harness.service.add_download('alice', FILE, layout_dir='two')
 
         assert second is first
-        assert (second.state, second.layout_dir) == (S.CONNECTING, 'one')
+        assert (second.state, second.data.layout_dir) == (S.CONNECTING, 'one')
         assert len([e for e in harness.events if isinstance(e, TransferAdded)]) == 1
 
     async def test_another_user_or_file_is_another_transfer(self, harness: Harness) -> None:
@@ -248,7 +247,6 @@ class TestRemovedRecords:
         await store.flush()
         assert removed.state is S.QUEUED
         assert harness.events == []
-        assert harness.changes == []
         assert await stored_rows(store) == {}
 
     async def test_it_cannot_be_saved(self, harness: Harness, store: TransferStore, removed: TransferRecord):
@@ -264,7 +262,7 @@ class TestRemovedRecords:
         with pytest.raises(StaleTransferError):
             harness.service.set_size(removed, 10)
 
-        assert removed.size is None
+        assert removed.data.size is None
 
     async def test_removing_it_again_is_nothing(self, harness: Harness, removed: TransferRecord):
         harness.service.remove(removed)
@@ -288,7 +286,7 @@ class TestRemovedRecords:
         self, harness: Harness, store: TransferStore
     ):
         record = await harness.service.add_download('alice', FILE)
-        record.partial_size = 5
+        record.data.partial_size = 5
         writing = asyncio.ensure_future(harness.service.save_durable(record))
         await asyncio.sleep(0)
         harness.service.remove(record)
@@ -305,21 +303,21 @@ class TestSizes:
 
         harness.service.set_size(record, MAX_INTEGER)
 
-        assert record.size == MAX_INTEGER
+        assert record.data.size == MAX_INTEGER
 
     @pytest.mark.parametrize('size', [-1, MAX_INTEGER + 1, 2**64 - 1])
     async def test_a_size_that_is_not_stored_is_refused(self, harness: Harness, size: int) -> None:
         record = await harness.service.add_download('alice', FILE)
-        record.size = 5
+        record.data.size = 5
 
         with pytest.raises(ValueError, match='cannot be stored'):
             harness.service.set_size(record, size)
 
-        assert record.size == 5
+        assert record.data.size == 5
 
     async def test_a_refused_move_leaves_everything_as_it_was(self, harness: Harness, store: TransferStore) -> None:
         record = await harness.service.add_download('alice', FILE)
-        record.size = 2**63  # got in without the check
+        record.data.size = 2**63  # got in without the check
         events = len(harness.events)
 
         with pytest.raises(ValueError):
@@ -327,7 +325,6 @@ class TestSizes:
 
         assert record.state is S.QUEUED
         assert len(harness.events) == events
-        assert harness.changes == []
         assert (await stored_rows(store))[record.id].state is S.QUEUED
 
 
@@ -392,16 +389,6 @@ class TestMove:
 
         assert harness.seen == [S.CONNECTING, S.TRANSFERRING]
 
-    async def test_the_others_are_told_after_the_event(self, harness: Harness) -> None:
-        record = await harness.service.add_download('alice', FILE)
-        order: list[str] = []
-        harness.service._publish = lambda event: order.append('event')
-        harness.service.changed.connect(lambda *_: order.append('signal'))
-
-        harness.service.move(record, S.CONNECTING)
-
-        assert order == ['event', 'signal']
-
     async def test_a_refused_change_does_nothing(self, harness: Harness, store: TransferStore) -> None:
         record = await harness.service.add_download('alice', FILE)
         events = len(harness.events)
@@ -411,7 +398,6 @@ class TestMove:
 
         assert record.state is S.QUEUED
         assert len(harness.events) == events
-        assert harness.changes == []
         assert (await stored_rows(store))[record.id].state is S.QUEUED
 
     async def test_a_failure_is_stored(self, harness: Harness, store: TransferStore) -> None:
@@ -433,8 +419,8 @@ class TestMove:
 
         harness.service.move(record, S.ABORTED)
 
-        assert record.finished_at == clock.time()
-        assert record.created_at == clock.time() - 30
+        assert record.data.finished_at == clock.time()
+        assert record.data.created_at == clock.time() - 30
 
     async def test_the_latest_state_wins_in_the_store(self, harness: Harness, store: TransferStore) -> None:
         record = await harness.service.add_download('alice', FILE)
@@ -446,9 +432,9 @@ class TestMove:
 
     async def test_saving_stores_what_is_not_the_state(self, harness: Harness, store: TransferStore) -> None:
         record = await harness.service.add_download('alice', FILE)
-        record.size = 5000
-        record.partial_size = 5000
-        record.incomplete_path = Path('/data/.incomplete/x')
+        record.data.size = 5000
+        record.data.partial_size = 5000
+        record.data.incomplete_path = Path('/data/.incomplete/x')
 
         harness.service.save(record)
 
@@ -457,7 +443,7 @@ class TestMove:
 
     async def test_a_durable_save_returns_when_it_is_stored(self, harness: Harness, store: TransferStore) -> None:
         record = await harness.service.add_download('alice', FILE)
-        record.partial_size = 10
+        record.data.partial_size = 10
 
         await harness.service.save_durable(record)
 
@@ -471,14 +457,13 @@ class TestRemove:
         self, harness: Harness, store: TransferStore, state: TransferState
     ) -> None:
         record = await harness.service.add_download('alice', FILE)
-        record.state = state
+        record.data.state = state
 
         harness.service.remove(record)
 
         assert record.removed
         assert len(harness.service) == 0
         assert harness.service.find('alice', FILE, TransferDirection.DOWNLOAD) is None
-        assert harness.removals == [record.id]
         assert await stored_rows(store) == {}
         event = harness.events[-1]
         assert isinstance(event, TransferRemoved)
@@ -492,7 +477,6 @@ class TestRemove:
         harness.service.remove(record)
 
         assert len(harness.events) == events
-        assert harness.removals == [record.id]
 
     async def test_the_same_file_can_be_asked_for_after_the_removal(self, harness: Harness) -> None:
         first = await harness.service.add_download('alice', FILE)
@@ -536,9 +520,9 @@ class TestLoad:
         self, harness: Harness, store: TransferStore, clock: ManualClock, scope: TaskScope
     ) -> None:
         record = await harness.service.add_download('alice', FILE, layout_dir='alice')
-        record.size = 900
-        record.partial_size = 900
-        record.incomplete_path = Path('/data/.incomplete/x')
+        record.data.size = 900
+        record.data.partial_size = 900
+        record.data.incomplete_path = Path('/data/.incomplete/x')
         harness.service.move(record, S.FAILED, FAILURE)
         await store.flush()
 
@@ -547,10 +531,10 @@ class TestLoad:
 
         loaded = again.service.get(record.id)
         assert loaded is not None and loaded is not record
-        assert (loaded.state, loaded.size, loaded.partial_size) == (S.FAILED, 900, 900)
-        assert loaded.incomplete_path == Path('/data/.incomplete/x')
-        assert loaded.failure == FAILURE
-        assert loaded.layout_dir == 'alice'
+        assert (loaded.state, loaded.data.size, loaded.data.partial_size) == (S.FAILED, 900, 900)
+        assert loaded.data.incomplete_path == Path('/data/.incomplete/x')
+        assert loaded.data.failure == FAILURE
+        assert loaded.data.layout_dir == 'alice'
         assert again.service.find('alice', FILE, TransferDirection.DOWNLOAD) is loaded
 
     async def test_loading_announces_nothing(
@@ -580,7 +564,7 @@ class TestLoad:
         loaded = again.service.get(record.id)
         assert loaded is not None
         assert loaded.state is S.QUEUED
-        assert loaded.queue is not None
+        assert loaded.activity.queue is not None
         await store.flush()
         assert (await stored_rows(store))[record.id].state is S.QUEUED
 
@@ -589,7 +573,7 @@ class TestLoad:
         self, harness: Harness, store: TransferStore, clock: ManualClock, scope: TaskScope, state: TransferState
     ) -> None:
         record = await harness.service.add_download('alice', FILE)
-        record.state = state
+        record.data.state = state
         harness.service.save(record)
         await store.flush()
 
@@ -616,63 +600,115 @@ class TestLoad:
         assert 'same file' in caplog.text
 
 
-def test_a_complete_transfer_has_received_all_of_it_after_the_trip_through_a_row() -> None:
-    row = to_stored(
-        TransferRecord(
-            id=TransferId(3),
-            direction=TransferDirection.DOWNLOAD,
-            username='alice',
-            remote_path=FILE,
-            created_at=1000.0,
-            state=S.COMPLETE,
-            size=300,
-            bytes_transferred=300,
-            local_path=Path('/c/d'),
-        )
-    )
+def stored_data(**changes: Any) -> TransferData:
+    fields: dict[str, Any] = {
+        'id': TransferId(3),
+        'direction': TransferDirection.DOWNLOAD,
+        'username': 'alice',
+        'remote_path': FILE,
+        'created_at': 1000.0,
+    }
+    fields.update(changes)
+    return TransferData(**fields)
 
-    assert from_stored(row).bytes_transferred == 300
+
+def test_a_complete_transfer_has_received_all_of_it_after_the_trip_through_a_row() -> None:
+    row = to_stored(stored_data(state=S.COMPLETE, size=300, local_path=Path('/c/d')))
+
+    assert from_stored(row).activity.bytes_transferred == 300
 
 
 def test_what_is_not_over_has_no_count_after_the_trip_through_a_row() -> None:
-    row = to_stored(
-        TransferRecord(
-            id=TransferId(3),
-            direction=TransferDirection.DOWNLOAD,
-            username='alice',
-            remote_path=FILE,
-            created_at=1000.0,
-            state=S.PAUSED,
-            size=300,
-            bytes_transferred=120,
-        )
-    )
+    row = to_stored(stored_data(state=S.PAUSED, size=300))
 
-    assert from_stored(row).bytes_transferred == 0
+    assert from_stored(row).activity.bytes_transferred == 0
 
 
 def test_a_record_survives_the_trip_through_a_row() -> None:
-    record = TransferRecord(
-        id=TransferId(3),
-        direction=TransferDirection.DOWNLOAD,
-        username='alice',
-        remote_path=FILE,
-        created_at=1000.0,
+    data = stored_data(
         state=S.FAILED,
         size=10,
         failure=FAILURE,
+        retry=RetryInfo(attempts=2, next_attempt_at=datetime(2026, 1, 1, tzinfo=timezone.utc)),
         started_at=1100.0,
         finished_at=1200.0,
         incomplete_path=Path('/a/b'),
         partial_size=10,
         finalisation='{"x": 1}',
         local_path=Path('/c/d'),
+        layout_dir='album',
+        directory_override='d',
+        filename_override='f',
     )
 
-    again = from_stored(to_stored(record))
+    again = from_stored(to_stored(data)).data
 
-    for name in record.__slots__:
-        assert getattr(again, name) == getattr(record, name), name
+    for name in TransferData.__slots__:
+        assert getattr(again, name) == getattr(data, name), name
+
+
+class TestFollowing:
+    async def test_the_user_is_followed_once_for_each_unfinished_transfer(self, harness: Harness):
+        first = await harness.service.add_download('alice', 'a')
+        await harness.service.add_download('alice', 'b')
+        assert harness.users.followed == {'alice': 2}
+
+        harness.service.move(first, S.ABORTED)
+
+        assert harness.users.followed == {'alice': 1}
+
+    async def test_a_transfer_that_is_over_is_not_followed_and_removing_it_changes_nothing(self, harness: Harness):
+        record = await harness.service.add_download('alice', FILE)
+        harness.service.move(record, S.ABORTED)
+        assert harness.users.followed == {}
+
+        harness.service.remove(record)
+
+        assert harness.users.followed == {}
+
+    async def test_removing_a_transfer_that_is_not_over_ends_the_following(self, harness: Harness):
+        record = await harness.service.add_download('alice', FILE)
+
+        harness.service.remove(record)
+
+        assert harness.users.followed == {}
+
+    async def test_starting_over_follows_again(self, harness: Harness):
+        record = await harness.service.add_download('alice', FILE)
+        harness.service.move(record, S.ABORTED)
+
+        harness.service.move(record, S.QUEUED)
+
+        assert harness.users.followed == {'alice': 1}
+
+    async def test_every_state_move_keeps_one_reason_for_a_transfer_that_is_not_over(self, harness: Harness):
+        record = await harness.service.add_download('alice', FILE)
+
+        for to in (S.CONNECTING, S.TRANSFERRING, S.PAUSED, S.QUEUED, S.CONNECTING, S.QUEUED):
+            harness.service.move(record, to)
+            assert harness.users.followed == {'alice': 1}, to
+
+    async def test_loaded_transfers_are_followed(self, store: TransferStore, clock: ManualClock, scope: TaskScope):
+        first = Harness(store, clock, scope)
+        await first.service.add_download('alice', 'a')
+        done = await first.service.add_download('bob', 'b')
+        first.service.move(done, S.ABORTED)
+        await store.flush()
+
+        again = Harness(store, clock, scope)
+        await again.service.load()
+
+        assert again.users.followed == {'alice': 1}
+
+    async def test_the_transfers_of_a_user_that_are_not_over_are_found_by_user(self, harness: Harness):
+        first = await harness.service.add_download('alice', 'a')
+        second = await harness.service.add_download('alice', 'b')
+        other = await harness.service.add_download('bob', 'c')
+        harness.service.move(second, S.ABORTED)
+
+        assert harness.service.unfinished('alice') == [first]
+        assert harness.service.unfinished('bob') == [other]
+        assert harness.service.unfinished('carol') == []
 
 
 class TestCompleteDownload:
@@ -680,7 +716,7 @@ class TestCompleteDownload:
         record = await harness.service.add_download('alice', FILE)
         harness.service.set_size(record, 300)
         harness.service.move(record, S.PAUSED)
-        assert record.bytes_transferred == 0
+        assert record.activity.bytes_transferred == 0
 
         await harness.service.complete_download(record, Path('/music/x.flac'), recovering=True)
 
@@ -689,30 +725,51 @@ class TestCompleteDownload:
 
 
 class TestAddedAndSetters:
-    async def test_added_is_emitted_after_the_event(self, store: TransferStore, clock: ManualClock, scope: TaskScope):
+    async def test_the_creation_is_told_after_the_event(
+        self, store: TransferStore, clock: ManualClock, scope: TaskScope
+    ):
         order: list[str] = []
-        service = TransferService(store, lambda event: order.append(type(event).__name__), clock, scope, strict=True)
-        service.added.connect(lambda record: order.append(f'added {record.id}'))
+        service = TransferService(store, lambda event: order.append(type(event).__name__), clock, scope, FakeUsers())
 
-        record = await service.add_download('alice', FILE)
+        record = await service.add_download('alice', FILE, created=lambda record: order.append(f'created {record.id}'))
 
-        assert order == ['TransferAdded', f'added {record.id}']
+        assert order == ['TransferAdded', f'created {record.id}']
+
+    async def test_the_creation_is_told_once_for_two_callers(self, harness: Harness):
+        created: list[int] = []
+
+        first, second = await asyncio.gather(
+            harness.service.add_download('alice', FILE, created=lambda record: created.append(record.id)),
+            harness.service.add_download('alice', FILE, created=lambda record: created.append(record.id)),
+        )
+
+        assert first is second
+        assert created == [first.id]
+
+    async def test_a_download_that_exists_is_not_created_again(self, harness: Harness):
+        record = await harness.service.add_download('alice', FILE)
+        created: list[int] = []
+
+        again = await harness.service.add_download('alice', FILE, created=lambda record: created.append(record.id))
+
+        assert again is record
+        assert created == []
 
     async def test_the_setters_change_the_record(self, store: TransferStore, clock: ManualClock, scope: TaskScope):
-        service = TransferService(store, lambda event: None, clock, scope, strict=True)
+        service = TransferService(store, lambda event: None, clock, scope, FakeUsers())
         record = await service.add_download('alice', FILE)
 
         service.set_partial(record, Path('/incomplete/x'), 100, 40)
         service.add_progress(record, 10)
 
-        assert (record.incomplete_path, record.partial_size, record.bytes_transferred) == (
+        assert (record.data.incomplete_path, record.data.partial_size, record.activity.bytes_transferred) == (
             Path('/incomplete/x'),
             100,
             50,
         )
 
     async def test_a_record_that_is_gone_is_refused(self, store: TransferStore, clock: ManualClock, scope: TaskScope):
-        service = TransferService(store, lambda event: None, clock, scope, strict=True)
+        service = TransferService(store, lambda event: None, clock, scope, FakeUsers())
         record = await service.add_download('alice', FILE)
         service.remove(record)
 

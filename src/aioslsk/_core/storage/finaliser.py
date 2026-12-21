@@ -32,7 +32,7 @@ from typing import Protocol, TypeVar, TypeVarTuple
 from ..._model.enums import OnExists
 from ..._model.storage import FinalisationLog, Recovery, RecoveryKind
 from ..._util.tasks import run_to_completion
-from .fileops import FileOps
+from ..._util.fileops import FileOps
 
 __all__ = [
     'FinalisationRecord',
@@ -61,7 +61,7 @@ NO_HARD_LINKS: frozenset[int] = frozenset(
 
 
 class Io(Protocol):
-    """Runs a blocking function in a thread, also when the caller is cancelled"""
+    """Runs a blocking function in a thread, also for a cancelled caller"""
 
     def __call__(self, fn: Callable[[*Ts], T], /, *args: *Ts) -> Awaitable[T]: ...
 

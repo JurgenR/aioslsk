@@ -87,7 +87,10 @@ class ProgressReporter:
         self._task.cancel()
         self._seen.clear()
 
-    def on_changed(self, record: TransferRecord, previous: TransferState) -> None:
+    def moved(self, record: TransferRecord) -> None:
+        """The controller changed the state of a transfer: one that receives
+        is measured from now on, any other is not
+        """
         if not self._enabled:
             return
 
@@ -97,10 +100,14 @@ class ProgressReporter:
         elif record.id in self._seen:
             del self._seen[record.id]
 
+    def forget(self, record: TransferRecord) -> None:
+        """The transfer is removed"""
+        self._seen.pop(record.id, None)
+
     def _begin(self, record: TransferRecord) -> None:
         """Measure from now on, the first interval counts"""
         if record.state is TransferState.TRANSFERRING and record.id not in self._seen:
-            self._seen[record.id] = _Sample(record.bytes_transferred, self._clock.monotonic())
+            self._seen[record.id] = _Sample(record.activity.bytes_transferred, self._clock.monotonic())
             self._task.start()
 
     def _seconds(self) -> float:
@@ -127,12 +134,12 @@ class ProgressReporter:
     def _look(self, record: TransferRecord, now: float) -> bool:
         """Measure one transfer, whether it moved bytes since the last look"""
         previous = self._seen[record.id]
-        self._seen[record.id] = _Sample(record.bytes_transferred, now)
+        self._seen[record.id] = _Sample(record.activity.bytes_transferred, now)
         if now <= previous.at:
             return False
 
-        moved = record.bytes_transferred - previous.received
-        speed = SPEED_WEIGHT * (max(moved, 0) / (now - previous.at)) + (1 - SPEED_WEIGHT) * record.speed
+        moved = record.activity.bytes_transferred - previous.received
+        speed = SPEED_WEIGHT * (max(moved, 0) / (now - previous.at)) + (1 - SPEED_WEIGHT) * record.activity.speed
         try:
             self._service.set_speed(record, speed if speed >= SPEED_FLOOR else 0.0)
 

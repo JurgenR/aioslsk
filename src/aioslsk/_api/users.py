@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
@@ -24,6 +25,7 @@ class UsersRegistry(Protocol):
 class UsersService(Protocol):
     async def watch(self, username: str) -> None: ...
     def unwatch(self, username: str) -> None: ...
+    def rewatch(self, username: str) -> None: ...
     async def get_status(self, username: str) -> UserStatusInfo: ...
     async def get_stats(self, username: str) -> UserStats: ...
     async def get_info(self, username: str) -> UserInfo: ...
@@ -70,6 +72,29 @@ class Users:
         self._mutate: Callable[[Callable[[Config], Config]], Awaitable[None]] = mutate
         self._config: Callable[[], Config] = config
         self._running: Callable[[], bool] = running
+        self._watches: Counter[str] = Counter()
+        """The watches that are not cancelled, by user. They belong to the
+        client and not to a run: each run follows them again when it is built
+        """
+
+    def _replay_watches(self) -> None:
+        """Follow the watches again in the run that was just built"""
+        service = self._parts().service
+        for username, count in sorted(self._watches.items()):
+            for _ in range(count):
+                service.rewatch(username)
+
+    def _snapshot(self, username: str) -> UserSnapshot | None:
+        return self._parts().registry.snapshot(username)
+
+    def _release(self, username: str) -> None:
+        self._watches[username] -= 1
+        if self._watches[username] <= 0:
+            del self._watches[username]
+
+        # Also while stopped: the run that ended is followed again only as
+        # far as the count says
+        self._parts().service.unwatch(username)
 
     def _require_running(self) -> UsersParts:
         if not self._running():
@@ -89,13 +114,27 @@ class Users:
         """Follow a user until the handle is cancelled
 
         Returns when the server told the status of the user, or when it took
-        too long: the snapshot is filled when the answer comes
+        too long: the snapshot is filled when the answer comes. The watch
+        stays valid when the client is stopped and started again, the user is
+        followed again after the login
+
+        The watch also works while there is no connection to the server, the
+        user is followed when the client is logged in again
 
         :raise ClientStoppedError: the client is stopped
         """
         parts = self._require_running()
         await parts.service.watch(username)
-        return Watch(username, parts.registry.snapshot, parts.service.unwatch)
+        current = self._parts()
+        if current.service is not parts.service:
+            # A new run was built while the answer was awaited. It followed
+            # the watches that existed then, this one was not counted yet
+            current.service.rewatch(username)
+
+        # No await between the check and the count: a run that is built after
+        # this follows the watch again
+        self._watches[username] += 1
+        return Watch(username, self._snapshot, self._release)
 
     # Asking
 
@@ -103,6 +142,8 @@ class Users:
         """The status of a user, the snapshot is updated for a followed user
 
         :raise RequestTimeoutError: the server did not answer
+        :raise NotConnectedError: there is no connection to the server, or it
+            was lost while the request waited. The server may have received it
         """
         return await self._require_running().service.get_status(username)
 
@@ -110,6 +151,8 @@ class Users:
         """The stats of a user, the snapshot is updated for a followed user
 
         :raise RequestTimeoutError: the server did not answer
+        :raise NotConnectedError: there is no connection to the server, or it
+            was lost while the request waited. The server may have received it
         """
         return await self._require_running().service.get_stats(username)
 
@@ -127,6 +170,8 @@ class Users:
         ``UserInterestsReceived``, not kept
 
         :raise RequestTimeoutError: the server did not answer
+        :raise NotConnectedError: there is no connection to the server, or it
+            was lost while the request waited. The server may have received it
         """
         return await self._require_running().interests.get_user_interests(username)
 
@@ -135,11 +180,16 @@ class Users:
 
         :raise PeerError: the user is not online
         :raise RequestTimeoutError: the server did not answer
+        :raise NotConnectedError: there is no connection to the server, or it
+            was lost while the request waited. The server may have received it
         """
         return await self._require_running().service.get_address(username)
 
     async def give_privileges(self, username: str, days: int) -> None:
-        """Give some of our privileged days to a user"""
+        """Give some of our privileged days to a user
+
+        :raise NotConnectedError: there is no connection to the server
+        """
         self._require_running().service.give_privileges(username, days)
 
     # Friends and blocked users, which are settings

@@ -21,7 +21,7 @@ from aioslsk._model.transfers import FailureInfo
 from aioslsk._store.transfer_store import MAX_INTEGER
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.tasks import TaskScope
-from tests.unit.core.transfers.helpers import MemoryStore
+from tests.unit.core.transfers.helpers import FakeUsers, MemoryStore
 from tests.unit.core.transfers.test_record import ALLOWED
 
 S = TransferState
@@ -39,7 +39,6 @@ class TransferMachine(RuleBasedStateMachine):
         self.scope = TaskScope('machine', strict=True, clock=self.clock)
         self.store = MemoryStore()
         self.events: list[Event] = []
-        self.moves: list[tuple[S, S]] = []
         self.issued: set[int] = set()
         self.removed: set[int] = set()
         self.stale: list[TransferRecord] = []
@@ -48,15 +47,19 @@ class TransferMachine(RuleBasedStateMachine):
         """
         self.service = self._start()
 
+    @property
+    def moves(self) -> list[tuple[S, S]]:
+        """The changes of state that were published"""
+        return [(e.previous, e.snapshot.state) for e in self.events if isinstance(e, TransferStateChanged)]
+
     def _start(self) -> TransferService:
         service = TransferService(
             self.store,  # type: ignore[arg-type]
             self.events.append,
             self.clock,
             self.scope,
-            strict=True,
+            FakeUsers(),
         )
-        service.changed.connect(lambda record, previous: self.moves.append((previous, record.state)))
         return service
 
     def run(self, coro):  # type: ignore[no-untyped-def]
@@ -117,18 +120,18 @@ class TransferMachine(RuleBasedStateMachine):
     @rule(index=st.integers(min_value=0), size=st.integers(min_value=0, max_value=2**64))
     def learn_the_size(self, index: int, size: int) -> None:
         record = self._pick(index)
-        before = record.size
+        before = record.data.size
 
         if size <= MAX_INTEGER:
             self.service.set_size(record, size)
-            record.partial_size = size
+            record.data.partial_size = size
             self.service.save(record)
 
         else:
             with pytest.raises(ValueError):
                 self.service.set_size(record, size)
 
-            assert record.size == before
+            assert record.data.size == before
 
     @precondition(lambda self: len(self.service) > 0)
     @rule(index=st.integers(min_value=0))
@@ -194,7 +197,7 @@ class TransferMachine(RuleBasedStateMachine):
     def the_store_agrees(self) -> None:
         assert {record.id for record in self.service} == set(self.store.rows)
         for record in self.service:
-            assert self.store.rows[record.id] == to_stored(record)
+            assert self.store.rows[record.id] == to_stored(record.data)
 
     @invariant()
     def a_file_has_one_transfer(self) -> None:
@@ -210,8 +213,8 @@ class TransferMachine(RuleBasedStateMachine):
     @invariant()
     def a_transfer_that_waits_has_a_queue(self) -> None:
         for record in self.service:
-            assert (record.queue is not None) == (record.state is S.QUEUED)
-            assert (record.failure is not None) == (record.state is S.FAILED)
+            assert (record.activity.queue is not None) == (record.state is S.QUEUED)
+            assert (record.data.failure is not None) == (record.state is S.FAILED)
 
 
 TestTransfers = TransferMachine.TestCase

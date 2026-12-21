@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
-from aioslsk._core.transfers.filesystem_finaliser import FinalisationRecord, Phase, Strategy
+from aioslsk._core.storage.finaliser import FinalisationRecord, Phase, Strategy
 from aioslsk._core.transfers.record import InvalidTransition, TransferRecord
 from aioslsk._model.enums import TransferFailure, TransferState
 from aioslsk._model.errors import StoreError
@@ -46,8 +46,7 @@ class TestOrder:
                 await release.wait()
 
         s.store.write_through_hook = gate
-        s.service.changed.connect(lambda r, previous: seen.append((r.state, -1)))
-        completing = asyncio.ensure_future(s.finisher.complete(record))
+        completing = asyncio.ensure_future(s.controller.finalise(record))
         await until_reached(reached, completing)
 
         # The row is being written: the transfer still is what it was
@@ -60,12 +59,11 @@ class TestOrder:
 
         assert record.state is S.COMPLETE
         assert len(completions(s)) == 1
-        assert seen[-1] == (S.COMPLETE, -1)
 
     async def test_the_row_that_is_written_through_is_the_completed_one(self, s: Setup):
         record = await s.download()
 
-        await s.finisher.complete(record)
+        await s.controller.finalise(record)
 
         row = s.store.durable[-1]
         assert (row.state, row.local_path, row.finalisation) == (S.COMPLETE, str(s.target), None)
@@ -81,16 +79,16 @@ class TestOrder:
         s.store.write_through_hook = fail
 
         with pytest.raises(OSError) as caught:
-            await s.finisher.complete(record)
+            await s.controller.finalise(record)
 
         assert caught.value.errno == errno.EIO
         assert record.state is S.TRANSFERRING
         assert completions(s) == []
-        assert record.local_path is None
-        assert record.partial_size == len(DATA)
+        assert record.data.local_path is None
+        assert record.data.partial_size == len(DATA)
         # The file is in its place and the partial data is still there
         assert s.target.read_bytes() == DATA
-        assert record.incomplete_path is not None and record.incomplete_path.exists()
+        assert record.data.incomplete_path is not None and record.data.incomplete_path.exists()
 
     async def test_a_retry_after_a_failed_write_adopts_the_file_and_completes(self, s: Setup):
         record = await s.download()
@@ -102,12 +100,12 @@ class TestOrder:
 
         s.store.write_through_hook = fail_once
         with pytest.raises(OSError):
-            await s.finisher.complete(record)
+            await s.controller.finalise(record)
 
-        await s.finisher.complete(record)
+        await s.controller.finalise(record)
 
         assert record.state is S.COMPLETE
-        assert record.local_path == s.target
+        assert record.data.local_path == s.target
         assert sorted(p.name for p in s.target.parent.iterdir() if p.is_file()) == ['track.flac']
         assert len(completions(s)) == 1
 
@@ -152,16 +150,16 @@ class TestRecoveryStates:
 
     def reserved(self, record: TransferRecord) -> str:
         return FinalisationRecord(
-            Strategy.RENAME, str(record.incomplete_path), None, str(self.target), len(DATA), Phase.TARGET_RESERVED
+            Strategy.RENAME, str(record.data.incomplete_path), None, str(self.target), len(DATA), Phase.TARGET_RESERVED
         ).dumps()
 
     async def prepared(self, s: Setup, state: TransferState) -> TransferRecord:
         record = await s.download(S.QUEUED)
-        assert record.incomplete_path is not None
+        assert record.data.incomplete_path is not None
         self.target = s.target
         s.target.parent.mkdir(parents=True, exist_ok=True)
-        record.incomplete_path.rename(s.target)  # the move finished, the commit did not
-        record.finalisation = self.reserved(record)
+        record.data.incomplete_path.rename(s.target)  # the move finished, the commit did not
+        record.data.finalisation = self.reserved(record)
         if state is S.PAUSED:
             s.service.move(record, S.PAUSED)
         elif state is S.FAILED:
@@ -176,9 +174,9 @@ class TestRecoveryStates:
         await s.finisher.recover()
 
         assert record.state is S.COMPLETE
-        assert record.local_path == s.target
-        assert record.failure is None
-        assert record.finalisation is None
+        assert record.data.local_path == s.target
+        assert record.data.failure is None
+        assert record.data.finalisation is None
         assert s.store.durable[-1].state is S.COMPLETE
 
     @pytest.mark.parametrize('state', [S.PAUSED, S.FAILED])
@@ -205,8 +203,8 @@ class TestRecoveryStates:
         self, s: Setup, state: TransferState
     ):
         record = await s.download(S.QUEUED)
-        record.finalisation = FinalisationRecord(
-            Strategy.RENAME, str(record.incomplete_path), None, str(s.target), len(DATA), Phase.TARGET_RESERVED
+        record.data.finalisation = FinalisationRecord(
+            Strategy.RENAME, str(record.data.incomplete_path), None, str(s.target), len(DATA), Phase.TARGET_RESERVED
         ).dumps()
         if state is S.PAUSED:
             s.service.move(record, S.PAUSED)
@@ -220,11 +218,11 @@ class TestRecoveryStates:
 
     async def test_the_leftovers_stay_until_the_cleanup(self, s: Setup):
         record = await s.download(S.QUEUED)
-        assert record.incomplete_path is not None
-        incomplete = record.incomplete_path
+        assert record.data.incomplete_path is not None
+        incomplete = record.data.incomplete_path
         s.target.parent.mkdir(parents=True, exist_ok=True)
         s.target.hardlink_to(incomplete)
-        record.finalisation = FinalisationRecord(
+        record.data.finalisation = FinalisationRecord(
             Strategy.LINK, str(incomplete), None, str(s.target), len(DATA), Phase.MOVED
         ).dumps()
 

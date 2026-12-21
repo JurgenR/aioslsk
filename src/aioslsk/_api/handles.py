@@ -46,7 +46,7 @@ class TransferComponent(Protocol):
 
 
 class _Source(Protocol):
-    """Where a handle finds its transfers, implemented by ``client.transfers``"""
+    """Where a handle finds its transfers, ``client.transfers`` is one"""
 
     def _records(self, store_id: str, transfer_id: TransferId, *, running: bool) -> TransferComponent: ...
 
@@ -101,7 +101,7 @@ class Transfer:
 
         :raise TransferRemovedError: the transfer was removed
         """
-        return self._record(running=False).state
+        return self._entry(running=False).state
 
     def snapshot(self) -> TransferSnapshot:
         """Everything about the transfer at this moment
@@ -123,7 +123,7 @@ class Transfer:
 
         return record
 
-    def _record(self, *, running: bool) -> TransferRecord:
+    def _entry(self, *, running: bool) -> TransferRecord:
         return self._find(self._transfers(running=running))
 
     # Doing

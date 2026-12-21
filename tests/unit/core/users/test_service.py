@@ -271,6 +271,16 @@ class TestWatching:
         assert not s.h.users.snapshot('alice').watched  # type: ignore[union-attr]
         assert s.h.users.is_followed('alice')
 
+    async def test_a_watch_that_exists_is_followed_without_waiting(self, s: Service):
+        s.service.rewatch('alice')
+        s.service.rewatch('alice')
+
+        assert s.h.users.is_followed('alice')
+        assert s.h.users.snapshot('alice').watched  # type: ignore[union-attr]
+        s.service.unwatch('alice')
+        s.service.unwatch('alice')
+        assert not s.h.users.is_followed('alice')
+
 
 class TestPrivileges:
     async def test_privileges_are_given(self, s: Service):

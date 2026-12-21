@@ -1,19 +1,21 @@
 """What the library does around the storage when a download ends: finalising
-it under the lock of the transfer, throwing its data away, and looking at
-what a crash left
+it, throwing its data away, and looking at what a crash left
 
-The lock of a transfer is what settles who is first. An abort that takes it
-before a finalisation starts wins, and the finalisation then finds the
-transfer aborted and does nothing. A finalisation that holds it first
-completes the transfer, and the abort that waits finds it complete
+Nothing here decides what state a transfer is in. The caller holds the lock
+of the transfer for the whole of an operation, which settles who is first: an
+abort that takes it before a finalisation starts wins, and the finalisation
+then finds the transfer aborted and does nothing. A finalisation that holds it
+first completes the transfer, and the abort that waits finds it complete. The
+moves that an operation ends in are made by the controller, which the storage
+reaches through the log
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 import errno
 import logging
 from pathlib import Path
+from typing import Protocol
 
 from ..._model.config import DownloadConfig
 from ..._model.enums import TransferDirection, TransferFailure, TransferState
@@ -36,25 +38,42 @@ FINALISABLE: frozenset[TransferState] = frozenset(
 RECOVERABLE: frozenset[TransferState] = frozenset({TransferState.QUEUED, TransferState.PAUSED, TransferState.FAILED})
 
 
+class Decisions(Protocol):
+    """What the finisher leaves to whoever decides about the transfers"""
+
+    async def commit_locked(self, record: TransferRecord, local_path: Path | None, *, recovering: bool) -> None:
+        """The file is in its place: the transfer is complete, durably and
+        only then in the live state. The caller of the commit holds the lock
+
+        :raise StoreError: the row could not be committed
+        """
+
+    def fail_locked(self, record: TransferRecord, failure: FailureInfo) -> None:
+        """What a recovery found cannot be finished: the transfer fails"""
+
+
 class _Log:
     """The finalisation log of one transfer"""
 
-    def __init__(self, service: TransferService, record: TransferRecord, *, recovering: bool = False) -> None:
+    def __init__(
+        self, service: TransferService, decisions: Decisions, record: TransferRecord, *, recovering: bool = False
+    ) -> None:
         self._service: TransferService = service
-        self._record: TransferRecord = record
+        self._decisions: Decisions = decisions
+        self._entry: TransferRecord = record
         self._recovering: bool = recovering
         self.committed: bool = False
 
     @property
     def data(self) -> str | None:
-        return self._record.finalisation
+        return self._entry.data.finalisation
 
     async def store(self, data: str | None) -> None:
-        await self._service.store_finalisation(self._record, data)
+        await self._service.store_finalisation(self._entry, data)
 
     async def commit(self, local_path: Path | None) -> None:
         try:
-            await self._service.complete_download(self._record, local_path, recovering=self._recovering)
+            await self._decisions.commit_locked(self._entry, local_path, recovering=self._recovering)
 
         except StoreError as exc:
             # The file is in its place and the row is not committed: to the
@@ -76,7 +95,9 @@ class StorageFinisher:
         storage: DownloadStorage,
         planner: DestinationPlanner,
         config: ConfigView[DownloadConfig],
+        decisions: Decisions,
     ) -> None:
+        self._decisions: Decisions = decisions
         self._service: TransferService = service
         self._storage: DownloadStorage = storage
         self._planner: DestinationPlanner = planner
@@ -84,95 +105,77 @@ class StorageFinisher:
 
     # Completing
 
-    async def complete(self, record: TransferRecord) -> None:
-        """Put the file in its place and move the transfer to ``COMPLETE``,
-        or do nothing when the transfer was aborted or paused first
-
-        :raise OSError: the file cannot be put in its place
-        """
-        async with self._service.lock(record):
-            await self._complete_locked(record)
-
-    async def _complete_locked(
+    async def complete_locked(
         self, record: TransferRecord, *, recovering: bool = False, resuming: bool = False
     ) -> None:
+        """Put the file in its place and complete the transfer, or do nothing
+        when the transfer was aborted or paused first. The caller holds the lock
+
+        :param resuming: also finalise a transfer that is paused or failed
+        :raise OSError: the file cannot be put in its place
+        """
         # What a paused or failed transfer was doing when it was cut short is
         # finished when the caller asks for the transfer to go on, not before
         if record.removed or record.state not in (RECOVERABLE if resuming else FINALISABLE):
             return
 
-        size = record.partial_size
+        size = record.data.partial_size
         if size is None:
             raise OSError(errno.EINVAL, f"transfer {record.id} has no partial data")
 
         target: Path | None = None
         if getattr(self._storage, 'needs_target', True):
-            plan = PlannedDestination(record.layout_dir or '', record.directory_override, record.filename_override)
+            plan = PlannedDestination(
+                record.data.layout_dir or '', record.data.directory_override, record.data.filename_override
+            )
             try:
                 target = self._planner.target(plan, record.remote_path)
             except UnsafeDownloadPathError as exc:
                 raise OSError(errno.EPERM, str(exc)) from exc
 
-        log = _Log(self._service, record, recovering=recovering)
-        await self._storage.finalise(self._service.snapshot(record), size, target, self._config().on_exists, log)
+        log = _Log(self._service, self._decisions, record, recovering=recovering)
+        try:
+            await self._storage.finalise(self._service.snapshot(record), size, target, self._config().on_exists, log)
+
+        except Exception:
+            if not log.committed:
+                raise
+
+            # The file is in its place and the transfer is complete: what the
+            # storage had left to do does not take that back, and a start of
+            # the client cleans up after it
+            logger.warning("transfer %d is complete, its clean-up failed", record.id, exc_info=True)
+            return
+
         if not log.committed:
             raise RuntimeError(f"the storage finalised transfer {record.id} without committing it")
 
     # Throwing away
 
-    async def discard(self, record: TransferRecord) -> None:
-        """Delete the partial data of a transfer that is over"""
-        async with self._service.lock(record):
-            await self._discard_locked(record)
-
     async def _discard_locked(self, record: TransferRecord) -> None:
-        await self._storage.discard(self._service.snapshot(record), _Log(self._service, record))
+        await self._storage.discard(self._service.snapshot(record), _Log(self._service, self._decisions, record))
         try:
             self._service.forget_partial(record)
         except StaleTransferError:
             pass
 
-    async def abort(self, record: TransferRecord, stop: Callable[[TransferRecord], Awaitable[None]]) -> None:
-        """Abort a download and delete its partial data
+    async def discard_aborted(self, record: TransferRecord, *, force: bool) -> None:
+        """Delete the partial data of an aborted transfer, the caller holds
+        the lock and has ended the attempt
 
-        :param stop: ends the attempt of the transfer and waits for it
-        :raise InvalidTransition: the download is complete, the file is the
-            user's and stays
+        When the transfer was aborted before, an abort that was cut short or
+        failed may have left data: the transfer keeps what it knows of the
+        data until the data is gone
+
+        :param force: the transfer is aborted by this call
         """
-        async with self._service.lock(record):
-            first = record.state is not TransferState.ABORTED
-            if first:
-                self._service.move(record, TransferState.ABORTED)
-
-            await stop(record)
-            await self._finish_discard_locked(record, force=first)
-
-    async def _finish_discard_locked(self, record: TransferRecord, *, force: bool) -> None:
-        """Delete the partial data of an aborted transfer. When the transfer
-        was aborted before, an abort that was cut short or failed may have
-        left data: it keeps what it knows of the data until the data is gone
-        """
-        knows = record.incomplete_path is not None or record.partial_size is not None or record.finalisation is not None
+        knows = (
+            record.data.incomplete_path is not None
+            or record.data.partial_size is not None
+            or record.data.finalisation is not None
+        )
         if force or knows:
             await self._discard_locked(record)
-
-    async def remove(self, record: TransferRecord, stop: Callable[[TransferRecord], Awaitable[None]]) -> None:
-        """Forget a transfer. A download that is not over is aborted first and
-        its partial data deleted, a completed file is kept
-
-        :param stop: ends the attempt of the transfer and waits for it
-        """
-        async with self._service.lock(record):
-            if record.state is not TransferState.COMPLETE:
-                first = record.state is not TransferState.ABORTED
-                if first:
-                    self._service.move(record, TransferState.ABORTED)
-
-                await stop(record)
-                # The transfer is not forgotten before its data is gone
-                await self._finish_discard_locked(record, force=first)
-
-            self._service.remove(record)
 
     # After a crash
 
@@ -184,8 +187,8 @@ class StorageFinisher:
             if record.direction is not TransferDirection.DOWNLOAD or record.state not in RECOVERABLE:
                 continue
 
-            wants_a_look = record.finalisation is not None or (
-                record.state is TransferState.QUEUED and record.incomplete_path is not None
+            wants_a_look = record.data.finalisation is not None or (
+                record.state is TransferState.QUEUED and record.data.incomplete_path is not None
             )
             if wants_a_look:
                 async with self._service.lock(record):
@@ -206,17 +209,17 @@ class StorageFinisher:
         if record.removed:
             return RecoveryKind.NOTHING
 
-        log = _Log(self._service, record, recovering=True)
-        verdict = await self._storage.recover(self._service.snapshot(record), record.partial_size, log)
+        log = _Log(self._service, self._decisions, record, recovering=True)
+        verdict = await self._storage.recover(self._service.snapshot(record), record.data.partial_size, log)
         kind = verdict.kind
 
         if kind is RecoveryKind.COMPLETE:
             # The file is there: a paused or a failed transfer catches up
-            await self._service.complete_download(record, verdict.local_path, recovering=True)
+            await self._decisions.commit_locked(record, verdict.local_path, recovering=True)
 
         elif kind is RecoveryKind.FINALISE:
             try:
-                await self._complete_locked(record, recovering=True, resuming=resuming)
+                await self.complete_locked(record, recovering=True, resuming=resuming)
                 kind = RecoveryKind.COMPLETE if record.state is TransferState.COMPLETE else RecoveryKind.NOTHING
 
             except OSError as exc:
@@ -230,9 +233,8 @@ class StorageFinisher:
 
     async def _fail(self, record: TransferRecord, message: str) -> None:
         logger.warning("transfer %d : %s", record.id, message)
-        record.finalisation = None
-        if record.state is not TransferState.FAILED:
-            self._service.move(record, TransferState.FAILED, FailureInfo(TransferFailure.LOCAL_IO_ERROR, None, message))
+        record.data.finalisation = None
+        self._decisions.fail_locked(record, FailureInfo(TransferFailure.LOCAL_IO_ERROR, None, message))
 
         await self._service.store_finalisation(record, None)
 
@@ -245,15 +247,15 @@ class StorageFinisher:
             and record.state not in (TransferState.COMPLETE, TransferState.ABORTED)
         }
         directories = {
-            record.incomplete_path.parent
+            record.data.incomplete_path.parent
             for record in self._service
-            if record.direction is TransferDirection.DOWNLOAD and record.incomplete_path is not None
+            if record.direction is TransferDirection.DOWNLOAD and record.data.incomplete_path is not None
         }
         targets = {
-            record.local_path.parent
+            record.data.local_path.parent
             for record in self._service
             if record.direction is TransferDirection.DOWNLOAD
             and record.state is TransferState.COMPLETE
-            and record.local_path is not None
+            and record.data.local_path is not None
         }
         await self._storage.cleanup(live, directories, targets)

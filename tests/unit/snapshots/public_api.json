@@ -146,6 +146,7 @@
     "DataDirLockedError": "class DataDirLockedError(AioSlskError) init(path: 'Path') -> 'None'",
     "InvalidTransferOperation": "class InvalidTransferOperation(TransferError) init(transfer_id: 'TransferId', message: 'str') -> 'None'",
     "ListenError": "class ListenError(AioSlskError)",
+    "NotConnectedError": "class NotConnectedError(AioSlskError)",
     "PeerError": "class PeerError(AioSlskError)",
     "RequestTimeoutError": "class RequestTimeoutError(AioSlskError) init(request: 'str') -> 'None'",
     "RoomJoinError": "class RoomJoinError(ServerRefusedError) init(room: 'str', reason: 'str' = '') -> 'None'",

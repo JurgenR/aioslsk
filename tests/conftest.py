@@ -1,4 +1,4 @@
-from tests.leakcheck import (  # noqa: F401
+from tests.leakcheck import (  # ruff: ignore[unused-import]
     _leak_guard,
     _task_leak_check,
     clock,
