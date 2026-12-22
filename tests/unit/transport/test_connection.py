@@ -374,7 +374,9 @@ class TestSlowPeer:
             while len(received) < size:
                 before = conn.buffered
                 while len(received) < size and (conn.buffered == before or not before):
-                    received += await b.reader.read(1_000_000)
+                    data = await b.reader.read(1_000_000)
+                    assert data, f"closed after {len(received)} bytes : {conn.close_reason}"
+                    received += data
 
                 await clock.advance(50)
                 assert conn.close_reason is None or not conn.buffered
@@ -394,10 +396,15 @@ class TestSlowPeer:
                     await conn.send_serialized(self.DATA)
 
             sending = asyncio.ensure_future(flood())
-            await let_the_loop_run()
+            # The system can go on taking a little for a while, which counts
+            for _ in range(100):
+                await let_the_loop_run()
+                await clock.advance(61)
+                if sending.done():
+                    break
 
-            await clock.advance(61)
-            await clock.advance(61)
+            else:
+                sending.cancel()
 
             with pytest.raises(ConnectionLost) as info:
                 await sending
