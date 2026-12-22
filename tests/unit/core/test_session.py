@@ -1,6 +1,7 @@
 """The session: states, logging in, and what happens when the server goes"""
 
 import asyncio
+from collections.abc import Callable
 
 import pytest
 
@@ -16,7 +17,6 @@ from aioslsk._transport.server_link import LoginResult
 from aioslsk._transport.types import CloseReason
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
-from aioslsk._util.signal import Signal
 from aioslsk._util.tasks import TaskScope
 from aioslsk.protocol import messages as m
 from tests.unit.transport.helpers import FakeConnection
@@ -30,7 +30,7 @@ class FakeLink:
     """A server link whose steps are scripted by the test"""
 
     def __init__(self) -> None:
-        self.closed: Signal[CloseReason] = Signal('closed', strict=True)
+        self.on_closed: Callable[[CloseReason], None] | None = None
         self.calls: list[str] = []
         self.sent: list[object] = []
         self.connect_errors: list[Exception] = []
@@ -70,7 +70,8 @@ class FakeLink:
         """The server ends the connection while we are reading it"""
         self.connected = False
         self.reading = False
-        self.closed.emit(reason)
+        assert self.on_closed is not None
+        self.on_closed(reason)
 
 
 class FakeListener:
@@ -113,7 +114,7 @@ class Setup:
             on_failure=self.failures.append,
             jitter=lambda: 0.0,
         )
-        self.link.closed.connect(self.session.on_server_closed)
+        self.link.on_closed = self.session.on_server_closed
         self.router = Router(RequestRegistry(strict=True), strict=True)
         self.session.register_handlers(self.router)
 
@@ -370,6 +371,18 @@ class TestWhenTheServerGoes:
         setup.link.drop()
 
         await clock.advance(7.9)
+        assert setup.link.calls.count('connect') == 1
+        await clock.advance(0.1)
+        await setup.wait_for_state(S.READY)
+
+    async def test_the_delay_is_never_longer_than_the_maximum(self, scope: TaskScope, clock: ManualClock):
+        setup = Setup(scope, clock)
+        setup.reconnect = Reconnect(enabled=True, initial_delay=55, max_delay=60)
+        await setup.start()
+        setup.session._jitter = lambda: 1.0  # 20% longer would be 66 s
+        setup.link.drop()
+
+        await clock.advance(59.9)
         assert setup.link.calls.count('connect') == 1
         await clock.advance(0.1)
         await setup.wait_for_state(S.READY)

@@ -503,6 +503,220 @@ class TestLeavingWhileJoining:
         assert m.JoinRoom.Request('lounge', False) in w.sent
 
 
+class TestIntent:
+    """What we asked for is not what the server confirmed"""
+
+    async def test_a_late_answer_after_a_leave_is_corrected_once(self, w: World, scope: TaskScope, clock: ManualClock):
+        joining = scope.spawn(outcome(w.rooms.join('lounge')), name='join')
+        await let_the_loop_run()
+        await clock.advance(10)
+        assert isinstance(await joining, RequestTimeoutError)
+
+        await w.rooms.leave('lounge')  # nothing is known of the room
+        assert w.sent == [m.JoinRoom.Request('lounge', False)]
+        await w.h.receive(joined())  # the answer to the join
+        await let_the_loop_run()
+
+        assert w.sent == [m.JoinRoom.Request('lounge', False), m.LeaveRoom.Request('lounge')]
+        await w.h.receive(m.LeaveRoom.Response('lounge'))
+        await let_the_loop_run()
+        assert not w.rooms.get('lounge').joined  # type: ignore[union-attr]
+        assert w.rooms.joined == []
+        assert w.events(RoomLeft) == [RoomLeft('lounge', RoomLeftReason.REQUESTED)]
+        assert w.sent.count(m.LeaveRoom.Request('lounge')) == 1
+
+    async def test_a_late_answer_during_a_leave_is_not_corrected_twice(
+        self, w: World, scope: TaskScope, clock: ManualClock
+    ):
+        joining = scope.spawn(outcome(w.rooms.join('lounge')), name='join')
+        await let_the_loop_run()
+        leaving = scope.spawn(outcome(w.rooms.leave('lounge')), name='leave')
+        await let_the_loop_run()
+        await clock.advance(10)
+        await joining
+
+        await w.h.receive(joined())
+        await w.h.receive(m.LeaveRoom.Response('lounge'))
+        await leaving
+
+        assert w.sent.count(m.LeaveRoom.Request('lounge')) == 1
+
+    async def test_the_correction_is_not_repeated_when_the_server_does_not_answer_it(
+        self, w: World, scope: TaskScope, clock: ManualClock
+    ):
+        joining = scope.spawn(outcome(w.rooms.join('lounge')), name='join')
+        await let_the_loop_run()
+        await clock.advance(10)
+        await joining
+        await w.rooms.leave('lounge')
+        await w.h.receive(joined())
+
+        await clock.advance(600)
+        await let_the_loop_run()
+
+        assert w.sent.count(m.LeaveRoom.Request('lounge')) == 1
+
+    async def test_an_answer_to_a_join_of_a_room_we_want_stays(self, w: World):
+        await w.join()
+
+        assert w.sent == [m.JoinRoom.Request('lounge', False)]
+        assert [room.name for room in w.rooms.joined] == ['lounge']
+
+    async def test_a_join_that_failed_with_the_connection_is_not_joined_again(self, w: World):
+        w.h.link.fail = True
+        with pytest.raises(NotConnectedError):
+            await w.rooms.join('lounge')
+        w.h.link.fail = False
+
+        w.rooms.session_ended()
+        w.h.users.session_ended()
+        w.clear()
+        w.h.users.session_started(INFO)
+        w.rooms.session_started(INFO)
+        await let_the_loop_run()
+
+        assert m.JoinRoom.Request('lounge', False) not in w.sent
+
+    async def test_the_order_of_the_joined_rooms_is_the_order_of_the_answers(self, w: World, scope: TaskScope):
+        first = scope.spawn(w.rooms.join('a'), name='a')
+        second = scope.spawn(w.rooms.join('b'), name='b')
+        await let_the_loop_run()
+
+        await w.h.receive(joined('b'))
+        await w.h.receive(joined('a'))
+        await first
+        await second
+
+        assert [room.name for room in w.rooms.joined] == ['b', 'a']
+
+    async def timed_out_join(self, w: World, scope: TaskScope, clock: ManualClock) -> None:
+        joining = scope.spawn(outcome(w.rooms.join('lounge')), name='join')
+        await let_the_loop_run()
+        await clock.advance(10)
+        assert isinstance(await joining, RequestTimeoutError)
+
+    async def test_a_join_during_the_correction_waits_for_it(self, w: World, scope: TaskScope, clock: ManualClock):
+        await self.timed_out_join(w, scope, clock)
+        await w.rooms.leave('lounge')
+        await w.h.receive(joined())  # the late answer
+        await let_the_loop_run()
+        assert w.sent[-1] == m.LeaveRoom.Request('lounge')
+
+        again = scope.spawn(outcome(w.rooms.join('lounge')), name='join again')
+        await let_the_loop_run()
+        assert not again.done()  # the room is not the one the answer made
+        assert w.sent.count(m.JoinRoom.Request('lounge', False)) == 1
+
+        await w.h.receive(m.LeaveRoom.Response('lounge'))
+        await let_the_loop_run()
+        assert w.sent.count(m.JoinRoom.Request('lounge', False)) == 2
+        await w.h.receive(joined())
+
+        snapshot = await again
+        assert isinstance(snapshot, RoomSnapshot) and snapshot.joined
+        assert [room.name for room in w.rooms.joined] == ['lounge']
+
+    async def test_a_correction_that_is_not_answered_makes_the_next_join_ask_again(
+        self, w: World, scope: TaskScope, clock: ManualClock
+    ):
+        await self.timed_out_join(w, scope, clock)
+        await w.rooms.leave('lounge')
+        await w.h.receive(joined())
+        await let_the_loop_run()
+
+        await clock.advance(10)  # nobody answers the leave
+        await let_the_loop_run()
+
+        assert not w.rooms.get('lounge').joined  # type: ignore[union-attr]
+        again = scope.spawn(outcome(w.rooms.join('lounge')), name='join again')
+        await let_the_loop_run()
+        assert w.sent.count(m.JoinRoom.Request('lounge', False)) == 2
+        assert w.sent.count(m.LeaveRoom.Request('lounge')) == 1
+        await w.h.receive(joined())
+        assert isinstance(await again, RoomSnapshot)
+
+    async def test_the_session_ending_during_the_correction_is_no_error(
+        self, w: World, scope: TaskScope, clock: ManualClock
+    ):
+        await self.timed_out_join(w, scope, clock)
+        await w.rooms.leave('lounge')
+        await w.h.receive(joined())
+        await let_the_loop_run()
+
+        w.rooms.session_ended()
+        w.h.requests.fail_server(w.h.requests.generation, ConnectionLost(CloseReason.EOF))
+        await let_the_loop_run()
+
+        assert len(w.rooms._leaves) == 0
+        assert w.rooms.joined == []
+
+    async def test_the_late_answer_of_a_leave_does_not_undo_a_newer_join(
+        self, w: World, scope: TaskScope, clock: ManualClock
+    ):
+        await w.join()
+        leaving = scope.spawn(outcome(w.rooms.leave('lounge')), name='leave')
+        await let_the_loop_run()
+        await clock.advance(10)
+        assert isinstance(await leaving, RequestTimeoutError)
+        again = scope.spawn(outcome(w.rooms.join('lounge')), name='join again')
+        await let_the_loop_run()
+        assert w.sent.count(m.JoinRoom.Request('lounge', False)) == 2
+
+        await w.h.receive(m.LeaveRoom.Response('lounge'))  # the late one
+        await w.h.receive(joined())
+
+        assert isinstance(await again, RoomSnapshot)
+        assert [room.name for room in w.rooms.joined] == ['lounge']
+        assert w.rooms._wanted == {'lounge': False}
+        assert w.sent.count(m.LeaveRoom.Request('lounge')) == 1
+
+    async def test_a_leave_that_is_not_answered_makes_the_next_join_ask_again(
+        self, w: World, scope: TaskScope, clock: ManualClock
+    ):
+        await w.join()
+        leaving = scope.spawn(outcome(w.rooms.leave('lounge')), name='leave')
+        await let_the_loop_run()
+
+        await clock.advance(10)
+
+        assert isinstance(await leaving, RequestTimeoutError)
+        assert not w.rooms.get('lounge').joined  # type: ignore[union-attr]
+        again = scope.spawn(outcome(w.rooms.join('lounge')), name='join again')
+        await let_the_loop_run()
+        assert w.sent.count(m.JoinRoom.Request('lounge', False)) == 2
+        await w.h.receive(m.LeaveRoom.Response('lounge'))  # the late answer
+        await w.h.receive(joined())
+        assert (await again).joined  # type: ignore[union-attr]
+
+    async def test_the_list_that_is_returned_is_the_answer_to_the_request(self, w: World, scope: TaskScope):
+        task = scope.spawn(w.rooms.room_list(), name='list')
+        await let_the_loop_run()
+
+        await w.h.receive(m.RoomList.Response(['lounge'], [10], [], [], [], [], []))
+        w.rooms.session_ended()
+
+        assert (await task).public == {'lounge': 10}
+
+    async def test_a_list_that_comes_later_is_not_the_answer(self, w: World, scope: TaskScope):
+        task = scope.spawn(w.rooms.room_list(), name='list')
+        await let_the_loop_run()
+
+        await w.h.receive(m.RoomList.Response(['lounge'], [10], [], [], [], [], []))
+        await w.h.receive(m.RoomList.Response(['jazz'], [3], [], [], [], [], []))
+
+        assert (await task).public == {'lounge': 10}
+
+    async def test_callers_that_share_the_request_get_the_same_list(self, w: World, scope: TaskScope):
+        tasks = [scope.spawn(w.rooms.room_list(), name=f'list-{n}') for n in range(2)]
+        await let_the_loop_run()
+        assert w.sent == [m.RoomList.Request()]
+
+        await w.h.receive(m.RoomList.Response(['lounge'], [4], [], [], [], [], []))
+
+        first, second = [await task for task in tasks]
+        assert first == second and first.public == {'lounge': 4}
+
+
 class TestJoiningWhileLeaving:
     async def test_a_join_waits_for_the_leave(self, w: World, scope: TaskScope):
         await w.join()

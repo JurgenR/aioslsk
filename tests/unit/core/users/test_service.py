@@ -4,11 +4,17 @@ import pytest
 
 from aioslsk._core.users.registry import FollowReason
 from aioslsk._core.users.service import UserService
+from aioslsk._model.config import Credentials, LimitsConfig, NetworkConfig
 from aioslsk._model.enums import UploadPermission, UserStatus
 from aioslsk._model.errors import PeerError, RequestTimeoutError
 from aioslsk._model.events import UserInfoReceived
 from aioslsk._model.users import PeerAddress, UserInfo
+from aioslsk._transport.connector import PeerConnector
+from aioslsk._transport.decoder import Decoder
+from aioslsk._transport.limits import RateLimits
 from aioslsk._util.clock import ManualClock
+from aioslsk._util.config_view import ConfigView
+from aioslsk._util.tickets import TicketGenerator
 from aioslsk._util.tasks import TaskScope
 from aioslsk.protocol import messages as m
 from aioslsk.protocol.codec import Channel
@@ -116,6 +122,24 @@ class TestStatus:
         assert isinstance(await task, RequestTimeoutError)
 
 
+class TestUnknownStatus:
+    async def test_a_status_that_is_not_known_is_offline_for_a_question(self, s: Service, scope: TaskScope):
+        task = scope.spawn(s.service.get_status('alice'), name='ask')
+        await let_the_loop_run()
+
+        await s.h.receive(m.GetUserStatus.Response('alice', 7, False))
+
+        assert (await task).status is UserStatus.OFFLINE
+
+    async def test_a_status_that_is_not_known_changes_nothing_for_a_followed_user(self, s: Service):
+        s.h.users.follow('alice', FollowReason.ROOM)
+        s.h.users.apply_status('alice', UserStatus.AWAY)
+
+        await s.h.receive(m.GetUserStatus.Response('alice', 7, False))
+
+        assert s.h.users.status('alice') is UserStatus.AWAY
+
+
 class TestStats:
     async def test_the_stats_are_asked_and_returned(self, s: Service, scope: TaskScope):
         task = scope.spawn(s.service.get_stats('alice'), name='ask')
@@ -144,6 +168,39 @@ class TestAddress:
         await s.h.receive(m.GetPeerAddress.Response('alice', '0.0.0.0', 0))
 
         assert isinstance(await task, PeerError)
+
+    async def test_an_address_without_a_port_is_still_returned(self, s: Service, scope: TaskScope):
+        task = scope.spawn(s.service.get_address('alice'), name='ask')
+        await let_the_loop_run()
+
+        await s.h.receive(m.GetPeerAddress.Response('alice', '1.2.3.4', 0, 0, 0))
+
+        assert await task == PeerAddress('1.2.3.4', 0, 0)
+
+    async def test_the_lookup_of_a_connection_is_the_same_request(
+        self, s: Service, scope: TaskScope, clock: ManualClock
+    ):
+        connector = PeerConnector(
+            ConfigView.fixed(NetworkConfig()),
+            ConfigView.fixed(Credentials('me', 'secret')),
+            s.h.link,  # type: ignore[arg-type]
+            s.h.requests,
+            RateLimits(ConfigView.fixed(LimitsConfig()), clock),
+            TicketGenerator(),
+            Decoder(),
+            scope,
+            clock,
+        )
+        asking = scope.spawn(s.service.get_address('alice'), name='ask')
+        connecting = scope.spawn(connector._find('alice'), name='find')
+        await let_the_loop_run()
+
+        assert s.h.link.sent == [m.GetPeerAddress.Request('alice')]
+        await s.h.receive(m.GetPeerAddress.Response('alice', '1.2.3.4', 2234, 1, 2235))
+
+        assert await asking == PeerAddress('1.2.3.4', 2234, 2235)
+        assert (await connecting).host == '1.2.3.4'
+        assert len(s.h.link.sent) == 1
 
 
 class TestInfo:

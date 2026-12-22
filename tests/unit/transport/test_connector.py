@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
+from typing import Any
 
 import pytest
 import pytest_asyncio
@@ -14,11 +15,12 @@ from aioslsk._model.errors import PeerError
 from aioslsk._transport import connector as connector_module
 from aioslsk._transport.connection import FileConnection, MessageConnection
 from aioslsk._transport.connector import IncomingPeer, PeerConnector, Streams, select_port
-from aioslsk._transport.constants import ADDRESS_REQUEST_TIMEOUT, PEER_INDIRECT_CONNECT_TIMEOUT
+from aioslsk._transport.constants import PEER_INDIRECT_CONNECT_TIMEOUT, SERVER_REQUEST_TIMEOUT
 from aioslsk._transport.decoder import Decoder
 from aioslsk._transport.errors import ConnectionLost
 from aioslsk._transport.limits import RateLimits
 from aioslsk._transport.requests import RequestRegistry
+from aioslsk._transport.server_requests import ServerRequests
 from aioslsk._transport.types import CloseReason, Endpoint, PeerKind
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
@@ -32,14 +34,22 @@ from .helpers import LOCALHOST, FakeConnection, socket_pair
 
 @dataclass
 class FakeLink:
+    requests: RequestRegistry
+    scope: TaskScope
     sent: list[object] = field(default_factory=list)
     lost: bool = False
     generation: int = 0
+
+    def __post_init__(self) -> None:
+        self.asker = ServerRequests(self, self.requests, self.scope)
 
     def send_nowait(self, message: object) -> None:
         if self.lost:
             raise ConnectionLost(CloseReason.EOF, "gone")
         self.sent.append(message)
+
+    async def request(self, message: object, reply_type: type, **options: Any) -> Any:
+        return await self.asker.request(message, reply_type, **options)  # type: ignore[arg-type]
 
     def sent_of(self, kind: type) -> list:
         return [message for message in self.sent if isinstance(message, kind)]
@@ -62,8 +72,8 @@ async def make(scope: TaskScope, clock: ManualClock) -> AsyncIterator[Callable[.
     def build(own_scope: TaskScope | None = None, **network: object) -> Setup:
         network.setdefault('connect_mode', PeerConnectMode.FALLBACK)
         config = ConfigView.fixed(NetworkConfig(**network))  # type: ignore[arg-type]
-        link = FakeLink()
         requests = RequestRegistry(clock, strict=True)
+        link = FakeLink(requests, own_scope if own_scope is not None else scope)
         decoder = Decoder()
         decoders.append(decoder)
         connector = PeerConnector(
@@ -563,7 +573,7 @@ class TestAddress:
         await eventually(lambda: setup.link.sent_of(m.GetPeerAddress.Request))
         await let_the_loop_run()
 
-        await clock.advance(ADDRESS_REQUEST_TIMEOUT)
+        await clock.advance(SERVER_REQUEST_TIMEOUT)
 
         for task in tasks:
             with pytest.raises(PeerError):

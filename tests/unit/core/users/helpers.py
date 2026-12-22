@@ -22,16 +22,16 @@ class Harness:
     """The registry of the users with everything around it"""
 
     def __init__(self, scope: TaskScope, clock: ManualClock, users: UsersConfig | None = None) -> None:
-        self.link = Link()
         self.config: UsersConfig = users if users is not None else UsersConfig()
         self.requests = RequestRegistry(clock, strict=True)
+        self.link = Link(self.requests, scope)
         self.router = Router(self.requests, strict=True)
         self.tracker = Tracker(self.link, self.requests, scope, clock)
         self.events: list[Event] = []
-        self.users = UserRegistry(self.tracker, ConfigView(lambda: self.config), self.events.append, clock, strict=True)
+        self.users = UserRegistry(self.tracker, ConfigView(lambda: self.config), self.events.append, clock)
         self.users.register_handlers(self.router)
         self.changes: list[tuple[str, object, object]] = []
-        self.users.status_changed.connect(lambda *args: self.changes.append(args))
+        self.users.set_status_listener(lambda *args: self.changes.append(args))
         self.connection = FakeConnection()
 
     async def receive(self, message: object) -> None:

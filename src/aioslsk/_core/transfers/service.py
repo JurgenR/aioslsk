@@ -25,6 +25,7 @@ from ..._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnaps
 from ..._model.types import TransferId
 from ..._store.transfer_store import MAX_INTEGER, StoredTransfer, TransferStore
 from ..._util.clock import Clock
+from ..._util.clock import epoch_to_datetime
 from ..._util.tasks import ScopeClosedError, TaskScope
 from ..users.follow import FollowReason
 from .record import (
@@ -33,7 +34,6 @@ from .record import (
     TransferActivity,
     TransferRecord,
     TransferData,
-    epoch_to_datetime,
     snapshot_of,
     transition,
 )
@@ -530,9 +530,11 @@ class TransferService:
         :meth:`move`
         """
         self._require_owned(record)
-        self._store.check(to_stored(replace(record.data, retry=retry)))
+        stored = to_stored(replace(record.data, retry=retry))
+        self._store.check(stored)
+        # The record is changed once the store has the row
+        self._store.put(stored)
         record.data.retry = retry
-        self._store.put(to_stored(record.data))
 
     async def store_finalisation(self, record: TransferRecord, data: str | None) -> None:
         """Store what a storage keeps to finish a download after a crash,

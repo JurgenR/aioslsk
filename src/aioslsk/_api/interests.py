@@ -7,8 +7,8 @@ from dataclasses import replace
 from typing import Protocol
 
 from .._model.config import Config
-from .._model.errors import ClientStoppedError
 from .._model.interests import Recommendations, SimilarUser
+from .run import RunAccess
 
 __all__ = ['Interests']
 
@@ -20,31 +20,29 @@ class InterestsComponent(Protocol):
     async def similar_users(self, item: str | None = None) -> tuple[SimilarUser, ...]: ...
 
 
+class InterestsRun(Protocol):
+    """What the facade needs of a run"""
+
+    @property
+    def interests(self) -> InterestsComponent: ...
+
+
 class Interests:
     """Interests are settings: they are kept in the configuration and told to
     the server, again after every reconnect
 
-    :param source: gives the interests of the run that is current
+    :param access: gives the run that is current
     :param mutate: changes the configuration, see
         :meth:`.ConfigHolder.mutate_config`
-    :param running: tells whether the client is running
     """
 
     def __init__(
         self,
-        source: Callable[[], InterestsComponent],
+        access: RunAccess[InterestsRun],
         mutate: Callable[[Callable[[Config], Config]], Awaitable[None]],
-        running: Callable[[], bool],
     ) -> None:
-        self._source: Callable[[], InterestsComponent] = source
+        self._access: RunAccess[InterestsRun] = access
         self._mutate: Callable[[Callable[[Config], Config]], Awaitable[None]] = mutate
-        self._running: Callable[[], bool] = running
-
-    def _interests(self) -> InterestsComponent:
-        if not self._running():
-            raise ClientStoppedError("the client is not running")
-
-        return self._source()
 
     # What we like and hate
 
@@ -71,7 +69,7 @@ class Interests:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while the request waited. The server may have received it
         """
-        return await self._interests().recommendations()
+        return await self._access.current().interests.recommendations()
 
     async def global_recommendations(self) -> Recommendations:
         """The recommendations that go for all users
@@ -80,7 +78,7 @@ class Interests:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while the request waited. The server may have received it
         """
-        return await self._interests().global_recommendations()
+        return await self._access.current().interests.global_recommendations()
 
     async def item_recommendations(self, item: str) -> Recommendations:
         """The recommendations that go with an item
@@ -89,7 +87,7 @@ class Interests:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while the request waited. The server may have received it
         """
-        return await self._interests().item_recommendations(item)
+        return await self._access.current().interests.item_recommendations(item)
 
     async def similar_users(self, item: str | None = None) -> tuple[SimilarUser, ...]:
         """The users that are like us, or the ones that like an item
@@ -98,7 +96,7 @@ class Interests:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while the request waited. The server may have received it
         """
-        return await self._interests().similar_users(item)
+        return await self._access.current().interests.similar_users(item)
 
 
 def _with(config: Config, **changes: frozenset[str]) -> Config:

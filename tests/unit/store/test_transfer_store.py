@@ -379,6 +379,137 @@ class TestPut:
         assert store.pending == 0
 
 
+def refuse_submission(database: Database, monkeypatch: pytest.MonkeyPatch, *, times: int = 1) -> list[int]:
+    """The next submissions of a job are refused, as by a writer that is
+    closing. The list has what was refused
+    """
+    original = database.submit_nowait
+    refused: list[int] = []
+
+    def submit(*args: Any, **kwargs: Any) -> Any:
+        if len(refused) < times:
+            refused.append(1)
+            raise RuntimeError("the writer is closing")
+
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(database, 'submit_nowait', submit)
+    return refused
+
+
+class TestAdmission:
+    """A change that is refused is not kept, one that is accepted is"""
+
+    async def test_a_refused_put_is_not_written_later(
+        self, database: Database, store: TransferStore, monkeypatch: pytest.MonkeyPatch
+    ):
+        stored = await store.insert(make())
+        refused = refuse_submission(database, monkeypatch)
+
+        with pytest.raises(RuntimeError):
+            store.put(replace(stored, state=TransferState.CONNECTING))
+
+        assert refused and store.pending == 0
+        await store.flush()
+        assert [row.state for row in await committed(database)] == [TransferState.QUEUED]
+
+    async def test_the_next_put_is_written_after_a_refusal(
+        self, database: Database, store: TransferStore, monkeypatch: pytest.MonkeyPatch
+    ):
+        stored = await store.insert(make())
+        refuse_submission(database, monkeypatch)
+        with pytest.raises(RuntimeError):
+            store.put(replace(stored, state=TransferState.CONNECTING))
+
+        store.put(replace(stored, state=TransferState.PAUSED))
+        await store.flush()
+
+        assert [row.state for row in await committed(database)] == [TransferState.PAUSED]
+
+    async def test_a_refused_put_leaves_the_row_it_was_merged_into(
+        self, database: Database, store: TransferStore, writes: Writes, monkeypatch: pytest.MonkeyPatch
+    ):
+        stored = await store.insert(make())
+        writes.fail_next()
+        store.put(replace(stored, state=TransferState.PAUSED))
+        await eventually(lambda: len(writes.batches) == 1)
+        # The writer puts the change back in its own thread, after the failure
+        await eventually(lambda: store.pending == 1)  # stays queued, nothing is scheduled for it
+        await let_the_loop_run()
+        refuse_submission(database, monkeypatch)
+
+        with pytest.raises(RuntimeError):
+            store.put(replace(stored, state=TransferState.CONNECTING))
+
+        assert store.pending == 1
+        await store.flush()
+        assert [row.state for row in await committed(database)] == [TransferState.PAUSED]
+
+    async def test_a_refused_put_leaves_what_was_queued_before_it(
+        self, database: Database, store: TransferStore, writes: Writes, monkeypatch: pytest.MonkeyPatch
+    ):
+        first = await store.insert(make())
+        second = await store.insert(make(remote_path='b'))
+        writes.fail_next()
+        store.put(replace(first, state=TransferState.PAUSED))
+        await eventually(lambda: len(writes.batches) == 1)
+        await let_the_loop_run()
+        refuse_submission(database, monkeypatch)
+
+        with pytest.raises(RuntimeError):
+            store.put(replace(second, state=TransferState.PAUSED))
+
+        assert store.pending == 1
+        await store.flush()
+        assert sorted(row.state.name for row in await committed(database)) == ['PAUSED', 'QUEUED']
+
+    async def test_a_refused_delete_is_not_written_later(
+        self, database: Database, store: TransferStore, monkeypatch: pytest.MonkeyPatch
+    ):
+        stored = await store.insert(make())
+        refuse_submission(database, monkeypatch)
+
+        with pytest.raises(RuntimeError):
+            store.delete(stored.id)
+
+        await store.flush()
+        assert len(await committed(database)) == 1
+
+    async def test_a_refused_write_through_is_not_written_later(
+        self, database: Database, store: TransferStore, monkeypatch: pytest.MonkeyPatch
+    ):
+        stored = await store.insert(make())
+        refuse_submission(database, monkeypatch)
+
+        with pytest.raises(RuntimeError):
+            await store.write_through(replace(stored, state=TransferState.CONNECTING))
+
+        assert store.pending == 0
+        await store.flush()
+        assert [row.state for row in await committed(database)] == [TransferState.QUEUED]
+
+    async def test_a_change_that_a_running_job_took_is_accepted(
+        self, database: Database, store: TransferStore, monkeypatch: pytest.MonkeyPatch
+    ):
+        stored = await store.insert(make())
+        original = database.submit_nowait
+        taken: list[int] = []
+
+        def submit(*args: Any, **kwargs: Any) -> Any:
+            if not taken:
+                # A job of a flush that was running had it
+                taken.append(len(store._take()))
+                raise RuntimeError("the writer is closing")
+
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(database, 'submit_nowait', submit)
+
+        store.put(replace(stored, state=TransferState.CONNECTING))  # does not raise
+
+        assert taken == [1]
+
+
 class TestDelete:
     async def test_a_deleted_transfer_is_gone(self, store: TransferStore):
         stored = await store.insert(make())

@@ -407,6 +407,31 @@ class TestMove:
         assert record.data.started_at is None
         assert len(harness.events) == events
 
+    async def test_a_submission_that_is_refused_leaves_nothing_in_the_store(
+        self, harness: Harness, store: TransferStore, database: Database, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        record = await harness.service.add_download('alice', FILE)
+        events = len(harness.events)
+
+        def refuse(*args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("the writer is closing")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(database, 'submit_nowait', refuse)
+            with pytest.raises(RuntimeError):
+                harness.service.move(record, S.CONNECTING)
+
+            with pytest.raises(RuntimeError):
+                harness.service.set_retry(record, RetryInfo(2, None, TransferFailure.REMOTE_REJECTED))
+
+        assert record.state is S.QUEUED
+        assert record.data.retry != RetryInfo(2, None, TransferFailure.REMOTE_REJECTED)
+        assert len(harness.events) == events
+        await store.flush()
+        stored = (await store.load())[0]
+        assert stored.state is S.QUEUED
+        assert from_stored(stored).data.retry == record.data.retry
+
     async def test_the_row_that_is_checked_is_the_one_that_is_stored(self, harness: Harness) -> None:
         record = await harness.service.add_download('alice', FILE)
         checked: list[StoredTransfer] = []

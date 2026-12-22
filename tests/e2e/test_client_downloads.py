@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 import hashlib
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -19,7 +20,13 @@ from aioslsk import Client, ClientState, Config, Credentials
 from aioslsk._core.storage.memory import MemoryDownloadStorage
 from aioslsk._model.config import DownloadConfig, NetworkConfig, RetryPolicy, TransferConfig
 from aioslsk._model.enums import PeerConnectMode, TransferFailure, TransferState
-from aioslsk.errors import ClientStoppedError, InvalidTransferOperation, TransferFailedError, TransferRemovedError
+from aioslsk.errors import (
+    AioSlskError,
+    ClientStoppedError,
+    InvalidTransferOperation,
+    TransferFailedError,
+    TransferRemovedError,
+)
 from aioslsk.events import TransferAdded, TransferEvent, TransferStateChanged
 from tests.e2e.mock.server import MockServer
 from tests.e2e.scripted_uploader import ScriptedUploader
@@ -222,7 +229,7 @@ class TestHandle:
 
         transfer = await bob.transfers.download('alice', FILE, paused=True)
         # Once the server told us that alice is online, a queued download would have been asked for
-        await eventually(lambda: bob._users.status('alice') is not None)
+        await eventually(lambda: bob._run.users.status('alice') is not None)
         assert alice.queued == []
         await transfer.resume()
         snapshot = await finished(transfer.wait())
@@ -244,6 +251,36 @@ class TestHandle:
 
 
 class TestRestart:
+    async def test_a_handle_reads_after_a_start_that_failed_to_open(self, world: World):
+        bob = await world.start('bob')
+        transfer = await bob.transfers.download('nobody', FILE)
+        config = bob.config
+        await bob.stop()
+        not_a_directory = world.root / 'file'
+        not_a_directory.write_bytes(b'')
+
+        await bob.update_config(replace(config, data_dir=not_a_directory))
+        with pytest.raises((AioSlskError, OSError)):
+            await bob.start()
+
+        assert transfer.state is TransferState.QUEUED
+        await bob.update_config(config)
+        await bob.start()
+        assert transfer.state is TransferState.QUEUED
+
+    async def test_a_handle_is_not_found_in_another_database(self, world: World):
+        bob = await world.start('bob')
+        transfer = await bob.transfers.download('nobody', FILE)
+        await bob.stop()
+
+        await bob.update_config(replace(bob.config, data_dir=world.root / 'elsewhere'))
+        await bob.start()
+
+        with pytest.raises(TransferRemovedError):
+            _ = transfer.state
+        with pytest.raises(TransferRemovedError):
+            await transfer.pause()
+
     async def test_a_download_goes_on_after_the_client_started_again(self, world: World):
         alice = await world.uploader(cut_at=120_000)
         # A long delay: the cut download waits, so it is stopped while it waits

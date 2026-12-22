@@ -28,16 +28,10 @@ INFO = SessionInfo('me', 'hello', '127.0.0.1', None)
 
 class Harness:
     def __init__(self, scope: TaskScope, clock: ManualClock, interests: InterestsConfig | None = None) -> None:
-        self.wire = Wire(clock)
+        self.wire = Wire(clock, scope)
         self.interests_config = interests if interests is not None else InterestsConfig()
         self.events: list[Event] = []
-        self.interests = Interests(
-            self.wire.link,
-            self.wire.requests,
-            ConfigView(lambda: self.interests_config),
-            self.events.append,
-            scope,
-        )
+        self.interests = Interests(self.wire.link, ConfigView(lambda: self.interests_config), self.events.append)
         self.interests.register_handlers(self.wire.router)
 
     def change(self, new: InterestsConfig) -> None:

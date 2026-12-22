@@ -9,8 +9,8 @@ unknown until the next session
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 import logging
-from typing import Protocol
 
 from ..._transport.errors import ConnectionLost
 from ..._transport.requests import RequestRegistry
@@ -18,9 +18,9 @@ from ..._util.clock import Clock
 from ..._util.tasks import TaskScope
 from ...protocol import messages as m
 from ...protocol.primitives import MessageDataclass
+from ..ask import ServerSender, send_if_connected
 
 __all__ = [
-    'ServerSender',
     'Tracker',
 ]
 
@@ -32,8 +32,11 @@ RETRY_DELAYS: tuple[float, ...] = (5.0, 15.0, 60.0)
 """Seconds to wait before asking again, one try more for each delay"""
 
 
-class ServerSender(Protocol):
-    def send_nowait(self, *messages: MessageDataclass) -> None: ...
+@dataclass(slots=True)
+class _Watch:
+    worker: asyncio.Task[None] | None = None
+    sent: bool = False
+    """The server may know about the user in this session"""
 
 
 class Tracker:
@@ -50,70 +53,67 @@ class Tracker:
         self._scope: TaskScope = scope
         self._clock: Clock = clock
         self._online: bool = False
-        self._tracked: set[str] = set()
-        self._workers: dict[str, asyncio.Task[None]] = {}
-        self._sent: set[str] = set()
-        """The users that the server may know about in this session"""
+        self._watches: dict[str, _Watch] = {}
 
     def __len__(self) -> int:
-        return len(self._tracked)
+        return len(self._watches)
 
     def __contains__(self, username: object) -> bool:
-        return username in self._tracked
+        return username in self._watches
 
     def watch(self, username: str) -> None:
         """Have the server tell about a user, from now until :meth:`unwatch`"""
-        if username in self._tracked:
+        if username in self._watches:
             return
 
-        self._tracked.add(username)
-        self._start(username)
+        watch = self._watches[username] = _Watch()
+        self._start(username, watch)
 
     def unwatch(self, username: str) -> None:
-        if username not in self._tracked:
+        watch = self._watches.pop(username, None)
+        if watch is None:
             return
 
-        self._tracked.discard(username)
-        worker = self._workers.pop(username, None)
-        if worker is not None:
-            worker.cancel()
+        if watch.worker is not None:
+            watch.worker.cancel()
 
-        if username in self._sent:
-            self._sent.discard(username)
+        if watch.sent:
             self._send(m.RemoveUser.Request(username))
 
     def session_started(self) -> None:
         self._online = True
-        for username in sorted(self._tracked):
-            self._start(username)
+        for username, watch in sorted(self._watches.items()):
+            self._start(username, watch)
 
     def session_ended(self) -> None:
         """The server forgot everything, the users stay tracked"""
         self._online = False
-        self._sent.clear()
-        for worker in self._workers.values():
-            worker.cancel()
+        for watch in self._watches.values():
+            watch.sent = False
+            if watch.worker is not None:
+                watch.worker.cancel()
+                watch.worker = None
 
-        self._workers.clear()
-
-    def _start(self, username: str) -> None:
-        if not self._online or username in self._workers:
+    def _start(self, username: str, watch: _Watch) -> None:
+        if not self._online or watch.worker is not None:
             return
 
-        worker = self._scope.spawn(self._run(username), name=f'watch-{username}')
-        self._workers[username] = worker
-        worker.add_done_callback(lambda done: self._finished(username, done))
+        worker = self._scope.spawn(self._run(username, watch), name=f'watch-{username}')
+        watch.worker = worker
+        worker.add_done_callback(lambda done: self._finished(watch, done))
 
-    def _finished(self, username: str, worker: asyncio.Task[None]) -> None:
-        if self._workers.get(username) is worker:
-            del self._workers[username]
+    @staticmethod
+    def _finished(watch: _Watch, worker: asyncio.Task[None]) -> None:
+        # A watch that was started again has another worker by now
+        if watch.worker is worker:
+            watch.worker = None
 
-    async def _run(self, username: str) -> None:
+    async def _run(self, username: str, watch: _Watch) -> None:
         for delay in (*RETRY_DELAYS, None):
             try:
                 async with self._requests.expect(m.AddUser.Response, key=username) as expectation:
                     self._link.send_nowait(m.AddUser.Request(username))
-                    self._sent.add(username)
+                    watch.sent = True
                     await expectation.wait(ADD_TIMEOUT)
 
                 return
@@ -131,11 +131,5 @@ class Tracker:
                 await self._clock.sleep(delay)
 
     def _send(self, message: MessageDataclass) -> None:
-        if not self._online:
-            return
-
-        try:
-            self._link.send_nowait(message)
-
-        except ConnectionLost:
-            logger.debug("%s not sent, the server connection is gone", type(message).__qualname__)
+        if self._online:
+            send_if_connected(self._link, message, what=type(message).__qualname__)

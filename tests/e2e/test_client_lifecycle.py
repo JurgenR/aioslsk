@@ -305,7 +305,7 @@ class TestStartFailing:
             (S.STOPPING, None),
             (S.STOPPED, None),
         ]
-        assert again.client._listener.ports == (0, 0)
+        assert again.client._run.listener.ports == (0, 0)
 
     async def test_a_server_that_cannot_be_reached(self, make_client):
         alice = make_client(port=free_port())
@@ -315,7 +315,7 @@ class TestStartFailing:
 
         assert alice.client.state is S.STOPPED
         assert await alice.delivered() == [(S.CONNECTING, None), (S.STOPPING, None), (S.STOPPED, None)]
-        assert alice.client._listener.ports == (0, 0)
+        assert alice.client._run.listener.ports == (0, 0)
 
     async def test_a_listening_port_that_is_taken(self, make_client):
         taken = free_port()
@@ -350,7 +350,7 @@ class TestStartFailing:
             await starting
 
         assert alice.client.state is S.STOPPED
-        assert alice.client._listener.ports == (0, 0)
+        assert alice.client._run.listener.ports == (0, 0)
 
     async def test_a_failed_start_can_be_tried_again(self, mock_server, make_client):
         _, server_port = mock_server
@@ -417,7 +417,7 @@ class TestReconnect:
         server, _ = mock_server
         alice = make_client(reconnect=Reconnect(enabled=False))
         await alice.client.start()
-        ports = alice.client._listener.ports
+        ports = alice.client._run.listener.ports
         await alice.forget()
 
         await drop(server, 'alice')
@@ -425,7 +425,7 @@ class TestReconnect:
         await clock.advance(10_000)
 
         assert await alice.delivered() == [(S.DISCONNECTED, StateReason.CONNECTION_LOST)]
-        assert alice.client._listener.ports == ports  # still listening
+        assert alice.client._run.listener.ports == ports  # still listening
 
     async def test_connect_and_login_lead_out_of_disconnected(self, mock_server, make_client):
         server, _ = mock_server
@@ -465,7 +465,7 @@ class TestReconnect:
         await drop(server, 'alice')
         await alice.wait_for_state(S.DISCONNECTED)
 
-        port = alice.client._listener.ports[0]
+        port = alice.client._run.listener.ports[0]
         reader, writer = await asyncio.open_connection(LOCALHOST, port)
         try:
             assert port != 0
@@ -670,18 +670,18 @@ class TestConfig:
             ),
         )
 
-        upload_before = alice.client._limits.upload
+        upload_before = alice.client._run.limits.upload
         await alice.client.update_config(new)
         await eventually(lambda: any(isinstance(e, ConfigChanged) for e in alice.events))
 
         assert alice.client.config is new
         assert ConfigChanged(new, previous, restart_required=False) in alice.events
-        assert alice.client._limits.upload is upload_before  # set in place, not replaced
+        assert alice.client._run.limits.upload is upload_before  # set in place, not replaced
 
     async def test_a_change_of_the_listening_port_waits_for_a_restart(self, make_client):
         alice = make_client()
         await alice.client.start()
-        ports = alice.client._listener.ports
+        ports = alice.client._run.listener.ports
         previous = alice.client.config
         new = Config(
             previous.credentials,
@@ -701,11 +701,11 @@ class TestConfig:
         event = next(e for e in alice.events if isinstance(e, ConfigChanged))
         assert event.restart_required
         assert alice.client.config.network.listening_port == new.network.listening_port
-        assert alice.client._listener.ports == ports
+        assert alice.client._run.listener.ports == ports
 
         await alice.client.stop()
         await alice.client.start()
-        assert alice.client._listener.ports[0] == new.network.listening_port
+        assert alice.client._run.listener.ports[0] == new.network.listening_port
 
     async def test_two_helpers_changing_different_things_do_not_lose_one(self, make_client):
         import dataclasses
@@ -771,7 +771,7 @@ class TestStopping:
                 except asyncio.CancelledError:
                     pass  # a thread that cannot be interrupted
 
-        task = alice.client._scope.spawn(hung(), name='hung read', owning=True)
+        task = alice.client._run.scope.spawn(hung(), name='hung read', owning=True)
         await stuck.wait()
 
         stopping = asyncio.ensure_future(alice.client.stop())
@@ -785,14 +785,14 @@ class TestStopping:
         await stopping
 
         assert (await alice.delivered())[-1] == (S.STOPPED, StateReason.STOP_INCOMPLETE)
-        assert alice.client._database.is_open  # the task may still be using it
+        assert alice.client._run.database.is_open  # the task may still be using it
         with pytest.raises(ClientStoppedError, match='previous run'):
             await alice.client.start()
 
         release.set()
         await task
-        await eventually(lambda: alice.client._steps['the database'].done)
-        assert not alice.client._database.is_open
+        await eventually(lambda: alice.client._run._steps['the database'].done)
+        assert not alice.client._run.database.is_open
         await alice.forget()
         await alice.client.start()
         assert alice.client.state is S.READY
@@ -811,7 +811,7 @@ class TestStopping:
                 except asyncio.CancelledError:
                     pass
 
-        task = alice.client._scope.spawn(hung(), name='a network wait')
+        task = alice.client._run.scope.spawn(hung(), name='a network wait')
         await stuck.wait()
 
         stopping = asyncio.ensure_future(alice.client.stop())
@@ -831,7 +831,7 @@ class TestInternalFailure:
         await alice.forget()
 
         with caplog.at_level(logging.ERROR):
-            alice.client._fail(RuntimeError("a store thread died"))
+            alice.client._run.fail(RuntimeError("a store thread died"))
             await alice.wait_for_state(S.STOPPED)
             await eventually(lambda: len(alice.states) == 2)
 
@@ -850,7 +850,7 @@ class TestInternalFailure:
         async def broken() -> None:
             raise RuntimeError("a bug")
 
-        alice.client._link.connect = broken  # type: ignore[method-assign]
+        alice.client._run.link.connect = broken  # type: ignore[method-assign]
         with caplog.at_level(logging.ERROR):
             await drop(server, 'alice')
             await alice.wait_for_state(S.RECONNECTING)
@@ -869,11 +869,26 @@ class TestInternalFailure:
         await alice.client.start()
 
         stopping = asyncio.ensure_future(alice.client.stop())
-        alice.client._fail(RuntimeError("late"))
+        alice.client._run.fail(RuntimeError("late"))
         await stopping
         await let_the_loop_run()
 
         assert (await alice.delivered())[-1] == (S.STOPPED, StateReason.REQUESTED)
+
+    async def test_a_late_failure_of_a_run_that_ended_leaves_the_next_one_alone(self, make_client):
+        alice = make_client()
+        await alice.client.start()
+        ended = alice.client._run
+        await alice.client.stop()
+        await alice.client.start()
+        assert alice.client._run is not ended
+        await alice.forget()
+
+        ended.fail(RuntimeError("a thread of the past died"))
+        await let_the_loop_run()
+
+        assert alice.client.state is S.READY
+        assert await alice.delivered() == []
 
 
 async def silent_server(port: int) -> asyncio.Server:
@@ -912,13 +927,13 @@ class TestStopWhileStarting:
         server, _ = mock_server
         alice = make_client()
         gate = asyncio.Event()
-        original = alice.client._session._open
+        original = alice.client._run.session._open
 
         async def paused() -> None:
             await gate.wait()
             await original()
 
-        alice.client._session._open = paused  # type: ignore[method-assign]
+        alice.client._run.session._open = paused  # type: ignore[method-assign]
         starting = asyncio.ensure_future(alice.client.start())
         await eventually(lambda: alice.client.state is S.CONNECTING)
 
@@ -929,9 +944,9 @@ class TestStopWhileStarting:
         gate.set()
         await let_the_loop_run()
         assert alice.client.state is S.STOPPED
-        assert not alice.client._link.connected
+        assert not alice.client._run.link.connected
         assert server.find_peer_by_name('alice') is None
-        assert alice.client._listener.ports == (0, 0)
+        assert alice.client._run.listener.ports == (0, 0)
 
     async def test_while_the_server_does_not_answer_the_login(self, make_client):
         port = free_port()
@@ -947,7 +962,7 @@ class TestStopWhileStarting:
             with pytest.raises(ClientStoppedError):
                 await starting
             assert alice.client.state is S.STOPPED
-            assert not alice.client._link.connected
+            assert not alice.client._run.link.connected
         finally:
             quiet.close()
 
@@ -965,21 +980,21 @@ class TestStopWhileStarting:
                 await starting
 
             assert alice.client.state is S.STOPPED
-            assert not alice.client._link.connected
-            assert alice.client._listener.ports == (0, 0)
+            assert not alice.client._run.link.connected
+            assert alice.client._run.listener.ports == (0, 0)
         finally:
             quiet.close()
 
     async def test_a_cancelled_start_can_be_followed_by_another(self, mock_server, make_client):
         alice = make_client()
         gate = asyncio.Event()
-        original = alice.client._session._open
+        original = alice.client._run.session._open
 
         async def paused() -> None:
             await gate.wait()
             await original()
 
-        alice.client._session._open = paused  # type: ignore[method-assign]
+        alice.client._run.session._open = paused  # type: ignore[method-assign]
         starting = asyncio.ensure_future(alice.client.start())
         await eventually(lambda: alice.client.state is S.CONNECTING)
         starting.cancel()
@@ -1017,7 +1032,7 @@ class TestCancellingManualSteps:
                 await task
 
             assert alice.client.state is S.DISCONNECTED
-            assert not alice.client._link.connected
+            assert not alice.client._run.link.connected
         finally:
             quiet.close()
 
@@ -1028,7 +1043,7 @@ class TestCancellingManualSteps:
         async def paused() -> None:
             await gate.wait()
 
-        alice.client._link.connect = paused  # type: ignore[method-assign]
+        alice.client._run.link.connect = paused  # type: ignore[method-assign]
         task = asyncio.ensure_future(alice.client.connect())
         await eventually(lambda: alice.client.state is S.CONNECTING)
 
@@ -1113,7 +1128,7 @@ class TestStoppingFromACallback:
         alice.client.events.on(ClientStateChanged, on_state)
         await alice.client.start()
         await asyncio.wait_for(finished.wait(), 5)
-        await eventually(lambda: alice.client._events_closed.done)
+        await eventually(lambda: alice.client._run._events_closed.done)
 
         await alice.client.start()
 
@@ -1155,7 +1170,7 @@ class TestStopDeadlines:
     async def test_a_step_that_does_not_end_does_not_hold_up_the_others(self, make_client, clock, caplog):
         alice = make_client()
         await alice.client.start()
-        link = alice.client._link
+        link = alice.client._run.link
         original = link.close
         gate = asyncio.Event()
 
@@ -1171,17 +1186,17 @@ class TestStopDeadlines:
         await stopping
 
         assert alice.client.state is S.STOPPED
-        assert alice.client._decoder._closed  # the steps after it ran
+        assert alice.client._run.decoder._closed  # the steps after it ran
         assert (S.STOPPED, StateReason.STOP_INCOMPLETE) in await alice.delivered()
         assert any('the server link' in record.getMessage() for record in caplog.records)
 
         gate.set()
-        await eventually(lambda: alice.client._steps['the server link'].done)
+        await eventually(lambda: alice.client._run._steps['the server link'].done)
 
     async def test_the_client_does_not_start_before_the_step_is_done(self, make_client, clock):
         alice = make_client()
         await alice.client.start()
-        link = alice.client._link
+        link = alice.client._run.link
         original = link.close
         gate = asyncio.Event()
 
@@ -1199,7 +1214,7 @@ class TestStopDeadlines:
             await alice.client.start()
 
         gate.set()
-        await eventually(lambda: alice.client._steps['the server link'].done)
+        await eventually(lambda: alice.client._run._steps['the server link'].done)
         await alice.client.start()
         assert alice.client.state is S.READY
 
@@ -1210,15 +1225,15 @@ class TestStopDeadlines:
         async def failing() -> None:
             raise OSError("broken")
 
-        alice.client._pool.close = failing  # type: ignore[method-assign]
+        alice.client._run.pool.close = failing  # type: ignore[method-assign]
         alice.client.stop_failure_expected = True  # type: ignore[attr-defined]
 
         with pytest.raises(OSError, match='broken'):
             await alice.client.stop()
 
         assert alice.client.state is S.STOPPED
-        assert alice.client._decoder._closed
-        assert not alice.client._link.connected
+        assert alice.client._run.decoder._closed
+        assert not alice.client._run.link.connected
 
 
 class TestOverlappingOperations:
@@ -1301,10 +1316,10 @@ class TestOverlappingOperations:
             if not task.cancelled() and task.exception() is not None:
                 assert isinstance(task.exception(), self.ALLOWED), f"seed {seed}: {task.exception()!r} {log}"
 
-        await eventually(lambda: client._events_closed.done)
+        await eventually(lambda: client._run._events_closed.done)
         assert client.state is S.STOPPED, f"seed {seed}: {log}"
-        assert not client._link.connected, f"seed {seed}: {log}"
-        assert client._listener.ports == (0, 0), f"seed {seed}: {log}"
+        assert not client._run.link.connected, f"seed {seed}: {log}"
+        assert client._run.listener.ports == (0, 0), f"seed {seed}: {log}"
 
 
 class TestDataDirectory:
@@ -1314,7 +1329,7 @@ class TestDataDirectory:
         await alice.client.start()
 
         assert (tmp_path / 'data' / 'aioslsk.db').is_file()
-        assert alice.client._database.path.parent == tmp_path / 'data'
+        assert alice.client._run.database.path.parent == tmp_path / 'data'
 
     async def test_a_second_client_cannot_use_the_directory(self, make_client, tmp_path: Path):
         alice, bob = make_client(data_dir=tmp_path), make_client('bob', data_dir=tmp_path)
@@ -1340,17 +1355,17 @@ class TestDataDirectory:
     async def test_the_same_database_after_a_restart(self, make_client, tmp_path: Path):
         alice = make_client(data_dir=tmp_path)
         await alice.client.start()
-        store_id = alice.client._database.store_id
+        store_id = alice.client._run.database.store_id
         await alice.client.stop()
 
         await alice.client.start()
 
-        assert alice.client._database.store_id == store_id
+        assert alice.client._run.database.store_id == store_id
 
     async def test_without_a_directory_the_database_is_temporary(self, make_client):
         alice = make_client()
         await alice.client.start()
-        path = alice.client._database.path
+        path = alice.client._run.database.path
         assert path.is_file()
 
         await alice.client.stop()
@@ -1364,7 +1379,7 @@ class TestDataDirectory:
         await alice.client.start()
         await bob.client.start()
 
-        assert alice.client._database.path != bob.client._database.path
+        assert alice.client._run.database.path != bob.client._run.database.path
 
     async def test_a_failed_start_leaves_no_database_open(self, make_client, tmp_path: Path):
         alice = make_client(data_dir=tmp_path, port=free_port())  # nothing listens there
@@ -1373,7 +1388,7 @@ class TestDataDirectory:
             await alice.client.start()
 
         assert alice.client.state is S.STOPPED
-        assert not alice.client._database.is_open
+        assert not alice.client._run.database.is_open
         bob = make_client('bob', data_dir=tmp_path)
         await bob.client.start()
 
@@ -1388,7 +1403,7 @@ class TestDataDirectory:
 
         (changed,) = [e for e in alice.events if isinstance(e, ConfigChanged)]
         assert changed.restart_required
-        assert alice.client._database.path.parent == tmp_path / 'a'
+        assert alice.client._run.database.path.parent == tmp_path / 'a'
 
 
 class TestStoreFailures:
@@ -1400,13 +1415,13 @@ class TestStoreFailures:
         async def failing() -> None:
             raise StoreError("the database failed: disk I/O error")
 
-        alice.client._transfer_store.flush = failing  # type: ignore[method-assign]
+        alice.client._run.transfer_store.flush = failing  # type: ignore[method-assign]
         alice.client.stop_failure_expected = True  # type: ignore[attr-defined]
 
         with pytest.raises(StoreError, match='disk I/O'):
             await alice.client.stop()
 
-        database = alice.client._database
+        database = alice.client._run.database
         assert not database.is_open
         assert all(
             worker is None or not worker._thread.is_alive()  # type: ignore[union-attr]
@@ -1427,14 +1442,14 @@ class TestStoreFailures:
         async def failing_close() -> None:
             raise StoreError("close")
 
-        alice.client._transfer_store.flush = failing_flush  # type: ignore[method-assign]
-        original_close = alice.client._database.close
+        alice.client._run.transfer_store.flush = failing_flush  # type: ignore[method-assign]
+        original_close = alice.client._run.database.close
 
         async def close() -> None:
             await original_close()
             await failing_close()
 
-        alice.client._database.close = close  # type: ignore[method-assign]
+        alice.client._run.database.close = close  # type: ignore[method-assign]
         alice.client.stop_failure_expected = True  # type: ignore[attr-defined]
 
         with pytest.raises(ExceptionGroup) as raised:

@@ -13,6 +13,7 @@ import abc
 import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
+from datetime import UTC, datetime
 import heapq
 import itertools
 import logging
@@ -32,6 +33,11 @@ THREAD_WORK_POLL: float = 0.001
 logger = logging.getLogger(__name__)
 
 T = TypeVar('T')
+
+
+def epoch_to_datetime(value: float) -> datetime:
+    """Seconds since the epoch as a moment in UTC"""
+    return datetime.fromtimestamp(value, UTC)
 
 
 class TimerHandle(Protocol):

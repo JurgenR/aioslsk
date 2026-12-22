@@ -10,7 +10,8 @@ from aioslsk._api.chat import Chat
 from aioslsk._api.config_holder import ConfigHolder, derived_events
 from aioslsk._api.interests import Interests
 from aioslsk._api.rooms import Rooms
-from aioslsk._api.users import Users, UsersParts
+from aioslsk._api.run import RunAccess
+from aioslsk._api.users import Users
 from aioslsk._api.watch import Watch
 from aioslsk._model.config import Config, Credentials, InterestsConfig, RoomsConfig, UsersConfig
 from aioslsk._model.enums import BlockFlag, UserStatus
@@ -157,16 +158,39 @@ class FakeInterests:
         raise NotImplementedError
 
 
+class FakeRun:
+    """The components of one run, as the facade of the users sees them"""
+
+    def __init__(self, service: FakeService) -> None:
+        self.users = FakeRegistry()
+        self.user_service = service
+        self.interests = FakeInterests()
+
+
+class TestRunAccess:
+    def test_it_resolves_the_run_at_the_call(self):
+        runs = ['first']
+        access = RunAccess(lambda: runs[-1], lambda: True)
+
+        assert access.current() == access.last() == 'first'
+        runs.append('second')
+        assert access.current() == access.last() == 'second'
+
+    def test_the_last_run_can_be_read_while_stopped(self):
+        access = RunAccess(lambda: 'ended', lambda: False)
+
+        with pytest.raises(ClientStoppedError):
+            access.current()
+        assert access.last() == 'ended'
+
+
 class TestUsers:
     def make(self, running: bool = True) -> tuple[Users, Holder, FakeService]:
         holder = Holder()
         service = FakeService()
-        users = Users(
-            lambda: UsersParts(FakeRegistry(), service, FakeInterests()),
-            holder.holder.mutate_config,
-            lambda: holder.holder.current,
-            lambda: running,
-        )
+        self.run = FakeRun(service)
+        access = RunAccess(lambda: self.run, lambda: running)
+        users = Users(access, holder.holder.mutate_config, lambda: holder.holder.current)
         return users, holder, service
 
     def test_a_followed_user_has_a_snapshot(self):
@@ -192,7 +216,7 @@ class TestUsers:
         other = await users.watch('bob')
         await other.cancel()
         second = FakeService()
-        users._parts = lambda: UsersParts(FakeRegistry(), second, FakeInterests())
+        self.run = FakeRun(second)
 
         users._replay_watches()
         await one.cancel()
@@ -206,7 +230,7 @@ class TestUsers:
         users, _, _ = self.make()
         watch = await users.watch('alice')
         second = FakeService()
-        users._parts = lambda: UsersParts(FakeRegistry(), second, FakeInterests())
+        self.run = FakeRun(second)
 
         await watch.cancel()
 
@@ -217,7 +241,7 @@ class TestUsers:
         watch = await users.watch('alice')
         await watch.cancel()
         second = FakeService()
-        users._parts = lambda: UsersParts(FakeRegistry(), second, FakeInterests())
+        self.run = FakeRun(second)
 
         users._replay_watches()
 
@@ -229,7 +253,7 @@ class TestUsers:
         waiting = asyncio.ensure_future(users.watch('alice'))
         await let_the_loop_run()
         second = FakeService()
-        users._parts = lambda: UsersParts(FakeRegistry(), second, FakeInterests())
+        self.run = FakeRun(second)
         users._replay_watches()
         first.arrived.set()
 
@@ -299,7 +323,7 @@ class TestUsers:
 class TestRooms:
     async def test_the_auto_join_list_is_a_setting(self):
         holder = Holder()
-        rooms = Rooms(lambda: None, holder.holder.mutate_config, lambda: holder.holder.current, lambda: True)  # type: ignore[arg-type, return-value]
+        rooms = Rooms(RunAccess(lambda: None, lambda: True), holder.holder.mutate_config, lambda: holder.holder.current)  # type: ignore[arg-type]
 
         await rooms.set_auto_join('a')
         await rooms.set_auto_join('b')
@@ -312,7 +336,7 @@ class TestRooms:
 
     async def test_a_stopped_client_refuses_to_join(self):
         holder = Holder()
-        rooms = Rooms(lambda: None, holder.holder.mutate_config, lambda: holder.holder.current, lambda: False)  # type: ignore[arg-type, return-value]
+        rooms = Rooms(RunAccess(lambda: None, lambda: False), holder.holder.mutate_config, lambda: holder.holder.current)  # type: ignore[arg-type]
 
         with pytest.raises(ClientStoppedError):
             await rooms.join('a')
@@ -321,7 +345,7 @@ class TestRooms:
 class TestInterests:
     def make(self) -> tuple[Interests, Holder]:
         holder = Holder()
-        return Interests(lambda: None, holder.holder.mutate_config, lambda: True), holder  # type: ignore[arg-type, return-value]
+        return Interests(RunAccess(lambda: None, lambda: True), holder.holder.mutate_config), holder  # type: ignore[arg-type]
 
     async def test_liking_and_hating_are_exclusive(self):
         interests, holder = self.make()
@@ -349,7 +373,7 @@ class TestInterests:
 
 class TestChat:
     async def test_a_stopped_client_refuses(self):
-        chat = Chat(lambda: None, lambda: False)  # type: ignore[arg-type, return-value]
+        chat = Chat(RunAccess(lambda: None, lambda: False))  # type: ignore[arg-type]
 
         with pytest.raises(ClientStoppedError):
             await chat.send('alice', 'hi')

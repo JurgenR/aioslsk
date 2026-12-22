@@ -2,18 +2,30 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from aioslsk._transport.errors import ConnectionLost
 from aioslsk._transport.requests import RequestRegistry
 from aioslsk._transport.router import Router
+from aioslsk._transport.server_requests import ServerRequests
 from aioslsk._transport.types import CloseReason
 from aioslsk._util.clock import ManualClock
+from aioslsk._util.tasks import TaskScope
 from tests.unit.transport.helpers import FakeConnection
 
 
 class Link:
-    def __init__(self) -> None:
+    """What the server connection is for the services: it records what is
+    written and asks through the same code as the real one
+    """
+
+    def __init__(self, requests: RequestRegistry, scope: TaskScope) -> None:
         self.sent: list[object] = []
         self.fail: bool = False
+        self._asker = ServerRequests(self, requests, scope)
+
+    async def request(self, message: object, reply_type: type, **options: Any) -> Any:
+        return await self._asker.request(message, reply_type, **options)  # type: ignore[arg-type]
 
     def send_nowait(self, *messages: object) -> None:
         if self.fail:
@@ -28,9 +40,9 @@ class Link:
 class Wire:
     """The link, the registry of requests and the router of one test"""
 
-    def __init__(self, clock: ManualClock) -> None:
-        self.link = Link()
+    def __init__(self, clock: ManualClock, scope: TaskScope) -> None:
         self.requests = RequestRegistry(clock, strict=True)
+        self.link = Link(self.requests, scope)
         self.router = Router(self.requests, strict=True)
         self.connection = FakeConnection()
 

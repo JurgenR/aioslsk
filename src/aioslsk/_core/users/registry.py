@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 import logging
 
 from ..._model.config import Config, UsersConfig
@@ -20,9 +20,8 @@ from ..._model.events import Event, UserStatsUpdated, UserStatusChanged, UserUnw
 from ..._model.users import UserSnapshot, UserStats
 from ..._transport.connection import MessageConnection
 from ..._transport.router import Router
-from ..._util.clock import Clock, SystemClock
+from ..._util.clock import Clock, SystemClock, epoch_to_datetime
 from ..._util.config_view import ConfigView
-from ..._util.signal import Signal
 from ...protocol import messages as m
 from ...protocol import primitives
 from ..session import SessionInfo
@@ -32,6 +31,7 @@ from .tracker import Tracker
 __all__ = [
     'FollowReason',
     'UserRegistry',
+    'parse_status',
 ]
 
 logger = logging.getLogger(__name__)
@@ -43,13 +43,27 @@ SERVER_REASONS: frozenset[FollowReason] = frozenset(
 """The reasons that need the server to be asked to tell about the user"""
 
 
+def parse_status(value: int, username: str) -> UserStatus | None:
+    """The status that the server means, ``None`` when it is not one we know
+
+    A value that we do not know is a status that we have no word for, so what
+    is known of the user stays as it is. An answer to a question has to say
+    something, it says the user is offline
+    """
+    try:
+        return UserStatus(value)
+
+    except ValueError:
+        logger.warning("unknown status %d for %s", value, username)
+        return None
+
+
 @dataclass(slots=True)
 class _Entry:
     reasons: Counter[FollowReason] = field(default_factory=Counter)
     status: UserStatus | None = None
     status_updated_at: datetime | None = None
     stats: UserStats | None = None
-    tracked: bool = False
 
     def needs_server(self) -> bool:
         return any(self.reasons[reason] > 0 for reason in SERVER_REASONS)
@@ -62,7 +76,6 @@ class UserRegistry:
     :param config: the part of the configuration with the friends and the
         blocked users
     :param publish: gives an event to the public event bus
-    :param strict: raise what is only logged otherwise
     """
 
     def __init__(
@@ -71,8 +84,6 @@ class UserRegistry:
         config: ConfigView[UsersConfig],
         publish: Callable[[Event], None],
         clock: Clock | None = None,
-        *,
-        strict: bool = False,
     ) -> None:
         self._tracker: Tracker = tracker
         self._config: ConfigView[UsersConfig] = config
@@ -86,19 +97,18 @@ class UserRegistry:
         """
         self._online: bool = False
         self._username: str | None = None
-        self.status_changed: Signal[[str, UserStatus | None, UserStatus | None]] = Signal(
-            'users.status_changed', strict=strict
-        )
-        """``(username, status, previous)``. ``None`` is a status that is not
-        known, which it is when the session is over
-        """
-        self.stats_updated: Signal[[str, UserStats]] = Signal('users.stats_updated', strict=strict)
-        """``(username, stats)``"""
-        self.privileges_changed: Signal[[str, bool]] = Signal('users.privileges_changed', strict=strict)
-        """``(username, privileged)``"""
+        self._on_status_changed: Callable[[str, UserStatus | None, UserStatus | None], None] | None = None
 
     def __len__(self) -> int:
         return len(self._entries)
+
+    def set_status_listener(self, listener: Callable[[str, UserStatus | None, UserStatus | None], None]) -> None:
+        """Call ``listener(username, status, previous)`` when the status of a
+        followed user changes. ``None`` is a status that is not known, which
+        it is when the session is over. The listener updates state or starts
+        a task and does not raise
+        """
+        self._on_status_changed = listener
 
     @property
     def username(self) -> str | None:
@@ -157,9 +167,9 @@ class UserRegistry:
         if entry is None:
             entry = self._entries[username] = _Entry()
 
+        needed = entry.needs_server()
         entry.reasons[reason] += 1
-        if reason in SERVER_REASONS and not entry.tracked:
-            entry.tracked = True
+        if not needed and entry.needs_server():
             self._tracker.watch(username)
 
         if announce and reason is FollowReason.WATCH and entry.reasons[reason] == 1:
@@ -174,14 +184,14 @@ class UserRegistry:
             logger.warning("%s is not followed for %s", username, reason.name)
             return
 
+        needed = entry.needs_server()
         entry.reasons[reason] -= 1
         if entry.reasons[reason] == 0:
             del entry.reasons[reason]
             if reason is FollowReason.WATCH:
                 self._publish(UserUnwatched(username))
 
-        if entry.tracked and not entry.needs_server():
-            entry.tracked = False
+        if needed and not entry.needs_server():
             self._tracker.unwatch(username)
 
         if not entry.reasons:
@@ -230,7 +240,7 @@ class UserRegistry:
             entry.status_updated_at = None
             entry.stats = None
             if previous is not None:
-                self.status_changed.emit(username, None, previous)
+                self._status_changed(username, None, previous)
 
     # What the server sends
 
@@ -246,12 +256,11 @@ class UserRegistry:
             return
 
         if not isinstance(status, UserStatus):
-            try:
-                status = UserStatus(status)
-
-            except ValueError:
-                logger.warning("unknown status %d for %s", status, username)
+            parsed = parse_status(status, username)
+            if parsed is None:
                 return
+
+            status = parsed
 
         previous = entry.status
         if previous is status:
@@ -259,7 +268,7 @@ class UserRegistry:
 
         entry.status = status
         entry.status_updated_at = self._now()
-        self.status_changed.emit(username, status, previous)
+        self._status_changed(username, status, previous)
         self._publish(UserStatusChanged(username, previous))
 
     def apply_stats(self, username: str, stats: primitives.UserStats) -> None:
@@ -273,7 +282,6 @@ class UserRegistry:
         entry.stats = UserStats(
             stats.avg_speed, stats.uploads, stats.shared_file_count, stats.shared_folder_count, self._now()
         )
-        self.stats_updated.emit(username, entry.stats)
         self._publish(UserStatsUpdated(username))
 
     def _on_add_user(self, message: m.AddUser.Response, connection: MessageConnection) -> None:
@@ -316,7 +324,9 @@ class UserRegistry:
         else:
             self._privileged.discard(username)
 
-        self.privileges_changed.emit(username, privileged)
+    def _status_changed(self, username: str, status: UserStatus | None, previous: UserStatus | None) -> None:
+        if self._on_status_changed is not None:
+            self._on_status_changed(username, status, previous)
 
     def _now(self) -> datetime:
-        return datetime.fromtimestamp(self._clock.time(), UTC)
+        return epoch_to_datetime(self._clock.time())

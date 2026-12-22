@@ -494,8 +494,7 @@ class TestCoalescing:
 
     async def test_a_merge_keeps_what_the_replaced_event_held(self, bus: EventBus, events: Events):
         bus.set_subject(Batch, lambda event: 'batch')
-        bus.set_coalescing(Batch)
-        bus.set_merge(Batch, lambda old, new: Batch(tuple(sorted({*old.keys, *new.keys}))))  # type: ignore[attr-defined]
+        bus.set_coalescing(Batch, lambda old, new: Batch(tuple(sorted({*old.keys, *new.keys}))))  # type: ignore[attr-defined]
         async with events.stream(Batch, overflow=OverflowPolicy.COALESCE) as stream:
             bus.publish(Batch((1, 2)))
             bus.publish(Batch((2, 3)))
@@ -505,8 +504,7 @@ class TestCoalescing:
     async def test_a_merge_does_not_cross_a_change_of_the_subject(self, bus: EventBus, events: Events):
         bus.set_subject(Batch, lambda event: 'batch')
         bus.set_subject(Changed, lambda event: 'batch')
-        bus.set_coalescing(Batch)
-        bus.set_merge(Batch, lambda old, new: Batch(tuple(sorted({*old.keys, *new.keys}))))  # type: ignore[attr-defined]
+        bus.set_coalescing(Batch, lambda old, new: Batch(tuple(sorted({*old.keys, *new.keys}))))  # type: ignore[attr-defined]
         async with events.stream(Batch, Changed, overflow=OverflowPolicy.COALESCE) as stream:
             bus.publish(Batch((1,)))
             bus.publish(Changed(1))

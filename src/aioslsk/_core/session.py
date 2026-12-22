@@ -35,6 +35,7 @@ from .._transport.listener import Listener
 from .._transport.router import Router
 from .._transport.server_link import ServerLink
 from .._transport.types import CloseReason
+from .._util.backoff import BACKOFF_JITTER, backoff
 from .._util.clock import Clock, SystemClock
 from .._util.config_view import ConfigView
 from .._util.tasks import TaskScope
@@ -47,12 +48,6 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
-
-RECONNECT_FACTOR: float = 2
-RECONNECT_MAX_DOUBLINGS: int = 32
-"""The delay stops doubling after this many attempts, whatever the maximum is"""
-RECONNECT_JITTER: float = 0.2
-"""The delay between attempts varies by this fraction, either way"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,7 +189,7 @@ class Session:
     # Reacting to the server
 
     def on_server_closed(self, reason: CloseReason) -> None:
-        """The connection to the server ended, wired to ``ServerLink.closed``"""
+        """The connection to the server ended, the close handler of the link"""
         if self._state is not ClientState.READY:
             return
 
@@ -353,10 +348,7 @@ class Session:
                 return
 
     def _delay(self, config: Reconnect, attempt: int) -> float:
-        delay = float(
-            min(config.initial_delay * RECONNECT_FACTOR ** min(attempt, RECONNECT_MAX_DOUBLINGS), config.max_delay)
-        )
-        return delay * (1 + RECONNECT_JITTER * self._jitter())
+        return backoff(config.initial_delay, config.max_delay, attempt, BACKOFF_JITTER * self._jitter())
 
     # State
 

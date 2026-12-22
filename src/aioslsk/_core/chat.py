@@ -3,20 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
 import logging
-from typing import Protocol
 
 from .._model.config import UsersConfig
 from .._model.enums import BlockFlag
 from .._model.events import Event, PrivateMessageReceived
 from .._transport.connection import MessageConnection
-from .._transport.errors import ConnectionLost
 from .._transport.router import Router
+from .._util.clock import epoch_to_datetime
 from .._util.config_view import ConfigView
 from ..protocol import messages as m
-from ..protocol.primitives import MessageDataclass
-from .ask import not_connected
+from .ask import ServerPort, not_connected, send_if_connected
 
 __all__ = [
     'Chat',
@@ -28,11 +25,6 @@ SERVER_USERNAME: str = 'server'
 """The name that the messages of the server itself come from"""
 
 
-class ServerLink(Protocol):
-    def send_nowait(self, *messages: MessageDataclass) -> None: ...
-    async def send(self, *messages: MessageDataclass) -> None: ...
-
-
 class Chat:
     """Sends private messages and publishes the ones that arrive
 
@@ -42,11 +34,11 @@ class Chat:
 
     def __init__(
         self,
-        link: ServerLink,
+        link: ServerPort,
         users: ConfigView[UsersConfig],
         publish: Callable[[Event], None],
     ) -> None:
-        self._link: ServerLink = link
+        self._link: ServerPort = link
         self._config: ConfigView[UsersConfig] = users
         self._publish: Callable[[Event], None] = publish
 
@@ -74,11 +66,11 @@ class Chat:
     def _on_private_message(self, message: m.PrivateChatMessage.Response, connection: MessageConnection) -> None:
         # The server repeats a message until it is acknowledged, also for the
         # ones we drop
-        try:
-            self._link.send_nowait(m.PrivateChatMessageAck.Request(message.chat_id))
-
-        except ConnectionLost:
-            logger.debug("the acknowledgement of message %d was not sent, the connection is gone", message.chat_id)
+        send_if_connected(
+            self._link,
+            m.PrivateChatMessageAck.Request(message.chat_id),
+            what=f"the acknowledgement of {message.chat_id}",
+        )
 
         if BlockFlag.MESSAGES in self._config().blocked.get(message.username, BlockFlag.NONE):
             logger.debug("dropped a message of blocked user %s", message.username)
@@ -88,7 +80,7 @@ class Chat:
             PrivateMessageReceived(
                 message.username,
                 message.message,
-                datetime.fromtimestamp(message.timestamp, UTC),
+                epoch_to_datetime(message.timestamp),
                 from_server=message.username == SERVER_USERNAME,
             )
         )

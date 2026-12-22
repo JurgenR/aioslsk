@@ -4,14 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 import logging
 from types import MappingProxyType
-from typing import Protocol
 
 from .._model.config import RoomsConfig, UsersConfig
 from .._model.enums import BlockFlag, RoomLeftReason, RoomRole
-from .._model.errors import AioSlskError, RequestTimeoutError, RoomJoinError
+from .._model.errors import AioSlskError, NotConnectedError, RequestTimeoutError, RoomJoinError
 from .._model.events import (
     Event,
     PublicChatMessageReceived,
@@ -31,14 +30,14 @@ from .._transport.connection import MessageConnection
 from .._transport.errors import ConnectionLost
 from .._transport.requests import RequestRegistry
 from .._transport.router import Router
-from .._util.clock import Clock
+from .._util.clock import Clock, epoch_to_datetime
 from .._util.coalescer import Coalescer
 from .._util.config_view import ConfigView
 from .._util.tasks import TaskScope
 from .._util.waiters import wait_first
 from ..protocol import messages as m
 from ..protocol.primitives import MessageDataclass
-from .ask import REQUEST_TIMEOUT, ask, not_connected
+from .ask import REQUEST_TIMEOUT, ServerPort, ask, not_connected, send_if_connected
 from .session import SessionInfo
 from .users.registry import FollowReason, UserRegistry
 
@@ -60,11 +59,8 @@ class _Room:
     owner: str | None = None
     operators: set[str] = field(default_factory=set)
     private_members: set[str] = field(default_factory=set)
-
-
-class ServerLink(Protocol):
-    def send_nowait(self, *messages: MessageDataclass) -> None: ...
-    async def send(self, *messages: MessageDataclass) -> None: ...
+    joined_at: int = 0
+    """When the server confirmed the join, counted over all rooms"""
 
 
 class Rooms:
@@ -82,7 +78,7 @@ class Rooms:
 
     def __init__(
         self,
-        link: ServerLink,
+        link: ServerPort,
         requests: RequestRegistry,
         users: UserRegistry,
         config: ConfigView[RoomsConfig],
@@ -91,7 +87,7 @@ class Rooms:
         scope: TaskScope,
         clock: Clock,
     ) -> None:
-        self._link: ServerLink = link
+        self._link: ServerPort = link
         self._requests: RequestRegistry = requests
         self._users: UserRegistry = users
         self._config: ConfigView[RoomsConfig] = config
@@ -100,15 +96,15 @@ class Rooms:
         self._scope: TaskScope = scope
         self._clock: Clock = clock
         self._rooms: dict[str, _Room] = {}
-        self._rejoin: dict[str, bool] = {}
-        """The rooms that we are in or were in when the session ended and did
-        not leave, by whether they are private, in the order that they were
-        joined. A room is dropped when it is left or when the server refuses it
+        self._wanted: dict[str, bool] = {}
+        """The rooms that we asked to be in, by whether they are private. The
+        server may not have confirmed them yet. A room is dropped when it is
+        left or when the server refuses it, a session that ends keeps them
         """
+        self._confirmed: int = 0
         self._online: bool = False
         self._invites: bool | None = None
         self._public_chat: bool | None = None
-        self._lists: Coalescer[str, RoomList] = Coalescer(scope)
         self._joins: Coalescer[tuple[str, bool], RoomSnapshot] = Coalescer(scope)
         self._leaves: Coalescer[str, None] = Coalescer(scope)
 
@@ -147,7 +143,8 @@ class Rooms:
     @property
     def joined(self) -> list[RoomSnapshot]:
         """The rooms that we are in, in the order that they were joined"""
-        return [self._snapshot(room) for name in self._rejoin if (room := self._rooms.get(name)) and room.joined]
+        rooms = sorted((room for room in self._rooms.values() if room.joined), key=lambda room: room.joined_at)
+        return [self._snapshot(room) for room in rooms]
 
     def members(self, name: str) -> list[UserSnapshot]:
         """The members of a room that we are in"""
@@ -198,18 +195,18 @@ class Rooms:
             messages.append(m.TogglePrivateRoomInvites.Request(self._invites))
         if self._public_chat is not None:
             messages.append(m.EnablePublicChat.Request() if self._public_chat else m.DisablePublicChat.Request())
-        self._send(*messages)
+        send_if_connected(self._link, *messages, what="the messages to the rooms")
 
         # What we want to be in stays until it is left or refused: a session
         # that ends before the rooms are joined must not lose them
         config = self._config()
         wanted = dict.fromkeys(config.auto_join, False)
         if config.rejoin_on_reconnect:
-            for name, private in self._rejoin.items():
+            for name, private in self._wanted.items():
                 wanted.setdefault(name, private)
 
         else:
-            self._rejoin.clear()
+            self._wanted.clear()
 
         for name, private in wanted.items():
             self._scope.spawn(self._rejoin_room(name, private), name=f'rejoin-{name}')
@@ -225,16 +222,6 @@ class Rooms:
         # What the server told cannot be trusted anymore
         self._rooms.clear()
 
-    def _send(self, *messages: MessageDataclass) -> None:
-        if not messages:
-            return
-
-        try:
-            self._link.send_nowait(*messages)
-
-        except ConnectionLost:
-            logger.debug("%d messages were not sent, the server connection is gone", len(messages))
-
     async def _rejoin_room(self, name: str, private: bool) -> None:
         try:
             await self.join(name, private)
@@ -246,10 +233,7 @@ class Rooms:
 
     async def room_list(self) -> RoomList:
         """The list of rooms, as the server sends it now"""
-        return await self._lists.run('', self._ask_list)
-
-    async def _ask_list(self) -> RoomList:
-        reply = await ask(self._link, self._requests, m.RoomList.Response, m.RoomList.Request())
+        reply = await ask(self._link, m.RoomList.Response, m.RoomList.Request(), share=True)
         return _room_list(reply)
 
     async def join(self, name: str, private: bool = False) -> RoomSnapshot:
@@ -284,6 +268,22 @@ class Rooms:
         return await self._joins.run((name, private), lambda: self._join(name, private))
 
     async def _join(self, name: str, private: bool) -> RoomSnapshot:
+        asked_before = name in self._wanted
+        self._wanted[name] = private
+        try:
+            return await self._ask_join(name, private)
+
+        except RequestTimeoutError:
+            # The answer may still come and then the room is ours
+            raise
+
+        except BaseException:
+            if not asked_before:
+                self._wanted.pop(name, None)
+
+            raise
+
+    async def _ask_join(self, name: str, private: bool) -> RoomSnapshot:
         async with (
             self._requests.expect(m.JoinRoom.Response, key=name) as joined,
             self._requests.expect(m.CannotCreateRoom.Response, key=name) as refused,
@@ -320,7 +320,7 @@ class Rooms:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while waiting. The room may have been left
         """
-        self._rejoin.pop(name, None)
+        self._wanted.pop(name, None)
         room = self._rooms.get(name)
         if (room is None or not room.joined) and not self._joining(name):
             return
@@ -336,27 +336,30 @@ class Rooms:
             error = await self._joins.wait((name, private))
             unanswered = unanswered or isinstance(error, RequestTimeoutError)
 
-        # The join put it back
-        self._rejoin.pop(name, None)
+        # A join that was not answered may still join the room, the server
+        # answers in order: the leave is done when its answer is in, which is
+        # after the join's. A join of the room waits for it
         room = self._rooms.get(name)
-        if room is not None and room.joined:
+        if unanswered or (room is not None and room.joined):
             await self._leave(name)
 
-        elif unanswered:
-            # The answer to the join may still come, the server answers in
-            # order: the leave is done when its answer is in, which is after
-            # the join's. A join of the room waits for it
-            try:
-                await self._leave(name)
-
-            except RequestTimeoutError:
-                # Nothing is known of the room: the next join asks again
-                # instead of trusting what a late answer made of it
-                self._forget_membership(name, RoomLeftReason.REQUESTED)
-                raise
-
     async def _leave(self, name: str) -> None:
-        await ask(self._link, self._requests, m.LeaveRoom.Response, m.LeaveRoom.Request(name), key=name)
+        try:
+            await ask(self._link, m.LeaveRoom.Response, m.LeaveRoom.Request(name), key=name)
+
+        except RequestTimeoutError:
+            # Nothing is known of the room: the next join asks again instead of
+            # trusting what a late answer made of it
+            self._forget_membership(name, RoomLeftReason.REQUESTED)
+            raise
+
+    async def _leave_unwanted(self, name: str) -> None:
+        try:
+            await self._leave(name)
+
+        except (RequestTimeoutError, NotConnectedError) as exc:
+            # Not asked again: the next session starts without the room
+            logger.warning("could not leave room %s that was joined late : %s", name, exc)
 
     async def send_message(self, name: str, text: str) -> None:
         """Say something in a room that we are in, returns when the server
@@ -368,7 +371,6 @@ class Rooms:
         self._require_joined(name)
         await ask(
             self._link,
-            self._requests,
             m.RoomChatMessage.Response,
             m.RoomChatMessage.Request(name, text),
             key=(name, self._require_username(), text),
@@ -388,7 +390,6 @@ class Rooms:
 
         await ask(
             self._link,
-            self._requests,
             m.RoomTickerAdded.Response,
             m.SetRoomTicker.Request(name, text),
             key=(name, self._require_username(), text),
@@ -398,7 +399,6 @@ class Rooms:
         """Make a user a member of a private room"""
         await ask(
             self._link,
-            self._requests,
             m.PrivateRoomGrantMembership.Response,
             m.PrivateRoomGrantMembership.Request(name, username),
             key=(name, username),
@@ -408,7 +408,6 @@ class Rooms:
         """Take the membership of a private room from a user"""
         await ask(
             self._link,
-            self._requests,
             m.PrivateRoomRevokeMembership.Response,
             m.PrivateRoomRevokeMembership.Request(name, username),
             key=(name, username),
@@ -418,7 +417,6 @@ class Rooms:
         """Make a member of a private room an operator"""
         await ask(
             self._link,
-            self._requests,
             m.PrivateRoomGrantOperator.Response,
             m.PrivateRoomGrantOperator.Request(name, username),
             key=(name, username),
@@ -428,7 +426,6 @@ class Rooms:
         """Take the operator role of a private room from a user"""
         await ask(
             self._link,
-            self._requests,
             m.PrivateRoomRevokeOperator.Response,
             m.PrivateRoomRevokeOperator.Request(name, username),
             key=(name, username),
@@ -438,7 +435,6 @@ class Rooms:
         """Stop being a member of a private room"""
         await ask(
             self._link,
-            self._requests,
             m.PrivateRoomMembershipRevoked.Response,
             m.PrivateRoomDropMembership.Request(name),
             key=name,
@@ -465,7 +461,6 @@ class Rooms:
         self._invites = enabled
         await ask(
             self._link,
-            self._requests,
             m.TogglePrivateRoomInvites.Response,
             m.TogglePrivateRoomInvites.Request(enabled),
             key=enabled,
@@ -516,12 +511,33 @@ class Rooms:
             self._users.apply_status(username, status)
             self._users.apply_stats(username, stats)
 
-        self._rejoin.pop(room.name, None)
-        self._rejoin[room.name] = room.private
+        self._confirmed += 1
+        room.joined_at = self._confirmed
         self._publish(RoomJoined(room.name))
+        self._correct_unwanted(room)
+
+    def _correct_unwanted(self, room: _Room) -> None:
+        """Leave a room that the server joined after we gave up on it
+
+        The server follows what it has seen, an answer to a join that was left
+        before it was answered gets one leave, which is not repeated. A leave
+        in progress does it already
+        """
+        if room.name in self._wanted:
+            self._wanted[room.name] = room.private
+
+        elif room.name not in self._leaves:
+            logger.info("leaving room %s, it was joined after we gave up on it", room.name)
+            # In the place of the leave of a caller, so that a join of the room
+            # waits for the answer instead of trusting the membership
+            self._leaves.start(room.name, lambda: self._leave_unwanted(room.name))
 
     def _on_left(self, message: m.LeaveRoom.Response, connection: MessageConnection) -> None:
-        self._rejoin.pop(message.room, None)
+        if not self._joining(message.room):
+            # The answer of an earlier leave does not undo a join that is
+            # in progress, the server answers in order
+            self._wanted.pop(message.room, None)
+
         self._forget_membership(message.room, RoomLeftReason.REQUESTED)
 
     def _forget_membership(self, name: str, reason: RoomLeftReason) -> None:
@@ -538,7 +554,7 @@ class Rooms:
     def _on_cannot_create(self, message: m.CannotCreateRoom.Response, connection: MessageConnection) -> None:
         # The waiter of join() is woken with it
         logger.info("the server does not let us join room %s", message.room)
-        self._rejoin.pop(message.room, None)
+        self._wanted.pop(message.room, None)
 
     def _unfollow_members(self, room: _Room) -> None:
         for username in room.members:
@@ -617,13 +633,8 @@ class Rooms:
 
     def _on_room_list(self, message: m.RoomList.Response, connection: MessageConnection) -> None:
         me = self._users.username
-        listed: dict[str, int] = {}
-        for names, counts in (
-            (message.rooms, message.rooms_user_count),
-            (message.rooms_private_owned, message.rooms_private_owned_user_count),
-            (message.rooms_private, message.rooms_private_user_count),
-        ):
-            listed.update(zip(names, counts, strict=False))
+        listing = _room_list(message)
+        listed: dict[str, int] = {**listing.public, **listing.private_owned, **listing.private}
 
         for name in list(self._rooms):
             if name not in listed and not self._rooms[name].joined:
@@ -636,19 +647,15 @@ class Rooms:
 
             room.user_count = count
 
-        for name in (*message.rooms_private_owned, *message.rooms_private, *message.rooms_private_operated):
+        for name in (*listing.private_owned, *listing.private, *listing.private_operated):
             self._private_room(name)
 
         if me is not None:
             self._reconcile_roles(
-                me,
-                set(listed),
-                set(message.rooms_private_owned),
-                set(message.rooms_private),
-                set(message.rooms_private_operated),
+                me, set(listed), set(listing.private_owned), set(listing.private), set(listing.private_operated)
             )
 
-        self._publish(RoomListUpdated(_room_list(message)))
+        self._publish(RoomListUpdated(listing))
 
     def _reconcile_roles(
         self, me: str, listed: set[str], owned: set[str], member: set[str], operated: set[str]
@@ -757,7 +764,7 @@ class Rooms:
         self._publish(RoomOperatorChanged(name, username, granted))
 
     def _now(self) -> datetime:
-        return datetime.fromtimestamp(self._clock.time(), UTC)
+        return epoch_to_datetime(self._clock.time())
 
 
 def _room_list(message: m.RoomList.Response) -> RoomList:

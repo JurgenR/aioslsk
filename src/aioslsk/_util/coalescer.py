@@ -50,8 +50,11 @@ class Coalescer(Generic[K, T]):
         """A request for ``key`` is in flight"""
         return key in self._in_flight
 
-    async def run(self, key: K, make: Callable[[], Coroutine[Any, Any, T]]) -> T:
-        """Wait for the request of ``key``, starting it if none is in flight
+    def start(self, key: K, make: Callable[[], Coroutine[Any, Any, T]]) -> asyncio.Task[T | _Failed]:
+        """The request of ``key``, started when none is in flight
+
+        Nothing waits for it, ``key`` is in flight when this returns. The task
+        gives what :meth:`run` raises as its result
 
         :param make: creates the request, called only when none is in flight
         """
@@ -61,7 +64,14 @@ class Coalescer(Generic[K, T]):
             self._in_flight[key] = task
             task.add_done_callback(lambda done: self._forget(key, done))
 
-        outcome = await asyncio.shield(task)
+        return task
+
+    async def run(self, key: K, make: Callable[[], Coroutine[Any, Any, T]]) -> T:
+        """Wait for the request of ``key``, starting it if none is in flight
+
+        :param make: creates the request, called only when none is in flight
+        """
+        outcome = await asyncio.shield(self.start(key, make))
         if isinstance(outcome, _Failed):
             raise outcome.error
 

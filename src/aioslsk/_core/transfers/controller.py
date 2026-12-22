@@ -46,7 +46,6 @@ from ..._model.errors import ClientStoppedError
 from ..._model.storage import DownloadStorage, RecoveryKind
 from ..._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnapshot
 from ..._transport.connection import MessageConnection
-from ..._transport.errors import ConnectionLost
 from ..._transport.requests import RequestRegistry
 from ..._util.clock import Clock
 from ..._util.config_view import ConfigView
@@ -54,6 +53,7 @@ from ..._util.tasks import ScopeClosedError, TaskScope
 from ..._util.timers import BackgroundTask, Timer
 from ...protocol import messages as m
 from ..session import SessionInfo
+from ..ask import send_if_connected
 from .attempts import REASON_CANCELLED, REASON_COMPLETE, REASON_QUEUED, AttemptOutcome, AttemptRunner, OutcomeKind
 from .attempts import TransferAttempt
 from .destination import DestinationPlanner
@@ -112,6 +112,10 @@ class _Runtime:
     """The token of the request in flight or sent, 0 when there is none"""
     timer: Timer | None = None
     timer_token: int = 0
+    dropped: bool = False
+    """The peer dropped its queue for us: a place that comes is of the past
+    until we ask again
+    """
 
 
 class TransferController:
@@ -428,6 +432,7 @@ class TransferController:
 
         # The handler of the reply updates the record, a newer position that
         # came in the meantime must not be overwritten by this one
+        self._run(record).dropped = False
         place = await self.queue.request_place_in_queue(record)
         self.require_running()
         return place
@@ -544,10 +549,11 @@ class TransferController:
 
     def refuse(self, connection: MessageConnection, ticket: int, reason: str) -> None:
         """Tell the peer that its offer is not taken"""
-        try:
-            connection.send_nowait(m.PeerTransferReply.Request(ticket=ticket, allowed=False, reason=reason))
-        except ConnectionLost:
-            logger.debug("could not refuse ticket %d", ticket)
+        send_if_connected(
+            connection,
+            m.PeerTransferReply.Request(ticket=ticket, allowed=False, reason=reason),
+            what=f"the refusal of ticket {ticket}",
+        )
 
     def queue_failed(self, record: TransferRecord, reason: str) -> None:
         """The peer could not queue the file, with ``reason``"""
@@ -562,10 +568,19 @@ class TransferController:
             self._failed(record, TransferFailure.INTERRUPTED, "the peer says that its upload failed")
 
     def place_in_queue(self, record: TransferRecord, place: int) -> None:
-        """The peer told us the place of the transfer in its queue"""
-        if record.state is TransferState.QUEUED:
+        """The peer told us the place of the transfer in its queue
+
+        A reply that was on its way when the session ended or the peer went
+        away is not a place any more: the peer dropped its queue for us then.
+        The protocol has no id on the reply, so this is all that can be told
+        """
+        if record.state is TransferState.QUEUED and self._can_be_placed(record):
             queue = record.activity.queue or QueueInfo(QueueLocation.REMOTE)
             self._service.set_queue(record, replace(queue, position=place))
+
+    def _can_be_placed(self, record: TransferRecord) -> bool:
+        run = self._runtime.get(record.id)
+        return run is None or not run.dropped
 
     # What the attempts say
 
@@ -834,6 +849,7 @@ class TransferController:
         """The peer drops its queue for us when we or it go away: the place
         that it told us is not a place any more
         """
+        self._run(record).dropped = True
         queue = record.activity.queue
         if record.state is TransferState.QUEUED and queue is not None and queue.position is not None:
             self._service.set_queue(record, replace(queue, position=None))
@@ -909,6 +925,7 @@ class TransferController:
     def _ask(self, record: TransferRecord, run: _Runtime) -> None:
         run.request = next(self._tokens)
         run.phase = _Phase.SENDING
+        run.dropped = False
         self.queue.submit(record, run.request, self._request_done)
 
     def _request_done(self, record: TransferRecord, token: int, error: Exception | None) -> None:
@@ -923,7 +940,11 @@ class TransferController:
             return
 
         run.phase = _Phase.SENT
-        self._service.set_queue(record, QueueInfo(QueueLocation.REMOTE))
+        # A place that came while the request was being sent is kept
+        queue = record.activity.queue
+        self._service.set_queue(
+            record, QueueInfo(QueueLocation.REMOTE, position=None if queue is None else queue.position)
+        )
 
     def _forget_request(self, record: TransferRecord) -> None:
         """Nothing is known to be asked for the transfer, and a request that

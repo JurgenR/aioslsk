@@ -15,8 +15,12 @@ PEER_INIT_TIMEOUT: float = 10
 """Time an incoming connection has to send its first message"""
 PEER_READ_TIMEOUT: float = 60
 """Idle time after which a peer or distributed connection is closed"""
-ADDRESS_REQUEST_TIMEOUT: float = 10
-"""Time the server has to answer a request for the address of a peer"""
+NO_ADDRESS: str = '0.0.0.0'
+"""What the server answers when it does not know the address of a user"""
+SERVER_REQUEST_TIMEOUT: float = 10
+"""Time the server has to answer a request, such as the one for the address
+of a peer
+"""
 
 TRANSFER_TIMEOUT: float = 180
 """Time without data after which a file connection is given up"""

@@ -48,7 +48,7 @@ def restart_required(old: Config, new: Config) -> bool:
     """Whether ``new`` differs from ``old`` in something that only takes
     effect when the client starts again
     """
-    return old.credentials != new.credentials or _ports(old) != _ports(new) or old.data_dir != new.data_dir
+    return _with_start_settings(new, old) != new
 
 
 def derived_events(old: Config, new: Config) -> list[Event]:
@@ -63,8 +63,20 @@ def derived_events(old: Config, new: Config) -> list[Event]:
     return events
 
 
-def _ports(config: Config) -> tuple[int | None, int | None]:
-    return config.network.listening_port, config.network.obfuscated_port
+def _with_start_settings(config: Config, started: Config) -> Config:
+    """``config`` with the settings that only take effect at the start, taken
+    from ``started``
+    """
+    return dataclasses.replace(
+        config,
+        credentials=started.credentials,
+        data_dir=started.data_dir,
+        network=dataclasses.replace(
+            config.network,
+            listening_port=started.network.listening_port,
+            obfuscated_port=started.network.obfuscated_port,
+        ),
+    )
 
 
 class ConfigHolder:
@@ -171,15 +183,6 @@ class ConfigHolder:
         if merged is not None and merged[0] is current and merged[1] is effective:
             return merged[2]
 
-        result = dataclasses.replace(
-            current,
-            credentials=effective.credentials,
-            data_dir=effective.data_dir,
-            network=dataclasses.replace(
-                current.network,
-                listening_port=effective.network.listening_port,
-                obfuscated_port=effective.network.obfuscated_port,
-            ),
-        )
+        result = _with_start_settings(current, effective)
         self._merged = (current, effective, result)
         return result

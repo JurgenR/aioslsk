@@ -273,12 +273,20 @@ class TransferStore:
     # Queueing
 
     def _add(self, change: _Change, *, merge: bool) -> None:
+        """Queue a change, it is accepted or it is not there
+
+        When the job that writes it cannot be submitted the change is taken
+        out again, as it was queued or merged, and the error is raised. What
+        a job took in the meantime is accepted and stays accepted
+        """
         with self._lock:
             self._asked += 1
             change.seq = self._asked
-            last = self._last.get(change.key)
-            if merge and last is not None and last.plain:
-                last.row = change.row
+            previous = self._last.get(change.key)
+            merged = merge and previous is not None and previous.plain
+            replaced = previous.row if previous is not None else None
+            if merged:
+                previous.row = change.row
             else:
                 self._queue.append(change)
                 self._last[change.key] = change
@@ -287,7 +295,43 @@ class TransferStore:
             self._scheduled = True
 
         if schedule:
-            self._schedule()
+            try:
+                self._schedule()
+
+            except BaseException:
+                if self._withdraw(change, previous, replaced, merged=merged):
+                    raise
+
+                logger.debug("the job for change %d was refused, a job that was running has it", change.seq)
+
+    def _withdraw(
+        self, change: _Change, previous: _Change | None, replaced: StoredTransfer | _Deleted | None, *, merged: bool
+    ) -> bool:
+        """Take back what :meth:`_add` queued or merged
+
+        :return: ``False`` when a job took it, it is not for the caller to
+            take back
+        """
+        with self._lock:
+            if merged:
+                assert previous is not None and replaced is not None
+                if not any(queued is previous for queued in self._queue) or previous.row is not change.row:
+                    return False
+
+                previous.row = replaced
+                return True
+
+            if not any(queued is change for queued in self._queue):
+                return False
+
+            self._queue = [queued for queued in self._queue if queued is not change]
+            if previous is not None and any(queued is previous for queued in self._queue):
+                self._last[change.key] = previous
+
+            else:
+                self._last.pop(change.key, None)
+
+            return True
 
     def _schedule(self) -> None:
         """Queue the job that writes what is queued by the time it runs"""

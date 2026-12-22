@@ -52,7 +52,7 @@ class ScriptedUploader:
     _replies: dict[int, asyncio.Future[m.PeerTransferReply.Request]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        router = self.client._router
+        router = self.client._run.router
         router.register(m.PeerTransferQueue.Request, self._on_queue, owner='scripted-uploader')
         router.register(m.PeerTransferReply.Request, self._on_reply, owner='scripted-uploader')
 
@@ -61,7 +61,7 @@ class ScriptedUploader:
         if connection.username is None:
             return
 
-        self.client._scope.spawn(self._offer(connection, connection.username, message.filename), name='offer')
+        self.client._run.scope.spawn(self._offer(connection, connection.username, message.filename), name='offer')
 
     def _on_reply(self, message: m.PeerTransferReply.Request, connection: MessageConnection) -> None:
         future = self._replies.get(message.ticket)
@@ -94,7 +94,7 @@ class ScriptedUploader:
         if not offer.reply.allowed:
             return
 
-        file = await self.client._connector.connect(username, PeerKind.FILE)
+        file = await self.client._run.connector.connect(username, PeerKind.FILE)
         assert isinstance(file, FileConnection)
         try:
             await file.send_ticket(offer.ticket)

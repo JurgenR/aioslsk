@@ -5,23 +5,31 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import logging
+from collections.abc import Callable, Hashable
+from typing import TypeVar
 
 from .._model.config import Credentials, NetworkConfig
 from .._model.errors import AuthenticationError
 from .._util.clock import Clock, SystemClock
 from .._util.config_view import ConfigView
-from .._util.signal import Signal
 from .._util.tasks import TaskScope
 from .._util.timers import BackgroundTask
 from ..protocol import messages as m
 from ..protocol.codec import Channel
 from ..protocol.primitives import MessageDataclass, calc_md5
 from .connection import MessageConnection
-from .constants import SERVER_CONNECT_TIMEOUT, SERVER_LOGIN_TIMEOUT, SERVER_PING_INTERVAL, SERVER_READ_TIMEOUT
+from .constants import (
+    SERVER_CONNECT_TIMEOUT,
+    SERVER_LOGIN_TIMEOUT,
+    SERVER_PING_INTERVAL,
+    SERVER_READ_TIMEOUT,
+    SERVER_REQUEST_TIMEOUT,
+)
 from .decoder import Decoder
 from .errors import ConnectionLost
-from .requests import RequestRegistry
+from .requests import NO_KEY, RequestRegistry
 from .router import Router
+from .server_requests import ServerRequests
 from .types import CloseReason
 
 __all__ = [
@@ -31,6 +39,8 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+R = TypeVar('R', bound=MessageDataclass)
 
 CLIENT_VERSION: int = 175
 MINOR_VERSION: int = 1
@@ -76,10 +86,11 @@ class ServerLink:
         scope: TaskScope,
         clock: Clock | None = None,
     ) -> None:
-        self.closed: Signal[CloseReason] = Signal('server-closed', strict=scope.strict)
+        self._on_closed: Callable[[CloseReason], None] | None = None
         self._config: ConfigView[NetworkConfig] = config
         self._router: Router = router
         self._requests: RequestRegistry = requests
+        self._asker: ServerRequests = ServerRequests(self, requests, scope)
         self._decoder: Decoder = decoder
         self._scope: TaskScope = scope
         self._clock: Clock = clock if clock is not None else SystemClock()
@@ -89,6 +100,13 @@ class ServerLink:
         self._keepalive: BackgroundTask = BackgroundTask(
             scope, SERVER_PING_INTERVAL, self._ping, name='server-keepalive', preempt_wait=True
         )
+
+    def set_close_handler(self, handler: Callable[[CloseReason], None]) -> None:
+        """Call ``handler`` when a connection that was made ends, and not when
+        it is closed by :meth:`close`. It updates state or starts a task and
+        does not raise
+        """
+        self._on_closed = handler
 
     @property
     def connected(self) -> bool:
@@ -191,6 +209,22 @@ class ServerLink:
         """
         self._require().send_nowait(*messages)
 
+    async def request(
+        self,
+        message: MessageDataclass,
+        reply_type: type[R],
+        *,
+        key: Hashable = NO_KEY,
+        share: bool = False,
+        timeout: float = SERVER_REQUEST_TIMEOUT,
+    ) -> R:
+        """Send a request and return the reply, see :class:`.ServerRequests`
+
+        :raise RequestTimeoutError: no reply came within ``timeout`` seconds
+        :raise ConnectionLost: not connected, or the connection closed first
+        """
+        return await self._asker.request(message, reply_type, key=key, share=share, timeout=timeout)
+
     async def send(self, *messages: MessageDataclass) -> None:
         """Write messages and wait until they have left the buffer
 
@@ -255,8 +289,8 @@ class ServerLink:
 
         self._finished = True
         self._requests.fail_server(connection.generation, ConnectionLost(reason, "the server connection ended"))
-        if notify:
-            self.closed.emit(reason)
+        if notify and self._on_closed is not None:
+            self._on_closed(reason)
 
     async def _ping(self) -> None:
         if self.connected:

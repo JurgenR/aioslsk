@@ -28,8 +28,8 @@ class Gate:
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
         self.calls = 0
-        self.original = client._pool.close
-        client._pool.close = self  # type: ignore[method-assign]
+        self.original = client._run.pool.close
+        client._run.pool.close = self  # type: ignore[method-assign]
 
     async def __call__(self) -> None:
         self.calls += 1
@@ -42,7 +42,7 @@ async def test_stopping_a_client_that_never_started(client: StrictClient):
     await client.stop()
     await client.stop()
 
-    assert client._scope.closing
+    assert client._run.scope.closing
 
 
 async def test_every_caller_waits_for_the_one_shutdown(client: StrictClient):
@@ -53,12 +53,12 @@ async def test_every_caller_waits_for_the_one_shutdown(client: StrictClient):
     await let_the_loop_run()
 
     assert not first.done() and not second.done()
-    assert not client._scope.closing  # it is still busy with the pool
+    assert not client._run.scope.closing  # it is still busy with the pool
 
     gate.release.set()
     await asyncio.gather(first, second)
     assert gate.calls == 1
-    assert client._scope.closing
+    assert client._run.scope.closing
 
 
 async def test_a_caller_that_is_cancelled_does_not_stop_the_shutdown(client: StrictClient):
@@ -77,22 +77,22 @@ async def test_a_caller_that_is_cancelled_does_not_stop_the_shutdown(client: Str
     await second
 
     assert gate.calls == 1
-    assert client._scope.closing
-    assert client._decoder.frames.used == 0
+    assert client._run.scope.closing
+    assert client._run.decoder.frames.used == 0
 
 
 async def test_a_component_that_fails_does_not_keep_the_others_open(client: StrictClient, monkeypatch):
     async def failing() -> None:
         raise RuntimeError("the pool is stuck")
 
-    monkeypatch.setattr(client._pool, 'close', failing)
+    monkeypatch.setattr(client._run.pool, 'close', failing)
 
     with pytest.raises(RuntimeError, match="stuck"):
         await client.stop()
 
-    assert client._scope.closing
+    assert client._run.scope.closing
     with pytest.raises(RuntimeError, match="closed"):
-        await client._decoder.decode(Channel.PEER, PeerUserInfoRequest.Request().serialize())
+        await client._run.decoder.decode(Channel.PEER, PeerUserInfoRequest.Request().serialize())
 
 
 async def test_several_failures_are_raised_together(client: StrictClient, monkeypatch):
@@ -102,20 +102,20 @@ async def test_several_failures_are_raised_together(client: StrictClient, monkey
     async def failing_decoder() -> None:
         raise ValueError("decoder")
 
-    monkeypatch.setattr(client._pool, 'close', failing_pool)
-    monkeypatch.setattr(client._decoder, 'close', failing_decoder)
+    monkeypatch.setattr(client._run.pool, 'close', failing_pool)
+    monkeypatch.setattr(client._run.decoder, 'close', failing_decoder)
 
     with pytest.RaisesGroup(RuntimeError, ValueError):
         await client.stop()
 
-    assert client._scope.closing
+    assert client._run.scope.closing
 
 
 async def test_the_failure_is_the_same_for_a_later_caller(client: StrictClient, monkeypatch):
     async def failing() -> None:
         raise RuntimeError("the pool is stuck")
 
-    monkeypatch.setattr(client._pool, 'close', failing)
+    monkeypatch.setattr(client._run.pool, 'close', failing)
     with pytest.raises(RuntimeError):
         await client.stop()
 
@@ -125,7 +125,7 @@ async def test_the_failure_is_the_same_for_a_later_caller(client: StrictClient, 
 
 async def test_the_listener_stops_first(client: StrictClient, monkeypatch):
     order: list[str] = []
-    listener_close, pool_close = client._listener.close, client._pool.close
+    listener_close, pool_close = client._run.listener.close, client._run.pool.close
 
     def closing_listener() -> None:
         order.append('listener')
@@ -135,8 +135,8 @@ async def test_the_listener_stops_first(client: StrictClient, monkeypatch):
         order.append('pool')
         await pool_close()
 
-    monkeypatch.setattr(client._listener, 'close', closing_listener)
-    monkeypatch.setattr(client._pool, 'close', closing_pool)
+    monkeypatch.setattr(client._run.listener, 'close', closing_listener)
+    monkeypatch.setattr(client._run.pool, 'close', closing_pool)
 
     await client.stop()
     await eventually(lambda: len(order) == 2)

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import builtins
-from collections.abc import Callable, Collection
+from collections.abc import Collection
+from typing import Protocol
 
 from .._model.enums import TransferDirection, TransferState
 from .._model.errors import ClientStoppedError, TransferRemovedError
@@ -11,52 +12,51 @@ from .._model.paths import StrPath
 from .._model.types import TransferId
 from .._core.transfers.record import TransferRecord
 from .handles import Transfer, TransferComponent
+from .run import RunAccess
 
 __all__ = ['Transfers']
+
+
+class TransfersRun(Protocol):
+    """What the facade needs of a run"""
+
+    @property
+    def opened_transfers(self) -> tuple[TransferComponent, str] | None:
+        """The transfers that can be read, and the identity of the database
+        they are in. ``None`` before the client started the first time
+        """
 
 
 class Transfers:
     """Downloads, and finding the transfers that exist
 
-    :param source: gives the transfers of the client, and the identity of the
-        database they are in. It is ``None`` before the client started the
-        first time
+    :param access: gives the run that is current
     """
 
-    def __init__(
-        self,
-        source: Callable[[], tuple[TransferComponent, str] | None],
-        running: Callable[[], bool],
-    ) -> None:
-        self._source: Callable[[], tuple[TransferComponent, str] | None] = source
-        self._running: Callable[[], bool] = running
+    def __init__(self, access: RunAccess[TransfersRun]) -> None:
+        self._access: RunAccess[TransfersRun] = access
 
     def _records(self, store_id: str, transfer_id: TransferId, *, running: bool) -> TransferComponent:
         """What a handle uses to find its transfers: the ones of the run that
         is current, when the database is the one the handle came from
         """
-        if running and not self._running():
-            raise ClientStoppedError("the client is not running")
-
-        current = self._source()
-        if current is None:
-            raise ClientStoppedError("the client has not been started")
-
-        transfers, current_id = current
+        run = self._access.current() if running else self._access.last()
+        transfers, current_id = self._opened(run)
         if current_id != store_id:
             raise TransferRemovedError(transfer_id)
 
         return transfers
 
     def _current(self) -> tuple[TransferComponent, str]:
-        if not self._running():
-            raise ClientStoppedError("the client is not running")
+        return self._opened(self._access.current())
 
-        current = self._source()
-        if current is None:
+    @staticmethod
+    def _opened(run: TransfersRun) -> tuple[TransferComponent, str]:
+        opened = run.opened_transfers
+        if opened is None:
             raise ClientStoppedError("the client has not been started")
 
-        return current
+        return opened
 
     def _handle(self, record: TransferRecord, store_id: str) -> Transfer:
         return Transfer(self, store_id, record)

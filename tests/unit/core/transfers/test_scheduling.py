@@ -786,6 +786,69 @@ class TestWhatTheEventsShow:
         assert record.activity.queue is not None and record.activity.queue.position is None
 
 
+class TestLateReplies:
+    async def test_a_place_that_comes_after_the_peer_went_away_is_ignored(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        record = await h.download()
+        await h.settle()
+        h.controller.place_in_queue(record, 7)
+        h.online('alice', UserStatus.OFFLINE)
+        await h.settle()
+
+        h.controller.place_in_queue(record, 9)
+
+        assert record.activity.queue is not None
+        assert record.activity.queue.position is None
+        assert record.activity.queue.waiting_for is QueueWait.PEER_ONLINE
+
+    async def test_a_place_that_comes_after_the_session_ended_is_ignored(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        record = await h.download()
+        await h.settle()
+        h.controller.session_ended()
+
+        h.controller.place_in_queue(record, 9)
+
+        assert record.activity.queue is None or record.activity.queue.position is None
+
+    async def test_a_place_that_came_while_the_request_was_sent_is_kept(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        record = await h.download()
+        await h.settle()
+        run = h.controller._run(record)
+        run.phase, run.request = _Phase.SENDING, 99
+        h.controller.place_in_queue(record, 6)  # the reply is before the end of the send
+
+        h.controller._request_done(record, 99, None)
+
+        assert record.activity.queue is not None and record.activity.queue.position == 6
+
+    async def test_a_place_after_a_new_request_counts_again(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        record = await h.download()
+        await h.settle()
+        h.online('alice', UserStatus.OFFLINE)
+        await h.settle()
+        h.controller.place_in_queue(record, 9)
+        h.online('alice', UserStatus.ONLINE)
+        await h.settle()
+
+        h.controller.place_in_queue(record, 3)
+
+        assert record.activity.queue is not None and record.activity.queue.position == 3
+
+    async def test_a_place_of_a_peer_that_is_back_counts_again(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.OFFLINE
+        record = await h.download()
+        await h.settle()
+        h.online('alice', UserStatus.ONLINE)
+        await h.settle()
+
+        h.controller.place_in_queue(record, 4)
+
+        assert record.activity.queue is not None and record.activity.queue.position == 4
+
+
 class TestStatusesThatCoalesce:
     async def test_a_peer_that_came_back_and_changed_status_still_starts_at_once(self, h: Harness):
         h.users.statuses['alice'] = UserStatus.OFFLINE
