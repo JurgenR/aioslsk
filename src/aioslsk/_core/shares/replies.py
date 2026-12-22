@@ -14,6 +14,7 @@ import struct
 import zlib
 
 from ..._store.shares_index import SharesIndex, StoredFile
+from ..._util.tasks import run_uninterruptible
 from ...protocol import messages as m
 from ...protocol.primitives import MessageDataclass
 from .layout import SEPARATOR, extension_of
@@ -177,18 +178,33 @@ async def _directories(index: SharesIndex, prefixes: Mapping[int, str], shares: 
     """The paths of all directories, also the ones that only have others in
     them, and the folders that they are
     """
+    folders = [(share_id, await index.folders(share_id)) for share_id in sorted(shares)]
+    return await run_uninterruptible(None, _with_parents, prefixes, folders)
+
+
+def _with_parents(prefixes: Mapping[int, str], folders: list[tuple[int, list[str]]]) -> dict[str, Folder]:
+    """What :func:`_directories` gives, a directory after the one that it is in
+
+    It does not sort: that holds up the event loop from any thread, for as
+    long as it takes
+    """
     directories: dict[str, Folder] = {}
-    for share_id in sorted(shares):
+    for share_id, names in folders:
         root = prefixes[share_id].removesuffix(SEPARATOR)
-        for folder in await index.folders(share_id):
-            path = f'{root}{SEPARATOR}{folder}' if folder else root
-            directories[path] = (share_id, folder)
+        for name in names:
+            path = f'{root}{SEPARATOR}{name}' if name else root
+            missing: list[str] = []
             end = path.rfind(SEPARATOR)
             while end > 0 and path[:end] not in directories:
-                directories[path[:end]] = NO_FOLDER
+                missing.append(path[:end])
                 end = path.rfind(SEPARATOR, 0, end)
 
-    return dict(sorted(directories.items()))
+            for parent in reversed(missing):
+                directories[parent] = NO_FOLDER
+
+            directories[path] = (share_id, name)
+
+    return directories
 
 
 async def _add_directories(index: SharesIndex, payload: _Payload, directories: dict[str, Folder]) -> None:

@@ -595,10 +595,12 @@ class SharesIndex:
         return None if row is None else StoredFile(*row)
 
     async def folders(self, share_id: int) -> list[str]:
-        """The folders of a share that have files"""
+        """The folders of a share that have files, ordered by their path"""
 
         def read(connection: sqlite3.Connection) -> list[str]:
-            rows = connection.execute("SELECT remote_path FROM folders WHERE share_id = ?", (share_id,))
+            rows = connection.execute(
+                "SELECT remote_path FROM folders WHERE share_id = ? ORDER BY remote_path", (share_id,)
+            )
             return [str(row[0]) for row in rows]
 
         return await self._read(read)
