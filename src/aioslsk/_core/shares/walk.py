@@ -12,7 +12,7 @@ written in more than one way
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
@@ -24,7 +24,7 @@ from ..._store.shares_index import ScannedFile
 from .exclude import Exclusions
 from .layout import SEPARATOR, remote_name
 
-__all__ = ['WalkedFolder', 'is_hidden', 'walk']
+__all__ = ['WalkedFolder', 'is_hidden', 'name_key', 'walk']
 
 
 Identity = tuple[int, int]
@@ -48,6 +48,10 @@ class WalkedFolder:
     excluded: int = 0
     """Files and folders that a rule excludes"""
     issues: list[ScanIssue] = field(default_factory=list)
+    only: frozenset[str] | None = None
+    """The names that were looked at, by their :func:`name_key`. ``None`` is
+    everything in the folder
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,16 +78,21 @@ def walk(
     *,
     follow_symlinks: bool,
     stopped: Callable[[], bool],
+    only: Collection[Sequence[str]] | None = None,
 ) -> Iterator[WalkedFolder]:
     """Read a shared directory, a folder before the folders in it
 
     :param others: the other shared directories
+    :param only: read only these files and folders, with everything in them,
+        each as the names on the way to it. The folders that they are in are
+        given as well, with what was looked at
     :param stopped: asked before every file. When it says so the walk ends,
         also in the middle of a folder, which is not given then
     :raise OSError: the directory itself cannot be read
     """
     root = _identity(directory)
     walker = _Walker(root, others, exclusions, follow_symlinks, stopped)
+    wanted = None if only is None else {tuple(map(name_key, parts)) for parts in only}
     pending = [_Folder((), '', directory, directory.resolve(), False, frozenset({root}))]
     while pending:
         folder = pending.pop()
@@ -97,10 +106,15 @@ def walk(
             yield WalkedFolder(folder.remote, readable=False, issues=[_issue(folder.path, exc)])
             continue
 
+        names = None if wanted is None else _wanted_in(folder, wanted)
+        if names is not None:
+            entries = [entry for entry in entries if name_key(entry.name) in names]
+
         result = walker.read(folder, entries, pending)
         if result is None:
             return
 
+        result.only = names
         yield result
 
 
@@ -243,6 +257,25 @@ class _Walker:
                 return f"it is in {self._other_roots[identity]}, which is shared itself"
 
         return None
+
+
+def name_key(name: str) -> str:
+    """The same for names that are the same file for others or for the system"""
+    return os.path.normcase(remote_name(name))
+
+
+def _wanted_in(folder: _Folder, wanted: Collection[tuple[str, ...]]) -> frozenset[str] | None:
+    """What to look at in a folder, ``None`` when that is everything"""
+    parts = tuple(map(name_key, folder.parts))
+    names: set[str] = set()
+    for path in wanted:
+        if parts[: len(path)] == path:
+            return None
+
+        if path[: len(parts)] == parts:
+            names.add(path[len(parts)])
+
+    return frozenset(names)
 
 
 def _read(path: Path) -> list[os.DirEntry[str]]:

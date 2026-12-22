@@ -39,6 +39,7 @@ from ._model.shares import (
     ScanIssue,
     ScanResult,
     SharedDirectorySnapshot,
+    SharedFile,
     ShareScanResult,
     ShareStats,
 )
@@ -79,6 +80,7 @@ __all__ = [
     'ShareStats',
     'ShareStatus',
     'SharedDirectorySnapshot',
+    'SharedFile',
     'Shares',
     'SimilarUser',
     'StateReason',

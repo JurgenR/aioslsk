@@ -6,7 +6,8 @@ the scans that it needs. Tells the application what happens to a directory
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+import asyncio
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import replace
 import os
 from pathlib import Path
@@ -22,7 +23,7 @@ from ..._model.events import (
     SharedDirectoryUpdated,
 )
 from ..._model.hooks import AttributeExtractor
-from ..._model.shares import ScanResult, SharedDirectorySnapshot, ShareStats
+from ..._model.shares import ScanResult, SharedDirectorySnapshot, SharedFile, ShareStats
 from ..._model.types import ShareId
 from ..._store.shares_index import SharesIndex
 from ..._util.clock import Clock, TimerHandle, epoch_to_datetime
@@ -30,6 +31,7 @@ from ..._util.config_view import ConfigView
 from ..._util.tasks import TaskScope, run_uninterruptible
 from ..ask import ServerSender
 from .layout import SharedRoot
+from .metadata import decode_attributes
 from .scanner import Scanner, ScanTarget
 from .service import Shares
 from .walk import is_hidden
@@ -66,6 +68,8 @@ class SharedDirectories:
         """The directories as the application knows them from the events"""
         self._not_scanned: set[Path] = set()
         """Directories that are being added and not to be scanned"""
+        self._finished: list[Path] = []
+        """Files that came in before the index was open"""
         self._timer: TimerHandle | None = None
         self._open: bool = False
         self._closing: bool = False
@@ -92,6 +96,10 @@ class SharedDirectories:
 
         elif to_scan:
             self.scanner.request(to_scan)
+
+        finished, self._finished = self._finished, []
+        for path in finished:
+            self.file_added(path)
 
         self._set_timer()
 
@@ -165,6 +173,46 @@ class SharedDirectories:
             raise ClientStoppedError("the client is stopping")
 
         return await self.scanner.scan(share_ids, full=full)
+
+    async def refresh(self, paths: Iterable[Path]) -> ScanResult:
+        """Scan only these files and directories. What is not in a shared
+        directory is left out
+        """
+        if self._closing:
+            raise ClientStoppedError("the client is stopping")
+
+        shares, parts = self._places(paths)
+        return await asyncio.shield(self.scanner.request(shares, parts=parts))
+
+    def file_added(self, path: Path) -> None:
+        """A file came in that can be in a shared directory, such as a download
+        that is finished. This does not wait for the scan of it
+        """
+        if self._closing:
+            return
+
+        if not self._open:
+            self._finished.append(path)
+            return
+
+        shares, parts = self._places([path])
+        if shares or parts:
+            self.scanner.request(shares, parts=parts)
+
+    def _places(self, paths: Iterable[Path]) -> tuple[set[int], dict[int, set[tuple[str, ...]]]]:
+        """The shares that paths are or contain, and what they are in others"""
+        targets = self.service.scan_targets().values()
+        shares: set[int] = set()
+        parts: dict[int, set[tuple[str, ...]]] = {}
+        for path in paths:
+            shares.update(target.share_id for target in targets if target.path.is_relative_to(path))
+            around = [target for target in targets if path != target.path and path.is_relative_to(target.path)]
+            target = max(around, key=lambda target: len(target.path.parts), default=None)
+            # A shared directory in another one is not a part of that one
+            if target is not None and all(path != other.path for other in targets):
+                parts.setdefault(target.share_id, set()).add(path.relative_to(target.path).parts)
+
+        return shares, parts
 
     async def cancel_scan(self) -> None:
         await self.scanner.cancel()
@@ -246,6 +294,22 @@ class SharedDirectories:
             size=sum(directory.size for directory in directories),
             public_folders=public.folders,
             public_files=public.files,
+        )
+
+    def get_file(self, remote_path: str) -> SharedFile | None:
+        found = self.service.locate(remote_path)
+        if found is None:
+            return None
+
+        file = found.file
+        return SharedFile(
+            remote_path=remote_path,
+            local_path=found.local_path,
+            share_id=ShareId(file.share_id),
+            size=file.size,
+            modified=epoch_to_datetime(file.modified / 1e9),
+            extension=os.path.splitext(file.name)[1][1:].lower(),
+            attributes=decode_attributes(file.attributes),
         )
 
     async def why_excluded(self, path: Path) -> str | None:

@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 import os
 from pathlib import Path
+import shutil
 import sys
 import threading
 
@@ -18,7 +19,7 @@ from aioslsk._model.config import ExcludeRules
 from aioslsk._model.enums import ShareStatus
 from aioslsk._model.errors import StoreError
 from aioslsk._model.events import Event, ScanFinished, ScanProgressed, ScanStarted
-from aioslsk._model.shares import AudioAttributes
+from aioslsk._model.shares import AudioAttributes, ScanResult
 from aioslsk._store.db import Database
 from aioslsk._store.search_query import SearchQuery
 from aioslsk._store.shares_index import SharesIndex
@@ -228,6 +229,95 @@ class TestScanning:
         result = await h.scanner.scan()
 
         assert h.events == [ScanStarted((music,)), ScanProgressed(music, 1, 1, 1), ScanFinished(result)]
+
+
+class TestParts:
+    """Scanning some files and folders of a share"""
+
+    @pytest_asyncio.fixture
+    async def music(self, h: Harness) -> int:
+        share_id = await h.share('music')
+        for name in ('1', 'a/1', 'a/2', 'a/b/1', 'ab/1'):
+            h.write(f'music/{name}')
+
+        await h.scanner.scan()
+        h.extractor.read.clear()
+        h.events.clear()
+        return share_id
+
+    async def refresh(self, h: Harness, share_id: int, *paths: str) -> ScanResult:
+        return await h.scanner.request([], parts={share_id: {tuple(path.split('/')) for path in paths}})
+
+    async def test_only_what_is_asked_for_is_looked_at(self, h: Harness, music: int):
+        for name in ('new', 'a/new', 'a/b/new', 'ab/new'):
+            h.write(f'music/{name}')
+
+        (h.root / 'music/a/1').unlink()
+        (h.root / 'music/ab/1').unlink()
+        result = await self.refresh(h, music, 'a')
+
+        assert set(await h.files(music)) == {'1', 'a\\2', 'a\\b\\1', 'a\\new', 'a\\b\\new', 'ab\\1'}
+        assert (result.shares[0].added, result.shares[0].removed) == (2, 1)
+        assert result.shares[0].status is ShareStatus.READY
+        assert h.extractor.read == ['new', 'new']
+
+    async def test_a_file(self, h: Harness, music: int):
+        h.write('music/a/1', 'xx')
+        h.write('music/a/2', 'xx')
+        h.write('music/a/b/new')
+
+        await self.refresh(h, music, 'a/1', 'a/b/new')
+
+        files = await h.files(music)
+        assert (files['a\\1'], files['a\\2'], files['a\\b\\new']) == (2, 1, 1)
+
+    async def test_what_is_gone(self, h: Harness, music: int):
+        shutil.rmtree(h.root / 'music/a')
+        (h.root / 'music/1').unlink()
+
+        await self.refresh(h, music, 'a/1')
+        assert set(await h.files(music)) == {'1', 'a\\2', 'a\\b\\1', 'ab\\1'}
+
+        await self.refresh(h, music, 'a', '1')
+        assert set(await h.files(music)) == {'ab\\1'}
+
+    async def test_the_rules_count(self, h: Harness, music: int):
+        h.write('music/.hidden/1')
+        h.write('music/a/Thumbs.db')
+
+        await self.refresh(h, music, '.hidden/1', 'a/Thumbs.db')
+
+        assert len(await h.files(music)) == 5
+
+    @pytest.mark.skipif(sys.platform == 'win32' or os.geteuid() == 0, reason="the permissions do not stop this user")
+    async def test_a_folder_that_cannot_be_read(self, h: Harness, music: int):
+        (h.root / 'music/a').chmod(0)
+        try:
+            await self.refresh(h, music, 'a/1', 'a/b')
+
+        finally:
+            (h.root / 'music/a').chmod(0o700)
+
+        assert len(await h.files(music)) == 5
+
+    async def test_it_does_not_count_as_a_scan(self, h: Harness, music: int):
+        other = await h.share('other')
+        h.write('other/1')
+        h.write('other/2')
+
+        result = await self.refresh(h, other, '1')
+
+        assert result.shares[0].status is ShareStatus.PENDING_SCAN
+        assert h.scanner.scanned_at(other) is None
+        assert await h.files(other) == {'1': 1}
+
+    async def test_with_a_scan_of_all_of_it(self, h: Harness, music: int):
+        h.write('music/new')
+        parts = h.scanner.request([], parts={music: {('a',)}})
+        whole = h.scanner.request([music])
+
+        assert await parts is await whole
+        assert 'new' in await h.files(music)
 
 
 class TestWhatCannotBeRead:

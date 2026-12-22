@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, replace
 import enum
 import itertools
@@ -167,6 +167,7 @@ class TransferController:
         self._waiting: dict[int, set[asyncio.Future[Any]]] = {}
         self._removing: Counter[int] = Counter()
         self._operations: set[asyncio.Task[Any]] = set()
+        self._on_finished: Callable[[Path], None] = lambda path: None
         self._stopped: bool = False
         self._online: bool = False
         self._generation: int = 0
@@ -657,6 +658,12 @@ class TransferController:
         """
         await self._service.complete_download(record, local_path, recovering=recovering)
         self._changed(record)
+        if local_path is not None:
+            self._on_finished(local_path)
+
+    def set_finished_listener(self, listener: Callable[[Path], None]) -> None:
+        """Set what is told where the file of a finished download is"""
+        self._on_finished = listener
 
     def fail_locked(self, record: TransferRecord, failure: FailureInfo) -> None:
         """What a recovery found cannot be finished: the transfer fails"""

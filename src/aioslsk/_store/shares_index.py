@@ -643,6 +643,16 @@ class SharesIndex:
 
         return await self._read(read)
 
+    async def files_by_id(self, file_ids: Sequence[int]) -> list[StoredFile]:
+        """The files with these ids that are still there"""
+
+        def read(connection: sqlite3.Connection) -> list[StoredFile]:
+            sql = f"SELECT {FILE_COLUMNS} FROM files f JOIN folders d ON d.id = f.folder_id WHERE f.id = ?"
+            rows = (connection.execute(sql, (file_id,)).fetchone() for file_id in file_ids)
+            return [StoredFile(*row) for row in rows if row is not None]
+
+        return await self._read(read)
+
     async def list_folder(self, share_id: int, folder: str) -> tuple[StoredFile, ...] | None:
         """The files in a folder of a share, by name
 

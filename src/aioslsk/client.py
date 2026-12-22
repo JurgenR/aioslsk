@@ -355,6 +355,7 @@ class _ClientRun:
         )
         self.users.set_status_listener(transfers.controller.user_status_changed)
         self.connector.set_acceptor(PeerKind.FILE, transfers.controller.attempts.accept_file_connection)
+        transfers.controller.set_finished_listener(self.shares.file_added)
         transfers.register_handlers(self.router)
         self.session.participants.append(transfers.controller)
 

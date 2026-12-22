@@ -16,7 +16,7 @@ example, refuses what was found before and is read again
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -36,15 +36,16 @@ from ..._store.shares_index import FileAttributes, SharesIndex, StoredFile, Stor
 from ..._util.clock import Clock, epoch_to_datetime
 from ..._util.tasks import TaskScope, run_uninterruptible
 from .exclude import Exclusions
-from .layout import SEPARATOR, local_path
+from .layout import SEPARATOR, local_path, remote_name
 from .metadata import encode_attributes
-from .walk import WalkedFolder, walk
+from .walk import WalkedFolder, name_key, walk
 
 __all__ = ['ScanTarget', 'Scanner']
 
 logger = logging.getLogger(__name__)
 
 T = TypeVar('T')
+Parts = tuple[str, ...]
 
 STORE_FILES: int = 500
 """Files that are stored in one go"""
@@ -110,15 +111,25 @@ class _Request:
     """What one scan has to do. ``None`` is all shares
 
     :param full: the shares whose attributes are all read again
+    :param parts: files and folders to look at in other shares, as the names on
+        the way to them
     """
 
     shares: frozenset[int] | None
     full: frozenset[int] | None
     done: asyncio.Future[ScanResult]
+    parts: dict[int, set[Parts]] = field(default_factory=dict)
 
     def add(self, shares: frozenset[int] | None, full: frozenset[int] | None) -> None:
         self.shares = _union(self.shares, shares)
         self.full = _union(self.full, full)
+
+    def only(self, share_id: int) -> frozenset[Parts] | None:
+        """The part of a share to look at, ``None`` is all of it"""
+        if self.shares is None or share_id in self.shares:
+            return None
+
+        return frozenset(self.parts.get(share_id, ()))
 
 
 @dataclass(slots=True)
@@ -134,6 +145,8 @@ class _Tally:
     folders: int = 0
     files: int = 0
     pending: int = 0
+    to_read: list[int] = field(default_factory=list)
+    """The files of a part whose attributes are still to be read"""
     read: int = 0
     failed: int = 0
     excluded: int = 0
@@ -144,6 +157,7 @@ class _Tally:
         """Forget what the next walk finds again"""
         self.unchanged = self.folders = self.files = self.pending = self.excluded = self.skipped = 0
         self.issues.clear()
+        self.to_read.clear()
 
     def add_issues(self, issues: Collection[ScanIssue]) -> None:
         self.skipped += len(issues)
@@ -228,11 +242,19 @@ class Scanner:
         """Why the last scan could not read a share, ``None`` when it could"""
         return self._errors.get(share_id)
 
-    def request(self, share_ids: Iterable[int] | None = None, *, full: bool = False) -> asyncio.Future[ScanResult]:
+    def request(
+        self,
+        share_ids: Iterable[int] | None = None,
+        *,
+        full: bool = False,
+        parts: Mapping[int, Iterable[Parts]] | None = None,
+    ) -> asyncio.Future[ScanResult]:
         """Ask for a scan, which starts now or after the one that is running
 
         :param share_ids: the shares to scan, ``None`` is all of them
         :param full: read the attributes of every file again
+        :param parts: files and folders of other shares to scan as well, as the
+            names on the way to them
         :return: the result, or why it failed. It does not have to be awaited
         """
         shares = None if share_ids is None else frozenset(share_ids)
@@ -245,6 +267,9 @@ class Scanner:
             self._waiting.add(shares, whole)
 
         request = self._waiting
+        for share_id, wanted in (parts or {}).items():
+            request.parts.setdefault(share_id, set()).update(wanted)
+
         self._start()
         return request.done
 
@@ -308,7 +333,11 @@ class Scanner:
         """Do one scan and give its result to whoever asked"""
         self._stop = threading.Event()
         targets = self._targets()
-        wanted = [share_id for share_id in targets if request.shares is None or share_id in request.shares]
+        wanted = [
+            share_id
+            for share_id in targets
+            if request.shares is None or share_id in request.shares or share_id in request.parts
+        ]
         tallies: list[_Tally] = []
         started = self._clock.monotonic()
         self._told_at = started - PROGRESS_INTERVAL
@@ -321,9 +350,15 @@ class Scanner:
             for share_id in wanted:
                 tally = _Tally(targets[share_id])
                 tallies.append(tally)
+                only = request.only(share_id)
+                if only is not None:
+                    await self._scan_share(tally, full=False, only=only)
+                    self._on_status()
+                    continue
+
                 self._set_scanning(share_id)
                 try:
-                    await self._scan_share(tally, full=request.full is None or share_id in request.full)
+                    await self._scan_share(tally, full=request.full is None or share_id in request.full, only=None)
 
                 finally:
                     self._set_scanning(None)
@@ -365,7 +400,7 @@ class Scanner:
             cancelled=cancelled,
         )
 
-    async def _scan_share(self, tally: _Tally, *, full: bool) -> None:
+    async def _scan_share(self, tally: _Tally, *, full: bool, only: frozenset[Parts] | None) -> None:
         share_id = tally.target.share_id
         if full:
             await self._index.forget_attributes(share_id)
@@ -379,7 +414,7 @@ class Scanner:
 
             tally.target = target
             try:
-                await self._scan_target(tally, generation)
+                await self._scan_target(tally, generation, only)
 
             except _ChangedError:
                 logger.debug("%s changed during its scan, reading it again", target.path)
@@ -394,6 +429,12 @@ class Scanner:
 
             else:
                 self._errors.pop(share_id, None)
+                if only is not None:
+                    # Nothing is known about the rest of it
+                    known = share_id in self._scanned
+                    tally.status = ShareStatus.READY if known else ShareStatus.PENDING_SCAN
+                    return
+
                 moment, rules = self._clock.time(), target.fingerprint
                 await self._index.set_scanned(share_id, moment, rules)
                 self._scanned[share_id] = (moment, rules)
@@ -401,22 +442,28 @@ class Scanner:
 
             return
 
-    async def _scan_target(self, tally: _Tally, generation: int) -> None:
+    async def _scan_target(self, tally: _Tally, generation: int, only: frozenset[Parts] | None) -> None:
         target = tally.target
         exclusions = await self._in_thread(target.exclusions)
         before = tally.added + tally.updated + tally.removed
         try:
             _, rules = self._scanned.get(target.share_id, (None, None))
-            if rules != target.fingerprint:
+            if only is None and rules != target.fingerprint:
                 await self._apply_rules(tally, generation, exclusions)
 
-            await self._store_walk(tally, generation, exclusions)
+            await self._store_walk(tally, generation, exclusions, only)
 
         finally:
             if tally.added + tally.updated + tally.removed != before:
                 await self._changed()
 
-        await self._read_attributes(tally, generation)
+        if only is None:
+            await self._read_attributes(tally, generation)
+
+        else:
+            for start in range(0, len(tally.to_read), READ_ATTRIBUTES):
+                files = await self._index.files_by_id(tally.to_read[start : start + READ_ATTRIBUTES])
+                await self._read_files(tally, generation, files)
 
     # The files
 
@@ -428,7 +475,9 @@ class Scanner:
             await self._remove(tally, generation, excluded)
             after = files[-1].id
 
-    async def _store_walk(self, tally: _Tally, generation: int, exclusions: Exclusions) -> None:
+    async def _store_walk(
+        self, tally: _Tally, generation: int, exclusions: Exclusions, only: frozenset[Parts] | None
+    ) -> None:
         target = tally.target
         folders = walk(
             target.path,
@@ -436,6 +485,7 @@ class Scanner:
             exclusions,
             follow_symlinks=target.follow_symlinks,
             stopped=self._stop.is_set,
+            only=only,
         )
         seen: set[str] = set()
         unknown: set[str] = set()
@@ -458,6 +508,8 @@ class Scanner:
                 tally.updated += stored.updated
                 tally.unchanged += stored.unchanged
                 tally.pending += len(stored.to_read)
+                if only is not None:
+                    tally.to_read.extend(stored.to_read)
 
             await self._remove_gone(tally, generation, readable, unknown)
             tally.folders += len(batch)
@@ -471,11 +523,24 @@ class Scanner:
         gone = [
             folder
             for folder in await self._index.folders(target.share_id)
-            if folder not in seen and not _is_unknown(folder, unknown)
+            if folder not in seen and not _is_unknown(folder, unknown) and (only is None or _is_in(folder, only))
         ]
         for start in range(0, len(gone), READ_FOLDERS):
             known = await self._index.files_in(target.share_id, gone[start : start + READ_FOLDERS])
             await self._remove(tally, generation, [file_id for files in known.values() for file_id in files.values()])
+
+        if only is not None:
+            # A file of which the folder is gone too: the walk did not get there
+            lost: dict[str, set[str]] = {}
+            for path in only:
+                lost.setdefault(SEPARATOR.join(map(remote_name, path[:-1])), set()).add(name_key(path[-1]))
+
+            missed = [
+                WalkedFolder(folder, only=frozenset(names))
+                for folder, names in lost.items()
+                if folder not in seen and not _is_unknown(folder, unknown)
+            ]
+            await self._remove_gone(tally, generation, missed, unknown)
 
     async def _remove_gone(
         self, tally: _Tally, generation: int, folders: Collection[WalkedFolder], unknown: Collection[str]
@@ -488,7 +553,9 @@ class Scanner:
             gone += [
                 file_id
                 for name, file_id in known[folder.folder].items()
-                if name not in there and (f'{folder.folder}{SEPARATOR}{name}' if folder.folder else name) not in unknown
+                if name not in there
+                and (folder.only is None or name_key(name) in folder.only)
+                and (f'{folder.folder}{SEPARATOR}{name}' if folder.folder else name) not in unknown
             ]
 
         await self._remove(tally, generation, gone)
@@ -509,15 +576,19 @@ class Scanner:
         after = 0
         while files := await self._index.files(target.share_id, after=after, limit=READ_ATTRIBUTES, unread=True):
             after = files[-1].id
-            read, failed = await self._in_thread(_extract, self._extractor, target.path, files, self._stop)
-            stored = await self._index.store_attributes(target.share_id, generation, read)
-            if stored is None:
-                raise _ChangedError
+            await self._read_files(tally, generation, files)
 
-            tally.read += len(read) - failed
-            tally.failed += failed
-            tally.pending = max(tally.pending - len(files), 0)
-            self._tell(tally)
+    async def _read_files(self, tally: _Tally, generation: int, files: list[StoredFile]) -> None:
+        target = tally.target
+        read, failed = await self._in_thread(_extract, self._extractor, target.path, files, self._stop)
+        stored = await self._index.store_attributes(target.share_id, generation, read)
+        if stored is None:
+            raise _ChangedError
+
+        tally.read += len(read) - failed
+        tally.failed += failed
+        tally.pending = max(tally.pending - len(files), 0)
+        self._tell(tally)
 
     # The rest
 
@@ -554,6 +625,12 @@ def _is_unknown(folder: str, unknown: Collection[str]) -> bool:
 
     parts = folder.split(SEPARATOR)
     return any(SEPARATOR.join(parts[:length]) in unknown for length in range(1, len(parts) + 1))
+
+
+def _is_in(folder: str, wanted: Collection[Parts]) -> bool:
+    """Whether a folder is, or is in, one of these"""
+    parts = tuple(map(name_key, folder.split(SEPARATOR)))
+    return any(parts[: len(path)] == tuple(map(name_key, path)) for path in wanted)
 
 
 def _next_folders(folders: Iterator[WalkedFolder]) -> list[WalkedFolder]:

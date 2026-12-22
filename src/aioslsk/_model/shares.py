@@ -9,7 +9,15 @@ from pathlib import Path
 from .enums import ShareAccess, ShareStatus
 from .types import ShareId
 
-__all__ = ['AudioAttributes', 'ScanIssue', 'ScanResult', 'ShareScanResult', 'ShareStats', 'SharedDirectorySnapshot']
+__all__ = [
+    'AudioAttributes',
+    'ScanIssue',
+    'ScanResult',
+    'ShareScanResult',
+    'ShareStats',
+    'SharedDirectorySnapshot',
+    'SharedFile',
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,3 +127,23 @@ class ShareStats:
     size: int
     public_folders: int
     public_files: int
+
+
+@dataclass(frozen=True, slots=True)
+class SharedFile:
+    """A file that is shared
+
+    :param remote_path: the path that others see and ask for
+    :param size: in bytes, when it was scanned
+    :param modified: when it was last changed, when it was scanned
+    :param extension: in lower case and without the dot, empty when there is
+        none
+    """
+
+    remote_path: str
+    local_path: Path
+    share_id: ShareId
+    size: int
+    modified: datetime
+    extension: str
+    attributes: AudioAttributes

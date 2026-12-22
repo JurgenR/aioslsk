@@ -13,7 +13,7 @@ from .._model.config import Config, SharedDirectoryConfig
 from .._model.enums import ShareAccess
 from .._model.errors import ShareError
 from .._model.paths import StrPath, to_path
-from .._model.shares import ScanResult, SharedDirectorySnapshot, ShareStats
+from .._model.shares import ScanResult, SharedDirectorySnapshot, SharedFile, ShareStats
 from .._model.types import ShareId
 from .run import RunAccess
 
@@ -27,6 +27,8 @@ class SharesComponent(Protocol):
     def scan_running(self) -> bool: ...
     def directories(self) -> tuple[SharedDirectorySnapshot, ...]: ...
     def stats(self) -> ShareStats: ...
+    def get_file(self, remote_path: str) -> SharedFile | None: ...
+    async def refresh(self, paths: Iterable[Path]) -> ScanResult: ...
     async def check_directory(self, path: Path) -> None: ...
     def leave_unscanned(self, path: Path) -> None: ...
     def end_unscanned(self, path: Path) -> None: ...
@@ -196,6 +198,14 @@ class Shares:
         """
         return self._access.last().shares.stats()
 
+    async def get_file(self, remote_path: str) -> SharedFile | None:
+        """A shared file by the path that others see, whoever has access to it.
+        ``None`` when there is no such file
+
+        :raise ClientStoppedError: the client is stopped
+        """
+        return self._access.current().shares.get_file(remote_path)
+
     async def why_excluded(self, path: StrPath) -> str | None:
         """Why a file or directory is not shared, in words. ``None`` when no
         rule excludes it. It does not have to exist
@@ -232,6 +242,21 @@ class Shares:
                 _path_of(shares, share_id)
 
         return await shares.scan(wanted, full=full)
+
+    async def refresh(self, paths: StrPath | Iterable[StrPath]) -> ScanResult:
+        """Look for changes in some files and directories only, for an
+        application that knows what changed. It takes its turn like
+        :meth:`scan`
+
+        :param paths: one or more files and directories, a directory with
+            everything in it. One that is gone is not shared any more, and what
+            is not in a shared directory is left out
+        :raise StoreError: the database failed
+        :raise ClientStoppedError: the client is stopped
+        """
+        shares = self._access.current().shares
+        several = [paths] if isinstance(paths, (str, os.PathLike)) else paths
+        return await shares.refresh([to_path(path, absolute=True) for path in several])
 
     async def cancel_scan(self) -> None:
         """Stop the scan that runs, and the one that waits for it. Whoever

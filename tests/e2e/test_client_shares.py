@@ -357,6 +357,38 @@ class TestScanning:
         with pytest.raises(ValueError, match='no shared directory'):
             await alice.client.shares.scan([ShareId(99)])
 
+    async def test_refreshing(self, make, music: Path, tmp_path: Path):
+        inner = music / 'inner'
+        inner.mkdir()
+        alice = make(SharedDirectoryConfig(music), SharedDirectoryConfig(inner, access=ShareAccess.FRIENDS))
+        await alice.client.start()
+        await alice.idle()
+        shares = alice.client.shares
+        for name in ('new.mp3', 'album/new.mp3', 'inner/new.mp3', 'other.mp3'):
+            alice.write(f'Music/{name}')
+
+        result = await shares.refresh(str(music / 'new.mp3'))
+        assert result.shares[0].added == 1
+
+        await shares.refresh([music / 'album', inner / 'new.mp3', tmp_path])
+        await shares.refresh(tmp_path / 'elsewhere')
+        assert (await shares.get_file('Music\\inner\\new.mp3')).share_id == shares.get_directory(inner).id
+        # The directory around it holds all of what is shared
+        assert await shares.get_file('Music\\other.mp3') is not None
+
+    async def test_getting_a_file(self, make, music: Path):
+        alice = make(SharedDirectoryConfig(music), extractor=lambda path: AudioAttributes(bitrate=320))
+        await alice.client.start()
+        await alice.idle()
+
+        file = await alice.client.shares.get_file('Music\\album\\song.mp3')
+
+        assert (file.local_path, file.size, file.extension) == (music / 'album' / 'song.mp3', 1, 'mp3')
+        assert file.attributes == AudioAttributes(bitrate=320)
+        assert abs(file.modified.timestamp() - file.local_path.stat().st_mtime) < 0.001
+        for path in ('Music\\missing.mp3', 'Music\\album', 'Other\\song.mp3', ''):
+            assert await alice.client.shares.get_file(path) is None
+
     async def test_why_something_is_excluded(self, make, music: Path, tmp_path: Path):
         alice = make(SharedDirectoryConfig(music, exclude=(music / 'album',)))
         await alice.client.start()

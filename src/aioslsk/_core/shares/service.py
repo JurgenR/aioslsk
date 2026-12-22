@@ -384,12 +384,20 @@ class Shares:
         them. Whether they may download is not looked at. This is a read on the
         event loop
         """
+        root = self._root_of(remote_path)
+        return None if root is None or not self._has_access(root, username) else self._find(root, remote_path)
+
+    def locate(self, remote_path: str) -> LocatedFile | None:
+        """A file by the path that others see, whoever may see it"""
+        root = self._root_of(remote_path)
+        return None if root is None else self._find(root, remote_path)
+
+    def _root_of(self, remote_path: str) -> SharedRoot | None:
         # The deepest one: a directory inside a shared one has its own access
         roots = [root for root in self._layout if remote_path.startswith(root.prefix)]
-        root = max(roots, key=lambda root: len(root.name), default=None)
-        if root is None or not self._has_access(root, username):
-            return None
+        return max(roots, key=lambda root: len(root.name), default=None)
 
+    def _find(self, root: SharedRoot, remote_path: str) -> LocatedFile | None:
         share_id = self._ids.get(root.path)
         if share_id is None:
             return None
