@@ -438,6 +438,27 @@ class SharesConfig:
             aliases.add(alias)
 
 
+@dataclass(frozen=True, slots=True)
+class SearchConfig:
+    """How the searches of others are answered
+
+    :param max_results: files in one answer
+    :param candidate_budget: files that one search compares with its query. A
+        search for something very common can miss files because of it, a higher
+        number makes such a search slower
+    """
+
+    max_results: int = 100
+    candidate_budget: int = 10_000
+
+    def __post_init__(self) -> None:
+        if self.max_results < 1:
+            raise ValueError("max_results must be at least 1")
+
+        if self.candidate_budget < 1:
+            raise ValueError("candidate_budget must be at least 1")
+
+
 def _sequence(what: str, values: Iterable[T]) -> tuple[T, ...]:
     if isinstance(values, (str, os.PathLike)):
         raise ValueError(f"{what} must be a collection, not a single value")
@@ -492,6 +513,7 @@ class Config:
     rooms: RoomsConfig = field(default_factory=RoomsConfig)
     interests: InterestsConfig = field(default_factory=InterestsConfig)
     shares: SharesConfig = field(default_factory=SharesConfig)
+    search: SearchConfig = field(default_factory=SearchConfig)
 
     def __post_init__(self) -> None:
         if self.data_dir is not None:

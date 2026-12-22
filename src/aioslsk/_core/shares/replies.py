@@ -9,20 +9,30 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 import struct
 import zlib
 
 from ..._store.shares_index import SharesIndex, StoredFile
 from ...protocol import messages as m
+from ...protocol.primitives import MessageDataclass
 from .layout import SEPARATOR, extension_of
 
-__all__ = ['Folder', 'ReplyCache', 'encode_directory_reply', 'encode_shares_reply']
+__all__ = [
+    'FoundFile',
+    'ReplyCache',
+    'UploadLoad',
+    'encode_directory_reply',
+    'encode_search_reply',
+    'encode_shares_reply',
+]
 
 Folder = tuple[int, str]
 """The id of a share and a folder in it"""
 
 FOLDERS_PER_READ: int = 200
 """Folders that are read in one go, other readers wait for that"""
+MAX_UINT32: int = 2**32 - 1
 MAX_CACHED: int = 64 * 1024 * 1024
 """Bytes of replies that are kept"""
 NO_FOLDER: Folder = (0, '')
@@ -31,6 +41,26 @@ NO_FOLDER: Folder = (0, '')
 _UINT32 = struct.Struct('<I')
 _SIZE = struct.Struct('<Q')
 _NOTHING: bytes = _UINT32.pack(0)
+
+
+@dataclass(frozen=True, slots=True)
+class FoundFile:
+    """A file that a search found, and what its path starts with for others"""
+
+    prefix: str
+    file: StoredFile
+
+
+@dataclass(frozen=True, slots=True)
+class UploadLoad:
+    """How busy the uploads are, which goes with every search result
+
+    :param average_speed: in bytes per second
+    """
+
+    has_slots_free: bool
+    average_speed: int
+    queue_size: int
 
 
 class ReplyCache:
@@ -111,6 +141,22 @@ def encode_directory_reply(ticket: int, directory: str, files: Sequence[StoredFi
     return payload.message(m.PeerDirectoryContentsReply.Request)
 
 
+def encode_search_reply(
+    username: str, ticket: int, load: UploadLoad, visible: Sequence[FoundFile], locked: Sequence[FoundFile]
+) -> bytes:
+    """The ``PeerSearchReply`` with what a search found, to run in a thread
+
+    :param username: our own name
+    """
+    payload = _Payload()
+    payload.add(_string(username) + _UINT32.pack(ticket) + _found(visible))
+    payload.add(bytes([load.has_slots_free]))
+    payload.add(_UINT32.pack(min(load.average_speed, MAX_UINT32)) + _UINT32.pack(min(load.queue_size, MAX_UINT32)))
+    payload.add(_NOTHING)  # a field that nobody knows the meaning of
+    payload.add(_found(locked))
+    return payload.message(m.PeerSearchReply.Request)
+
+
 class _Payload:
     """The contents of a message, compressed while they are made"""
 
@@ -121,7 +167,7 @@ class _Payload:
     def add(self, data: bytes) -> None:
         self._parts.append(self._compressor.compress(data))
 
-    def message(self, message: type[m.PeerSharesReply.Request | m.PeerDirectoryContentsReply.Request]) -> bytes:
+    def message(self, message: type[MessageDataclass]) -> bytes:
         """The whole message, nothing can be added after this"""
         contents = b''.join([message.MESSAGE_ID.serialize(), *self._parts, self._compressor.flush()])
         return _UINT32.pack(len(contents)) + contents
@@ -160,15 +206,20 @@ async def _add_directories(index: SharesIndex, payload: _Payload, directories: d
 
 
 def _directory(path: str, files: Iterable[StoredFile]) -> bytes:
-    encoded = [_file(file) for file in files]
+    encoded = [_file(file.name, file) for file in files]
     return b''.join([_string(path), _UINT32.pack(len(encoded)), *encoded])
 
 
-def _file(file: StoredFile) -> bytes:
+def _found(files: Sequence[FoundFile]) -> bytes:
+    encoded = [_file(found.prefix + found.file.path, found.file) for found in files]
+    return b''.join([_UINT32.pack(len(encoded)), *encoded])
+
+
+def _file(name: str, file: StoredFile) -> bytes:
     return b''.join(
         [
             b'\x01',
-            _string(file.name),
+            _string(name),
             _SIZE.pack(file.size),
             _string(extension_of(file.name)),
             file.attributes or _NOTHING,

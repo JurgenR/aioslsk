@@ -29,6 +29,7 @@ from aioslsk.events import (
     ConfigChanged,
     ScanFinished,
     ScanStarted,
+    SearchRequestReceived,
     SharedDirectoryAdded,
     SharedDirectoryRemoved,
     SharedDirectoryStatusChanged,
@@ -461,6 +462,31 @@ class TestScanning:
 
 class TestAnswering:
     """Another client that looks at what we share"""
+
+    async def test_searching(self, make, music: Path, tmp_path: Path):
+        (music / 'album' / 'banned phrase song.mp3').write_bytes(b'x')
+        alice = make(SharedDirectoryConfig(music), extractor=lambda path: AudioAttributes(bitrate=320))
+        received: list[SearchRequestReceived] = []
+        alice.client.events.on(SearchRequestReceived, received.append)
+        await alice.client.start()
+        await alice.idle()
+        config = replace(alice.client.config, credentials=Credentials('bob', 'secret'), data_dir=tmp_path / 'bob')
+        bob = type(alice.client)(replace(config, shares=SharesConfig()))
+        await bob.start()
+        try:
+            run = bob._run
+            async with run.requests.expect(
+                m.PeerSearchReply.Request, peer='alice', where=lambda reply: reply.ticket == 9
+            ) as results:
+                await run.link.send(m.UserSearch.Request('alice', 9, 'song'))
+                reply = await results.wait(10)
+
+            assert reply.username == 'alice'
+            assert [file.filename for file in reply.results] == ['Music\\album\\song.mp3']
+            assert received == [SearchRequestReceived('bob', 'song', 1)]
+
+        finally:
+            await bob.stop()
 
     async def test_browsing(self, make, music: Path, tmp_path: Path):
         alice = make(SharedDirectoryConfig(music), extractor=lambda path: AudioAttributes(bitrate=320))

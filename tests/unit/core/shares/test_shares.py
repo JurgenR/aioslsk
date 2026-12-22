@@ -59,6 +59,7 @@ class Harness:
             ConfigView(lambda: self.config.shares),
             ConfigView(lambda: self.config.users),
             ConfigView(lambda: self.config.transfers.download),
+            ConfigView(lambda: self.config.search),
             self.scope,
             login='me',
         )

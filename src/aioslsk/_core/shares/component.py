@@ -12,7 +12,7 @@ from dataclasses import replace
 import os
 from pathlib import Path
 
-from ..._model.config import Config, DownloadConfig, SharesConfig, UsersConfig, incomplete_directory
+from ..._model.config import Config, DownloadConfig, SearchConfig, SharesConfig, UsersConfig, incomplete_directory
 from ..._model.enums import ShareStatus
 from ..._model.errors import ClientStoppedError, ShareError
 from ..._model.events import (
@@ -52,6 +52,7 @@ class SharedDirectories:
     :param config: the part of the configuration with the shares
     :param users: the part with the friends and the blocked users
     :param downloads: the part with the directory of the unfinished downloads
+    :param search: the part about searching
     """
 
     def __init__(
@@ -61,6 +62,7 @@ class SharedDirectories:
         config: ConfigView[SharesConfig],
         users: ConfigView[UsersConfig],
         downloads: ConfigView[DownloadConfig],
+        search: ConfigView[SearchConfig],
         extractor: AttributeExtractor,
         publish: Callable[[Event], None],
         scope: TaskScope,
@@ -81,7 +83,7 @@ class SharedDirectories:
         self._open: bool = False
         self._closing: bool = False
 
-        self.service: Shares = Shares(index, link, config, users, downloads, scope)
+        self.service: Shares = Shares(index, link, config, users, downloads, search, scope)
         self.scanner: Scanner = Scanner(
             index, self.service.scan_targets, extractor, self.service.refresh_counts, publish, scope, clock
         )

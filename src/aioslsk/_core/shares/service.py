@@ -24,6 +24,7 @@ from pathlib import Path
 from ..._model.config import (
     Config,
     DownloadConfig,
+    SearchConfig,
     SharedDirectoryConfig,
     SharesConfig,
     UsersConfig,
@@ -40,7 +41,14 @@ from ..._util.tasks import TaskScope, run_uninterruptible
 from ...protocol import messages as m
 from ..ask import ServerSender, send_if_connected
 from ..session import SessionInfo
-from .replies import ReplyCache, encode_directory_reply, encode_shares_reply
+from .replies import (
+    FoundFile,
+    ReplyCache,
+    UploadLoad,
+    encode_directory_reply,
+    encode_search_reply,
+    encode_shares_reply,
+)
 from .scanner import ScanTarget
 from .layout import SEPARATOR, SharedRoot, extension_of, local_path, login_name, plan_layout
 from .metadata import decode_attributes
@@ -48,9 +56,6 @@ from .metadata import decode_attributes
 __all__ = ['LocatedFile', 'Shares', 'VisibleShares']
 
 logger = logging.getLogger(__name__)
-
-CANDIDATE_BUDGET: int = 10_000
-"""Files that one search compares with its query"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +84,7 @@ class Shares:
     :param users: the part with the friends and the blocked users
     :param downloads: the part with the directory of the unfinished downloads,
         which is never shared
+    :param search: the part about searching
     :param login: the name of the user of this computer, for the tests
     """
 
@@ -89,6 +95,7 @@ class Shares:
         config: ConfigView[SharesConfig],
         users: ConfigView[UsersConfig],
         downloads: ConfigView[DownloadConfig],
+        search: ConfigView[SearchConfig],
         scope: TaskScope,
         *,
         login: str | None = None,
@@ -98,6 +105,7 @@ class Shares:
         self._config: ConfigView[SharesConfig] = config
         self._users: ConfigView[UsersConfig] = users
         self._downloads: ConfigView[DownloadConfig] = downloads
+        self._search: ConfigView[SearchConfig] = search
         self._scope: TaskScope = scope
         self._login: str | None = login_name() if login is None else login
 
@@ -423,7 +431,7 @@ class Shares:
         if root is None or files is None:
             return DirectoryListing(directory, ())
 
-        return DirectoryListing(directory, tuple(_remote_file(root, file) for file in files))
+        return DirectoryListing(directory, tuple(_remote_file(root.prefix, file) for file in files))
 
     async def _files_in(
         self, directory: str, visible: VisibleShares
@@ -489,15 +497,55 @@ class Shares:
         :param visible: what whoever asks may see
         :param limit: how many files to give at most, with the locked ones
         """
-        # Taken before the search, another configuration can move them
-        roots = {share_id: root for root in self._layout if (share_id := self._ids.get(root.path)) is not None}
-        found = await self._index.search(
-            SearchQuery.parse(query), shares=visible.open | visible.locked, limit=limit, budget=CANDIDATE_BUDGET
-        )
+        found = await self.find_files(SearchQuery.parse(query), visible, limit)
         return SearchMatches(
-            tuple(_remote_file(roots[file.share_id], file) for file in found if file.share_id in visible.open),
-            tuple(_remote_file(roots[file.share_id], file) for file in found if file.share_id in visible.locked),
+            tuple(_remote_file(item.prefix, item.file) for item in found if item.file.share_id in visible.open),
+            tuple(_remote_file(item.prefix, item.file) for item in found if item.file.share_id in visible.locked),
         )
+
+    async def find_files(
+        self, query: SearchQuery, visible: VisibleShares, limit: int, phrases: Collection[str] = ()
+    ) -> list[FoundFile]:
+        """The files that match a query, in no order
+
+        :param phrases: a file with one of these in its path is left out,
+            whatever its upper and lower case
+        :raise StoreError: the database failed
+        """
+        # Taken before the search, another configuration can move them
+        prefixes = {self._ids[root.path]: root.prefix for root in self._layout if root.path in self._ids}
+        unwanted = [phrase.casefold() for phrase in phrases if phrase]
+
+        def accept(file: StoredFile) -> bool:
+            path = (prefixes[file.share_id] + file.path).casefold()
+            return not any(phrase in path for phrase in unwanted)
+
+        found = await self._index.search(
+            query,
+            shares=visible.open | visible.locked,
+            limit=limit,
+            budget=self._search().candidate_budget,
+            accept=accept if unwanted else None,
+        )
+        return [FoundFile(prefixes[file.share_id], file) for file in found]
+
+    async def search_reply(
+        self, username: str, found: Collection[FoundFile], own_name: str, ticket: int, load: UploadLoad
+    ) -> bytes | None:
+        """The message with what a search found, as far as the user may see it
+        now. ``None`` when nothing is left. It is valid when this returns, and
+        has to be sent at once
+        """
+        while True:
+            visible = self.visible(username)
+            files = [item for item in found if item.file.share_id in visible.open]
+            locked = [item for item in found if item.file.share_id in visible.locked]
+            if not files and not locked:
+                return None
+
+            reply = await run_uninterruptible(None, encode_search_reply, own_name, ticket, load, files, locked)
+            if self.visible(username) == visible:
+                return reply
 
     def _root_of(self, remote_path: str) -> SharedRoot | None:
         # The deepest one: a directory inside a shared one has its own access
@@ -535,8 +583,8 @@ class Shares:
             send_if_connected(self._link, message, what="the number of shared files")
 
 
-def _remote_file(root: SharedRoot, file: StoredFile) -> RemoteFile:
-    return RemoteFile(root.prefix + file.path, file.size, extension_of(file.name), decode_attributes(file.attributes))
+def _remote_file(prefix: str, file: StoredFile) -> RemoteFile:
+    return RemoteFile(prefix + file.path, file.size, extension_of(file.name), decode_attributes(file.attributes))
 
 
 def _nested(layout: Collection[SharedRoot]) -> set[tuple[Path, Path]]:

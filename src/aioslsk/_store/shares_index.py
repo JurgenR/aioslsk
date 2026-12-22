@@ -694,7 +694,15 @@ class SharesIndex:
 
         return await self._read(read)
 
-    async def search(self, query: SearchQuery, *, shares: Collection[int], limit: int, budget: int) -> list[StoredFile]:
+    async def search(
+        self,
+        query: SearchQuery,
+        *,
+        shares: Collection[int],
+        limit: int,
+        budget: int,
+        accept: Callable[[StoredFile], bool] | None = None,
+    ) -> list[StoredFile]:
         """The files that match a query
 
         :param shares: the shares to look in
@@ -703,6 +711,8 @@ class SharesIndex:
             query. With more candidates than this there may be files that match
             and are not returned, and the same goes for a search that takes
             more than :data:`MAX_SEARCH_STEPS`
+        :param accept: the last check on a file that matches, called in the
+            thread of the search
         """
         asked = plan(query)
         if not query.asks or asked.impossible or not shares or limit <= 0 or budget <= 0:
@@ -730,7 +740,7 @@ class SharesIndex:
                 try:
                     for row in cursor:
                         file = StoredFile(*row)
-                        if matches(file.path):
+                        if matches(file.path) and (accept is None or accept(file)):
                             found.append(file)
                             if len(found) == limit:
                                 break

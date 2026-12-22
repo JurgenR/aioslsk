@@ -46,6 +46,8 @@ __all__ = [
     'ScanFinished',
     'ScanProgressed',
     'ScanStarted',
+    'SearchEvent',
+    'SearchRequestReceived',
     'ShareEvent',
     'SharedDirectoryAdded',
     'SharedDirectoryRemoved',
@@ -433,3 +435,21 @@ class SharedDirectoryRemoved(ShareEvent):
 class SharedDirectoryStatusChanged(ShareEvent):
     snapshot: SharedDirectorySnapshot
     previous: ShareStatus
+
+
+@dataclass(frozen=True, slots=True)
+class SearchEvent(Event):
+    """Events about searches"""
+
+
+@dataclass(frozen=True, slots=True)
+class SearchRequestReceived(SearchEvent):
+    """Another user searched, and we looked in our shares for it
+
+    :param result_count: the files that were found, with the ones that the user
+        only sees as locked
+    """
+
+    username: str
+    query: str
+    result_count: int

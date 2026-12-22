@@ -29,6 +29,7 @@ from ._core.chat import Chat
 from ._core.interests import Interests
 from ._core.peer_info import PeerInfo
 from ._core.rooms import Rooms
+from ._core.search.responder import SearchResponder
 from ._core.session import Session
 from ._core.shares.component import SharedDirectories
 from ._core.shares.metadata import mutagen_extractor
@@ -191,12 +192,21 @@ class _ClientRun:
             effective.select(lambda c: c.shares),
             users_config,
             effective.select(lambda c: c.transfers.download),
+            effective.select(lambda c: c.search),
             attribute_extractor,
             publish,
             self.scope.child('shares'),
             clock,
         )
         self.peer_info: PeerInfo = PeerInfo(self.shares.service, self.pool, self.scope.child('peer_info'))
+        self.search_responder: SearchResponder = SearchResponder(
+            self.shares.service,
+            self.pool,
+            effective.select(lambda c: c.search),
+            publish,
+            self.scope.child('search_responder'),
+            clock,
+        )
         self.chat: Chat = Chat(self.link, users_config, publish)
         self.interests: Interests = Interests(self.link, effective.select(lambda c: c.interests), publish)
         self.rooms: Rooms = Rooms(
@@ -226,6 +236,7 @@ class _ClientRun:
             self.users,
             self.user_service,
             self.peer_info,
+            self.search_responder,
             self.chat,
             self.interests,
             self.rooms,
@@ -234,7 +245,9 @@ class _ClientRun:
 
         # The order in which the services start their session, and the reverse
         # order in which they end it
-        self.session.participants.extend([self.users, self.shares.service, self.interests, self.rooms])
+        self.session.participants.extend(
+            [self.users, self.shares.service, self.interests, self.rooms, self.search_responder]
+        )
         self.connector.set_acceptor(PeerKind.PEER, self.pool.adopt)
         self.link.set_close_handler(self.session.on_server_closed)
         holder.set_validator(self.shares.check_config)
