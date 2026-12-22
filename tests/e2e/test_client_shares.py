@@ -563,4 +563,7 @@ async def test_a_scan_that_does_not_end_keeps_the_database_open(make, clock: Man
     release.set()
     result = await scan
     assert (result.cancelled, result.shares[0].added) == (True, 1)
-    await eventually(lambda: not run.database.is_open)
+    # The tasks that close it end a little after it is closed
+    closing = ('client/stop/', 'database/')
+    await eventually(lambda: not any(task.get_name().startswith(closing) for task in asyncio.all_tasks()))
+    assert not run.database.is_open
