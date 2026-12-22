@@ -11,10 +11,10 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from .config import Config
-from .enums import ClientState, RoomLeftReason, StateReason, TransferState, UserStatus
+from .enums import ClientState, RoomLeftReason, ShareStatus, StateReason, TransferState, UserStatus
 from .interests import Recommendations, SimilarUser
 from .rooms import RoomList
-from .shares import ScanResult
+from .shares import ScanResult, SharedDirectorySnapshot
 from .transfers import TransferSnapshot
 from .types import ShareId, TransferId
 from .users import UserInfo, UserInterests
@@ -47,6 +47,10 @@ __all__ = [
     'ScanProgressed',
     'ScanStarted',
     'ShareEvent',
+    'SharedDirectoryAdded',
+    'SharedDirectoryRemoved',
+    'SharedDirectoryStatusChanged',
+    'SharedDirectoryUpdated',
     'SimilarUsersReceived',
     'TransferAdded',
     'TransferEvent',
@@ -397,3 +401,35 @@ class ScanFinished(ShareEvent):
     """A scan ended, also when it was cancelled"""
 
     result: ScanResult
+
+
+@dataclass(frozen=True, slots=True)
+class SharedDirectoryAdded(ShareEvent):
+    """A directory is shared from now on, its files are found by a scan"""
+
+    snapshot: SharedDirectorySnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class SharedDirectoryUpdated(ShareEvent):
+    """The settings of a shared directory changed, or the name that others see
+    for it. This does not tell that other files were found
+    """
+
+    snapshot: SharedDirectorySnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class SharedDirectoryRemoved(ShareEvent):
+    """A directory is not shared any more
+
+    :param snapshot: how it was before
+    """
+
+    snapshot: SharedDirectorySnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class SharedDirectoryStatusChanged(ShareEvent):
+    snapshot: SharedDirectorySnapshot
+    previous: ShareStatus

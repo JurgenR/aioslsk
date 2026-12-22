@@ -127,6 +127,8 @@ class StoredShare:
     """The name that was chosen for it, which stays the same"""
     scanned_at: float | None = None
     """When the last scan got to the end of it"""
+    scanned_with: str | None = None
+    """The rules that it was scanned with"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,18 +274,19 @@ class SharesIndex:
     # The shares
 
     async def shares(self) -> tuple[StoredShare, ...]:
-        return await self._read(
-            lambda connection: tuple(
-                StoredShare(*row)
-                for row in connection.execute("SELECT id, path, default_name, scanned_at FROM shares ORDER BY id")
-            )
-        )
+        def read(connection: sqlite3.Connection) -> tuple[StoredShare, ...]:
+            rows = connection.execute("SELECT id, path, default_name, scanned_at, scanned_with FROM shares ORDER BY id")
+            return tuple(StoredShare(*row) for row in rows)
 
-    async def set_scanned(self, share_id: int, moment: float) -> None:
-        """Remember when a scan got to the end of a share"""
+        return await self._read(read)
+
+    async def set_scanned(self, share_id: int, moment: float, rules: str) -> None:
+        """Remember when a scan got to the end of a share, and with which rules"""
 
         def store(connection: sqlite3.Connection) -> None:
-            connection.execute("UPDATE shares SET scanned_at = ? WHERE id = ?", (moment, share_id))
+            connection.execute(
+                "UPDATE shares SET scanned_at = ?, scanned_with = ? WHERE id = ?", (moment, rules, share_id)
+            )
 
         await self._write(store)
 

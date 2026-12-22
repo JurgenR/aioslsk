@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from .enums import ShareStatus
+from .enums import ShareAccess, ShareStatus
 from .types import ShareId
 
-__all__ = ['AudioAttributes', 'ScanIssue', 'ScanResult', 'ShareScanResult']
+__all__ = ['AudioAttributes', 'ScanIssue', 'ScanResult', 'ShareScanResult', 'ShareStats', 'SharedDirectorySnapshot']
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,3 +74,48 @@ class ScanResult:
     skipped: int
     errors: tuple[ScanIssue, ...]
     cancelled: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SharedDirectorySnapshot:
+    """A shared directory as it was at one moment
+
+    :param alias: the name that others see for it, with the shared directory
+        that it is in before it when it has no name of its own
+    :param alias_is_default: the configuration has no alias for it
+    :param folders: the folders with files in them
+    :param size: of all files together, in bytes
+    :param last_scan: when a scan got to the end of it
+    :param last_error: why the last scan could not read it
+    """
+
+    id: ShareId
+    path: Path
+    alias: str
+    alias_is_default: bool
+    access: ShareAccess
+    users: frozenset[str]
+    exclude: tuple[Path, ...]
+    status: ShareStatus
+    folders: int
+    files: int
+    size: int
+    last_scan: datetime | None
+    last_error: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ShareStats:
+    """How much is shared
+
+    :param folders: the folders with files in them
+    :param size: of all files together, in bytes
+    :param public_folders: the ones that somebody unknown sees, this is what
+        the server is told
+    """
+
+    folders: int
+    files: int
+    size: int
+    public_folders: int
+    public_files: int

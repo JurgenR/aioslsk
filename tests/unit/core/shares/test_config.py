@@ -1,5 +1,6 @@
 """The part of the configuration with the shares"""
 
+from datetime import timedelta
 from pathlib import Path
 import sys
 
@@ -63,3 +64,8 @@ def test_a_share_in_the_incomplete_directory(download: DownloadConfig, path: str
     else:
         with pytest.raises(ValueError):
             build()
+
+
+def test_an_interval_of_nothing():
+    with pytest.raises(ValueError, match='rescan_interval'):
+        SharesConfig(rescan_interval=timedelta())

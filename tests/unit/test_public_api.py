@@ -126,8 +126,16 @@ def test_package_is_typed():
     assert (package / 'py.typed').is_file()
 
 
-NOT_PATHS = {('aioslsk.config.SharesConfig', 'exclude')}
-"""Has the name of a path parameter but holds rules, which check their own paths"""
+NOT_PATHS = {
+    ('aioslsk.config.SharesConfig', 'exclude'),
+    ('aioslsk.ScanIssue', 'path'),
+    ('aioslsk.ShareScanResult', 'path'),
+    ('aioslsk.SharedDirectorySnapshot', 'path'),
+    ('aioslsk.SharedDirectorySnapshot', 'exclude'),
+}
+"""Has the name of a path parameter but holds rules, which check their own
+paths, or is a value that the library gives, which always has a ``Path``
+"""
 PATH_PARAMETERS = {'path', 'paths', 'directory', 'data_dir', 'incomplete_directory', 'exclude'}
 
 

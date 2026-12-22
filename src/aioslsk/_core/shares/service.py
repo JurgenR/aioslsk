@@ -29,6 +29,7 @@ from ..._model.config import (
     incomplete_directory,
 )
 from ..._model.enums import BlockFlag, ShareAccess
+from ..._model.errors import ClientStoppedError
 from ..._store.shares_index import ShareCounts, SharesIndex, StoredFile
 from ..._util.config_view import ConfigView
 from ..._util.tasks import TaskScope
@@ -104,6 +105,7 @@ class Shares:
         self._targets: dict[int, ScanTarget] = {}
         """How the shares were to be scanned when they were last told"""
         self._on_rescan: Callable[[frozenset[int]], None] = lambda share_ids: None
+        self._on_update: Callable[[], None] = lambda: None
 
         self._open: bool = False
         self._online: bool = False
@@ -129,10 +131,34 @@ class Shares:
 
     def set_rescan_listener(self, listener: Callable[[frozenset[int]], None]) -> None:
         """Set what is told that shares have to be scanned, because they are new
-        or because other files of them are shared than before. It is not told
-        about the shares that are there when this opens
+        or because other files of them are shared than before. :meth:`open`
+        gives the ones of the start
         """
         self._on_rescan = listener
+
+    def set_update_listener(self, listener: Callable[[], None]) -> None:
+        """Set what is told that a change of the configuration was dealt with"""
+        self._on_update = listener
+
+    def id_of(self, path: Path) -> int | None:
+        """The id of a shared directory, ``None`` while it is not in the index"""
+        return self._ids.get(path)
+
+    def counts_of(self, share_id: int) -> ShareCounts:
+        """What is in the index of one share"""
+        return self._counts.get(share_id, ShareCounts(0, 0, 0))
+
+    async def updated(self) -> None:
+        """Wait until the index is up to date with the configuration
+
+        :raise ClientStoppedError: the client was stopped meanwhile
+        """
+        while (worker := self._worker) is not None:
+            await asyncio.wait([worker])
+            if worker.cancelled():
+                raise ClientStoppedError("the client was stopped before the shares were updated")
+
+            worker.result()
 
     def scan_targets(self) -> dict[int, ScanTarget]:
         """What a scan has to read, by the id of the share"""
@@ -163,11 +189,13 @@ class Shares:
 
         return targets
 
-    async def open(self) -> None:
+    async def open(self) -> frozenset[int]:
         """Bring the index up to date with the configuration, before anything
         else is asked. What was removed from the configuration is not visible
         and is cleaned up later
 
+        :return: the shares that have to be scanned, because they are new or
+            were scanned with other rules
         :raise ShareError: an alias is in use by another directory
         """
         complete = await self._index.open()
@@ -186,6 +214,13 @@ class Shares:
         self._update()
         if not complete:
             self._scope.spawn(self._index.rebuild(), name='rebuild the search terms')
+
+        rules = {share.id: share.scanned_with for share in stored}
+        return frozenset(
+            share_id
+            for share_id, target in self._targets.items()
+            if share_id not in rules or rules[share_id] not in (None, target.fingerprint)
+        )
 
     # The session and the configuration
 
@@ -206,7 +241,12 @@ class Shares:
         plan_layout(config.shares.directories, self._names, self._login)
 
     def config_changed(self, old: Config, new: Config) -> None:
-        if not self._open or self._scope.closing:
+        if not self._open:
+            return
+
+        if self._scope.closing:
+            # Only for who still looks at what is shared
+            self._plan(new.shares.directories)
             return
 
         moved = incomplete_directory(old.transfers.download) != incomplete_directory(new.transfers.download)
@@ -244,6 +284,7 @@ class Shares:
                 async with self._updating:
                     await self._bring_up()
                     await self._tell_what_to_scan()
+                    self._on_update()
                     await self._clean_up()
 
         finally:

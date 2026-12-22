@@ -456,6 +456,21 @@ class TestChanges:
 
         assert (await running).shares[0].removed == 1
 
+    async def test_new_rules_after_a_restart(self, h: Harness, music: int, monkeypatch: pytest.MonkeyPatch):
+        h.write('music/a.nfo')
+        h.write('music/b')
+        await h.scanner.scan()
+        await h.scanner.close()
+        h.scanner = h.make()
+        h.scanner.load(await h.index.shares())
+        h.targets[music] = replace(h.targets[music], rules=ExcludeRules(names=('*.nfo',)))
+        monkeypatch.setattr(scanner_module, '_next_folders', lambda folders: [])
+
+        await h.scanner.scan()
+
+        assert h.scanner.scanned_at(music) == h.clock.time()
+        assert 'a.nfo' not in await h.files(music)
+
     async def test_a_share_that_is_removed_while_it_scans(self, h: Harness, music: int):
         h.write('music/a')
         gate = Gate()

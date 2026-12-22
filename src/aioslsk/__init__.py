@@ -9,6 +9,7 @@ from ._api.chat import Chat
 from ._api.handles import Transfer
 from ._api.interests import Interests
 from ._api.rooms import Rooms
+from ._api.shares import Shares
 from ._api.transfers import Transfers
 from ._api.users import Users
 from ._api.watch import Watch
@@ -21,6 +22,8 @@ from ._model.enums import (
     QueueWait,
     RoomLeftReason,
     RoomRole,
+    ShareAccess,
+    ShareStatus,
     StateReason,
     TransferDirection,
     TransferFailure,
@@ -31,13 +34,22 @@ from ._model.enums import (
 from ._model.interests import Recommendation, Recommendations, SimilarUser
 from ._model.paths import StrPath
 from ._model.rooms import RoomList, RoomMember, RoomSnapshot
+from ._model.shares import (
+    AudioAttributes,
+    ScanIssue,
+    ScanResult,
+    SharedDirectorySnapshot,
+    ShareScanResult,
+    ShareStats,
+)
 from ._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnapshot
-from ._model.types import TransferId
+from ._model.types import ShareId, TransferId
 from ._model.users import PeerAddress, UserInfo, UserInterests, UserSnapshot, UserStats, UserStatusInfo
 from .client import Client
 
 __all__ = [
     'AttemptStep',
+    'AudioAttributes',
     'BlockFlag',
     'Chat',
     'Client',
@@ -59,6 +71,15 @@ __all__ = [
     'RoomRole',
     'RoomSnapshot',
     'Rooms',
+    'ScanIssue',
+    'ScanResult',
+    'ShareAccess',
+    'ShareId',
+    'ShareScanResult',
+    'ShareStats',
+    'ShareStatus',
+    'SharedDirectorySnapshot',
+    'Shares',
     'SimilarUser',
     'StateReason',
     'StrPath',

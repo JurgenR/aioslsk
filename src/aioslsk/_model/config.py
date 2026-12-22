@@ -399,14 +399,24 @@ class SharesConfig:
     :param follow_symlinks: share what symbolic links point to. A link to
         something in another shared directory is never followed, that has an
         access of its own
+    :param scan_on_start: look for changes in the shared directories when the
+        client starts. A directory that is new, or that has other rules than
+        when it was scanned, is scanned in any case
+    :param rescan_interval: also look for changes each time that this has
+        passed, ``None`` does not
     """
 
     directories: tuple[SharedDirectoryConfig, ...] = ()
     reveal_locked: bool = False
     exclude: ExcludeRules = field(default_factory=ExcludeRules)
     follow_symlinks: bool = True
+    scan_on_start: bool = True
+    rescan_interval: timedelta | None = None
 
     def __post_init__(self) -> None:
+        if self.rescan_interval is not None and self.rescan_interval <= timedelta():
+            raise ValueError("rescan_interval must be more than 0")
+
         directories = tuple(self.directories)
         object.__setattr__(self, 'directories', directories)
         paths: set[str] = set()

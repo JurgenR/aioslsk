@@ -20,6 +20,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import timedelta
+import json
 import logging
 from pathlib import Path
 import threading
@@ -31,7 +32,7 @@ from ..._model.events import Event, ScanFinished, ScanProgressed, ScanStarted
 from ..._model.hooks import AttributeExtractor
 from ..._model.shares import ScanIssue, ScanResult, ShareScanResult
 from ..._model.types import ShareId
-from ..._store.shares_index import FileAttributes, SharesIndex, StoredFile
+from ..._store.shares_index import FileAttributes, SharesIndex, StoredFile, StoredShare
 from ..._util.clock import Clock, epoch_to_datetime
 from ..._util.tasks import TaskScope, run_uninterruptible
 from .exclude import Exclusions
@@ -81,6 +82,22 @@ class ScanTarget:
     follow_symlinks: bool
     others: frozenset[Path]
     incomplete: Path | None
+
+    @property
+    def fingerprint(self) -> str:
+        """The same for the same rules, to compare with an earlier scan"""
+        rules = self.rules
+        return json.dumps(
+            [
+                sorted(map(str, self.exclude)),
+                rules.hidden,
+                sorted(rules.names),
+                sorted([isinstance(path, Path), str(path)] for path in rules.paths),
+                self.follow_symlinks,
+                sorted(map(str, self.others)),
+                None if self.incomplete is None else str(self.incomplete),
+            ]
+        )
 
     def exclusions(self) -> Exclusions:
         """The rules, made in a thread because it looks at the disk"""
@@ -178,8 +195,9 @@ class Scanner:
         self._scanning: int | None = None
         self._errors: dict[int, str] = {}
         """Why a share could not be read the last time"""
-        self._scanned: dict[int, ScanTarget] = {}
-        """What the files in the index were found with"""
+        self._scanned: dict[int, tuple[float, str]] = {}
+        """When the shares were scanned and with which rules"""
+        self._on_status: Callable[[], None] = lambda: None
         self._told_at: float = -PROGRESS_INTERVAL
 
     @property
@@ -190,6 +208,21 @@ class Scanner:
     def scanning(self) -> int | None:
         """The share that is being read"""
         return self._scanning
+
+    def set_status_listener(self, listener: Callable[[], None]) -> None:
+        """Set what is told that a share is being scanned, or not any more"""
+        self._on_status = listener
+
+    def load(self, shares: Iterable[StoredShare]) -> None:
+        """Take over what the index knows about the scans before"""
+        for share in shares:
+            if share.scanned_at is not None and share.scanned_with is not None:
+                self._scanned[share.id] = (share.scanned_at, share.scanned_with)
+
+    def scanned_at(self, share_id: int) -> float | None:
+        """When a scan got to the end of a share"""
+        scanned = self._scanned.get(share_id)
+        return None if scanned is None else scanned[0]
 
     def error(self, share_id: int) -> str | None:
         """Why the last scan could not read a share, ``None`` when it could"""
@@ -288,7 +321,12 @@ class Scanner:
             for share_id in wanted:
                 tally = _Tally(targets[share_id])
                 tallies.append(tally)
-                await self._scan_share(tally, full=request.full is None or share_id in request.full)
+                self._set_scanning(share_id)
+                try:
+                    await self._scan_share(tally, full=request.full is None or share_id in request.full)
+
+                finally:
+                    self._set_scanning(None)
 
             await self._index.tidy()
 
@@ -304,8 +342,9 @@ class Scanner:
         else:
             self._finish(request, self._result(tallies, started, cancelled=False))
 
-        finally:
-            self._scanning = None
+    def _set_scanning(self, share_id: int | None) -> None:
+        self._scanning = share_id
+        self._on_status()
 
     def _finish(self, request: _Request, result: ScanResult) -> None:
         self._publish(ScanFinished(result))
@@ -328,7 +367,6 @@ class Scanner:
 
     async def _scan_share(self, tally: _Tally, *, full: bool) -> None:
         share_id = tally.target.share_id
-        self._scanning = share_id
         if full:
             await self._index.forget_attributes(share_id)
 
@@ -356,8 +394,9 @@ class Scanner:
 
             else:
                 self._errors.pop(share_id, None)
-                self._scanned[share_id] = target
-                await self._index.set_scanned(share_id, self._clock.time())
+                moment, rules = self._clock.time(), target.fingerprint
+                await self._index.set_scanned(share_id, moment, rules)
+                self._scanned[share_id] = (moment, rules)
                 tally.status = ShareStatus.READY
 
             return
@@ -367,8 +406,8 @@ class Scanner:
         exclusions = await self._in_thread(target.exclusions)
         before = tally.added + tally.updated + tally.removed
         try:
-            last = self._scanned.get(target.share_id)
-            if last is not None and (last.rules, last.exclude) != (target.rules, target.exclude):
+            _, rules = self._scanned.get(target.share_id, (None, None))
+            if rules != target.fingerprint:
                 await self._apply_rules(tally, generation, exclusions)
 
             await self._store_walk(tally, generation, exclusions)

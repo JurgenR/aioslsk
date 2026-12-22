@@ -24,7 +24,7 @@ from ..._store.shares_index import ScannedFile
 from .exclude import Exclusions
 from .layout import SEPARATOR, remote_name
 
-__all__ = ['WalkedFolder', 'walk']
+__all__ = ['WalkedFolder', 'is_hidden', 'walk']
 
 
 Identity = tuple[int, int]
@@ -169,7 +169,9 @@ class _Walker:
         result: WalkedFolder,
     ) -> None:
         parts = (*folder.parts, entry.name)
-        if self._exclusions.why_entry(parts, path, hidden=_is_hidden(entry)) is not None:
+        # Only Windows gives this without asking the disk
+        hidden = sys.platform == 'win32' and is_hidden(entry.stat(follow_symlinks=False))
+        if self._exclusions.why_entry(parts, path, hidden=hidden) is not None:
             result.excluded += 1
             return
 
@@ -266,9 +268,10 @@ def _is_link(entry: os.DirEntry[str]) -> bool:
     return entry.is_symlink()
 
 
-def _is_hidden(entry: os.DirEntry[str]) -> bool:
+def is_hidden(info: os.stat_result) -> bool:
+    """Whether the system hides a file, other than by its name"""
     if sys.platform == 'win32':
-        return bool(entry.stat(follow_symlinks=False).st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN)
+        return bool(info.st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN)
 
     return False
 

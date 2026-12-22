@@ -65,7 +65,7 @@ class Harness:
 
     async def open(self, *directories: SharedDirectoryConfig, **fields) -> None:
         self.config = replace(self.config, shares=SharesConfig(directories, **fields))
-        await self.shares.open()
+        self.to_scan = await self.shares.open()
         await self.settle()
 
     async def settle(self) -> None:
@@ -323,9 +323,24 @@ class TestRescanning:
         h.shares.set_rescan_listener(asked.append)
         return asked
 
-    async def test_not_for_what_was_there(self, h: Harness, asked: list[frozenset[int]]):
-        await h.open(shared('/a'))
+    async def test_what_the_start_has_to_scan(self, h: Harness, asked: list[frozenset[int]]):
+        await h.open(shared('/a'), follow_symlinks=False)
+        first = await h.id_of('/a')
+        assert h.to_scan == {first}
 
+        # Never scanned to the end, but not new either
+        h.shares = h.make()
+        await h.open(shared('/a'), shared('/b'), follow_symlinks=False)
+        assert h.to_scan == {await h.id_of('/b')}
+
+        await h.index.set_scanned(first, 1, h.shares.scan_targets()[first].fingerprint)
+        h.shares = h.make()
+        await h.open(shared('/a', alias='x'), shared('/b'), follow_symlinks=False)
+        assert h.to_scan == frozenset()
+
+        h.shares = h.make()
+        await h.open(shared('/a', exclude=('/a/x',)), shared('/b'), follow_symlinks=False)
+        assert h.to_scan == {first}
         assert asked == []
 
     async def test_what_does_not_change_the_files(self, h: Harness, asked: list[frozenset[int]]):

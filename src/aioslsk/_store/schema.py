@@ -130,8 +130,9 @@ def _default_names(connection: sqlite3.Connection) -> None:
 
 
 def _scans(connection: sqlite3.Connection) -> None:
-    """When a share was scanned, and finding the files that are not read yet"""
+    """When a share was scanned and with which rules, and finding the files that are not read yet"""
     connection.execute("ALTER TABLE shares ADD COLUMN scanned_at REAL")
+    connection.execute("ALTER TABLE shares ADD COLUMN scanned_with TEXT")
     connection.execute("CREATE INDEX files_unread ON files (id) WHERE attributes IS NULL")
 
 

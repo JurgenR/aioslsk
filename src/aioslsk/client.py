@@ -21,6 +21,7 @@ from ._api.config_holder import ConfigHolder
 from ._api.interests import Interests as InterestsApi
 from ._api.rooms import Rooms as RoomsApi
 from ._api.run import RunAccess
+from ._api.shares import Shares as SharesApi
 from ._api.transfers import Transfers as TransfersApi
 from ._api.users import Users as UsersApi
 from ._core.ask import not_connected, to_not_connected
@@ -28,6 +29,8 @@ from ._core.chat import Chat
 from ._core.interests import Interests
 from ._core.rooms import Rooms
 from ._core.session import Session
+from ._core.shares.component import SharedDirectories
+from ._core.shares.metadata import mutagen_extractor
 from ._core.transfers.component import Transfers
 from ._core.transfers.progress import merge_progress
 from ._core.storage.filesystem import FileSystemDownloadStorage
@@ -37,10 +40,11 @@ from ._core.users.tracker import Tracker
 from ._model.config import Config
 from ._model.enums import ClientState, StateReason
 from ._model.errors import ClientStoppedError
-from ._model.events import TransferEvent, TransfersProgressed
-from ._model.hooks import DestinationPolicy
+from ._model.events import ScanProgressed, ShareEvent, TransferEvent, TransfersProgressed
+from ._model.hooks import AttributeExtractor, DestinationPolicy
 from ._model.storage import DownloadStorage
 from ._store.db import Database
+from ._store.shares_index import SharesIndex
 from ._store.transfer_store import TransferStore
 from ._transport.connector import PeerConnector
 from ._transport.decoder import Decoder
@@ -65,6 +69,10 @@ STARTUP_TIMEOUT: float = 5
 TRANSFERS_TIMEOUT: float = 5
 """Seconds that :meth:`Client.stop` gives the tries that run to end and their
 transfers to be queued again
+"""
+SHARES_TIMEOUT: float = 5
+"""Seconds that :meth:`Client.stop` waits for the scan to stop, which reads one
+file to the end
 """
 LISTENER_TIMEOUT: float = 5
 """Seconds that :meth:`Client.stop` waits for the listening ports to close"""
@@ -120,6 +128,7 @@ class _ClientRun:
         strict: bool,
         destination_policy: DestinationPolicy | None,
         download_storage: DownloadStorage | None,
+        attribute_extractor: AttributeExtractor,
         opened: tuple[Transfers, str] | None,
     ) -> None:
         self._bus: EventBus = bus
@@ -175,6 +184,17 @@ class _ClientRun:
         self.user_service: UserService = UserService(
             self.users, self.link, self.pool, self.requests, publish, users_scope, clock
         )
+        self.shares: SharedDirectories = SharedDirectories(
+            SharesIndex(self.database),
+            self.link,
+            effective.select(lambda c: c.shares),
+            users_config,
+            effective.select(lambda c: c.transfers.download),
+            attribute_extractor,
+            publish,
+            self.scope.child('shares'),
+            clock,
+        )
         self.chat: Chat = Chat(self.link, users_config, publish)
         self.interests: Interests = Interests(self.link, effective.select(lambda c: c.interests), publish)
         self.rooms: Rooms = Rooms(
@@ -211,10 +231,11 @@ class _ClientRun:
 
         # The order in which the services start their session, and the reverse
         # order in which they end it
-        self.session.participants.extend([self.users, self.interests, self.rooms])
+        self.session.participants.extend([self.users, self.shares.service, self.interests, self.rooms])
         self.connector.set_acceptor(PeerKind.PEER, self.pool.adopt)
         self.link.set_close_handler(self.session.on_server_closed)
-        holder.set_hooks([self.limits, self.users, self.interests])
+        holder.set_validator(self.shares.check_config)
+        holder.set_hooks([self.limits, self.users, self.interests, self.shares])
 
         self.transfers: Transfers | None = None
         """The transfers of this run, once the database is open"""
@@ -294,6 +315,7 @@ class _ClientRun:
         try:
             await self.database.open()
             await self._open_transfers()
+            await self.shares.start()
             await self.listener.bind()
             await self.session.connect()
             await self.session.login()
@@ -387,6 +409,7 @@ class _ClientRun:
             # The tries first: a connection that is closed under a try counts
             # as a failure of it
             await self._step('the transfers', self._stop_transfers, TRANSFERS_TIMEOUT, failures)
+            await self._step('the shares', self.shares.stop, SHARES_TIMEOUT, failures)
             # Nothing new comes in, then what is there is closed, then what runs
             await self._step('the listener', self.listener.close, LISTENER_TIMEOUT, failures)
             await self._step('the peer pool', self.pool.close, POOL_TIMEOUT, failures)
@@ -531,6 +554,8 @@ class Client:
         layout of the settings. Hooks are code, so they are not in ``Config``
     :param download_storage: where the bytes of downloads go, the default
         keeps files. The client does not close a storage that it was given
+    :param attribute_extractor: reads the attributes of the shared audio files,
+        the default is :func:`.hooks.mutagen_extractor`
     """
 
     _strict: ClassVar[bool] = False
@@ -542,9 +567,11 @@ class Client:
         *,
         destination_policy: DestinationPolicy | None = None,
         download_storage: DownloadStorage | None = None,
+        attribute_extractor: AttributeExtractor | None = None,
     ) -> None:
         self._destination_policy: DestinationPolicy | None = destination_policy
         self._download_storage: DownloadStorage | None = download_storage
+        self._attribute_extractor: AttributeExtractor = attribute_extractor or mutagen_extractor
         self._clock: Clock = self._make_clock()
         self._bus: EventBus = EventBus(self._clock, strict=self._strict)
         self._events: Events = Events(self._bus)
@@ -555,6 +582,7 @@ class Client:
         mutate = self._holder.mutate_config
         self._transfers_api: TransfersApi = TransfersApi(access)
         self._users_api: UsersApi = UsersApi(access, mutate, lambda: self._holder.current)
+        self._shares_api: SharesApi = SharesApi(access, mutate)
         self._chat_api: ChatApi = ChatApi(access)
         self._rooms_api: RoomsApi = RoomsApi(access, mutate, lambda: self._holder.current)
         self._interests_api: InterestsApi = InterestsApi(access, mutate)
@@ -562,6 +590,8 @@ class Client:
         # nothing about a transfer overtakes another event about transfers
         self._bus.set_subject(TransferEvent, lambda event: 'transfers')
         self._bus.set_coalescing(TransfersProgressed, merge_progress)
+        self._bus.set_subject(ShareEvent, lambda event: 'shares')
+        self._bus.set_coalescing(ScanProgressed)
 
     def _make_clock(self) -> Clock:
         """The clock of every timer, tests replace it"""
@@ -575,6 +605,7 @@ class Client:
             strict=self._strict,
             destination_policy=self._destination_policy,
             download_storage=self._download_storage,
+            attribute_extractor=self._attribute_extractor,
             opened=opened,
         )
 
@@ -599,6 +630,11 @@ class Client:
     def transfers(self) -> TransfersApi:
         """Downloads, and the transfers that exist"""
         return self._transfers_api
+
+    @property
+    def shares(self) -> SharesApi:
+        """The shared directories and their scans"""
+        return self._shares_api
 
     @property
     def users(self) -> UsersApi:
@@ -634,6 +670,8 @@ class Client:
         it receives ``ConfigChanged``
 
         :raise TypeError: ``config`` is not a :class:`.Config`
+        :raise ShareError: the alias of a shared directory is in use by another
+            one
         """
         await self._holder.update_config(config)
 
@@ -653,6 +691,8 @@ class Client:
             the connection before it answered the login. The reason is the
             ``__cause__``
         :raise ListenError: the listening ports could not be opened
+        :raise ShareError: the alias of a shared directory is the name that
+            another one got before
         """
         if self.state is ClientState.STOPPING:
             raise ClientStoppedError("the client is stopping")
