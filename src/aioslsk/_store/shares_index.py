@@ -603,6 +603,24 @@ class SharesIndex:
 
         return await self._read(read)
 
+    async def encode_folders(
+        self, folders: Sequence[tuple[int, str]], encode: Callable[[Sequence[tuple[StoredFile, ...]]], T]
+    ) -> T:
+        """Give the files of folders to a function, in the thread that reads
+        them. A folder that is not there any more has no files
+
+        :param folders: the id of the share and the folder in it
+        """
+        sql = f"""
+            SELECT {FILE_COLUMNS} FROM folders d CROSS JOIN files f ON f.folder_id = d.id
+            WHERE d.share_id = ? AND d.remote_path = ? ORDER BY f.name
+        """
+
+        def read(connection: sqlite3.Connection) -> T:
+            return encode([tuple(StoredFile(*row) for row in connection.execute(sql, folder)) for folder in folders])
+
+        return await self._read(read)
+
     async def files_in(self, share_id: int, folders: Sequence[str]) -> dict[str, dict[str, int]]:
         """The ids of the files directly in each folder, by name"""
 

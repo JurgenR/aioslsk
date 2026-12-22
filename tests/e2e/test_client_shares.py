@@ -36,6 +36,7 @@ from aioslsk.events import (
     ShareEvent,
 )
 from aioslsk._util.clock import ManualClock
+from aioslsk.protocol import messages as m
 from tests.e2e.mock.server import MockServer
 from tests.e2e.test_mock_server import free_port
 from tests.waiting import eventually, let_the_loop_run
@@ -456,3 +457,34 @@ class TestScanning:
         assert 'album' in await why(music / 'album' / 'song.mp3')
         assert 'Thumbs.db' in await why(music / 'x' / 'thumbs.db')
         assert 'not in a shared directory' in await why(tmp_path)
+
+
+class TestAnswering:
+    """Another client that looks at what we share"""
+
+    async def test_browsing(self, make, music: Path, tmp_path: Path):
+        alice = make(SharedDirectoryConfig(music), extractor=lambda path: AudioAttributes(bitrate=320))
+        await alice.client.start()
+        await alice.idle()
+        config = replace(alice.client.config, credentials=Credentials('bob', 'secret'), data_dir=tmp_path / 'bob')
+        bob = type(alice.client)(replace(config, shares=SharesConfig()))
+        await bob.start()
+        try:
+            run = bob._run
+            async with run.requests.expect(m.PeerDirectoryContentsReply.Request, peer='alice', key=5) as listing:
+                await run.pool.send('alice', m.PeerDirectoryContentsRequest.Request(5, 'Music\\album'))
+                message = await listing.wait(10)
+
+            assert [file.filename for file in message.directories[0].files] == ['song.mp3']
+
+            async with run.requests.expect(m.PeerSharesReply.Request, peer='alice') as shares:
+                await run.pool.send('alice', m.PeerSharesRequest.Request())
+                reply = await shares.wait(10)
+
+            assert [(d.name, [f.filename for f in d.files]) for d in reply.directories] == [
+                ('Music', ['loose.mp3']),
+                ('Music\\album', ['song.mp3']),
+            ]
+
+        finally:
+            await bob.stop()

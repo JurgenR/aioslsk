@@ -27,6 +27,7 @@ from ._api.users import Users as UsersApi
 from ._core.ask import not_connected, to_not_connected
 from ._core.chat import Chat
 from ._core.interests import Interests
+from ._core.peer_info import PeerInfo
 from ._core.rooms import Rooms
 from ._core.session import Session
 from ._core.shares.component import SharedDirectories
@@ -195,6 +196,7 @@ class _ClientRun:
             self.scope.child('shares'),
             clock,
         )
+        self.peer_info: PeerInfo = PeerInfo(self.shares.service, self.pool, self.scope.child('peer_info'))
         self.chat: Chat = Chat(self.link, users_config, publish)
         self.interests: Interests = Interests(self.link, effective.select(lambda c: c.interests), publish)
         self.rooms: Rooms = Rooms(
@@ -223,6 +225,7 @@ class _ClientRun:
             self.session,
             self.users,
             self.user_service,
+            self.peer_info,
             self.chat,
             self.interests,
             self.rooms,

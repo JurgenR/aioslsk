@@ -356,6 +356,49 @@ class TestBackPressure:
             await close_by_timeout(conn, clock)
 
 
+class TestSlowPeer:
+    """A large message for a peer that reads slowly"""
+
+    DATA = PeerPlaceInQueueRequest.Request('x' * 30_000_000).serialize()
+
+    @pytest.mark.parametrize('obfuscated', [False, True])
+    async def test_it_has_the_time_that_it_needs(self, clock: ManualClock, obfuscated: bool):
+        async with socket_pair() as (a, b):
+            conn = connection(a, clock, read_timeout=60, obfuscated=obfuscated)
+            sending = asyncio.ensure_future(conn.send_serialized(self.DATA))
+            received = bytearray()
+            size = len(self.DATA) + (obfuscation.KEY_SIZE if obfuscated else 0)
+            await let_the_loop_run()
+
+            # Minutes, with something in each of them
+            while len(received) < size:
+                before = conn.buffered
+                while len(received) < size and (conn.buffered == before or not before):
+                    received += await b.reader.read(1_000_000)
+
+                await clock.advance(50)
+                assert conn.close_reason is None or not conn.buffered
+
+            await sending
+            data = obfuscation.decode(bytes(received)) if obfuscated else bytes(received)
+            assert data == self.DATA
+            await conn.close()
+
+    async def test_it_is_given_up_when_nothing_is_taken(self, clock: ManualClock):
+        async with socket_pair() as (a, _):
+            conn = connection(a, clock, read_timeout=60)
+            sending = asyncio.ensure_future(conn.send_serialized(self.DATA))
+            await let_the_loop_run()
+
+            await clock.advance(61)
+            await clock.advance(61)
+
+            with pytest.raises(ConnectionLost) as info:
+                await sending
+            assert info.value.reason is CloseReason.TIMEOUT
+            await close_by_timeout(conn, clock)
+
+
 class TestFrameMemory:
     """Frames that are read are held against the budget until they are decoded"""
 

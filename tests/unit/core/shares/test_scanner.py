@@ -139,7 +139,8 @@ class TestScanning:
         assert (share.status, share.added, share.path) == (ShareStatus.READY, 3, h.root / 'music')
         assert (result.metadata_read, result.metadata_failed, result.excluded, result.cancelled) == (2, 1, 1, False)
         assert (await h.index.shares())[0].scanned_at == h.clock.time()
-        assert h.changes == 1
+        # For the files, and for what was read of them
+        assert h.changes == 2
 
     async def test_only_what_changed_is_read_again(self, h: Harness, music: int):
         for name in ('same', 'bigger', 'newer', 'gone', 'a/gone', 'b/c/gone', 'same.txt', 'same.bad'):

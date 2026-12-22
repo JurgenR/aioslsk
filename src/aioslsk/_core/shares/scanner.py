@@ -180,7 +180,8 @@ class Scanner:
 
     :param targets: gives what there is to scan at this moment
     :param extractor: reads the attributes of a file, in a thread
-    :param changed: called when the files of a share changed
+    :param changed: called when the files of a share changed, or what is known
+        about them
     """
 
     def __init__(
@@ -457,6 +458,15 @@ class Scanner:
             if tally.added + tally.updated + tally.removed != before:
                 await self._changed()
 
+        read = tally.read
+        try:
+            await self._read_new(tally, generation, only)
+
+        finally:
+            if tally.read != read:
+                await self._changed()
+
+    async def _read_new(self, tally: _Tally, generation: int, only: frozenset[Parts] | None) -> None:
         if only is None:
             await self._read_attributes(tally, generation)
 

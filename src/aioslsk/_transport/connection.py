@@ -137,6 +137,9 @@ class MessageConnection:
         self._budget: ByteBudget | None = budget
         self._reserved: int = 0
         self._admitting: bool = False
+        self._written: int = 0
+        self._sent_before: int = 0
+        """What was sent when the connection was last looked at for being idle"""
         self._last_activity: float = self._clock.monotonic()
         self._idle: TimerHandle | None = self._clock.call_later(read_timeout, self._on_idle)
 
@@ -158,6 +161,11 @@ class MessageConnection:
     def buffered(self) -> int:
         """Bytes that are written but not yet sent"""
         return self._writer.transport.get_write_buffer_size()
+
+    @property
+    def _sent(self) -> int:
+        """Bytes that left the write buffer"""
+        return self._written - self.buffered
 
     async def messages(self) -> AsyncIterator[MessageDataclass]:
         """The messages that arrive, until the connection ends
@@ -214,19 +222,43 @@ class MessageConnection:
     async def send(self, *messages: MessageDataclass) -> None:
         """Write and wait until the data has left the buffer
 
-        :raise ConnectionLost: the connection is closed, or writing failed or
-            took longer than the write timeout
+        :raise ConnectionLost: the connection is closed, writing failed, or the
+            peer took nothing for the write timeout
         """
         self._write(self._encode(messages))
-        try:
-            async with self._clock.timeout(self._write_timeout):
-                await self._writer.drain()
-        except TimeoutError as exc:
-            self._abort(CloseReason.TIMEOUT)
-            raise ConnectionLost(CloseReason.TIMEOUT, "write timed out") from exc
-        except OSError as exc:
-            self._abort(CloseReason.WRITE_ERROR)
-            raise ConnectionLost(CloseReason.WRITE_ERROR, str(exc)) from exc
+        await self._drain(self._write_timeout)
+
+    async def send_serialized(self, data: bytes) -> None:
+        """Send a message that is serialized already, such as a large reply
+
+        A slow peer has the time that it needs, as long as it takes something
+        within the read timeout
+
+        :raise ConnectionLost: as for :meth:`send`
+        """
+        self._write(obfuscation.encode(data) if self.obfuscated else data)
+        await self._drain(self._read_timeout)
+
+    async def _drain(self, timeout: float) -> None:
+        """Wait until the buffer is as good as empty, for as long as the peer
+        takes something of it every ``timeout`` seconds
+        """
+        while True:
+            sent = self._sent
+            try:
+                async with self._clock.timeout(timeout):
+                    await self._writer.drain()
+
+                return
+            except TimeoutError as exc:
+                if self._sent > sent:
+                    continue
+
+                self._abort(CloseReason.TIMEOUT)
+                raise ConnectionLost(CloseReason.TIMEOUT, "write timed out") from exc
+            except OSError as exc:
+                self._abort(CloseReason.WRITE_ERROR)
+                raise ConnectionLost(CloseReason.WRITE_ERROR, str(exc)) from exc
 
     def set_obfuscated(self, obfuscated: bool) -> None:
         """Switch obfuscation for the frames read and written from now on"""
@@ -262,6 +294,7 @@ class MessageConnection:
             self._abort(CloseReason.WRITE_ERROR)
             raise ConnectionLost(CloseReason.WRITE_ERROR, str(exc)) from exc
 
+        self._written += len(data)
         self._touch()
 
     async def _read_frame(self) -> bytes | None:
@@ -337,6 +370,12 @@ class MessageConnection:
             # Waiting for memory is not the fault of the peer
             self._idle = self._clock.call_later(self._read_timeout, self._on_idle)
             return
+
+        sent, before = self._sent, self._sent_before
+        self._sent_before = sent
+        if self.buffered and sent > before:
+            # The peer is still taking what was written earlier
+            self._touch()
 
         remaining = self._last_activity + self._read_timeout - self._clock.monotonic()
         if remaining > 0:

@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
+from functools import partial
 import logging
 from pathlib import Path
 
@@ -34,10 +35,12 @@ from ..._model.shares import DirectoryListing, RemoteFile, SearchMatches
 from ..._store.search_query import SearchQuery
 from ..._store.shares_index import ShareCounts, SharesIndex, StoredFile
 from ..._util.config_view import ConfigView
-from ..._util.tasks import TaskScope
+from ..._util.coalescer import Coalescer
+from ..._util.tasks import TaskScope, run_uninterruptible
 from ...protocol import messages as m
 from ..ask import ServerSender, send_if_connected
 from ..session import SessionInfo
+from .replies import ReplyCache, encode_directory_reply, encode_shares_reply
 from .scanner import ScanTarget
 from .layout import SEPARATOR, SharedRoot, extension_of, local_path, login_name, plan_layout
 from .metadata import decode_attributes
@@ -108,6 +111,8 @@ class Shares:
         for the outer one any more
         """
         self._counts: dict[int, ShareCounts] = {}
+        self.replies: ReplyCache = ReplyCache()
+        self._making: Coalescer[tuple[VisibleShares, int], bytes] = Coalescer(scope)
         self._targets: dict[int, ScanTarget] = {}
         """How the shares were to be scanned when they were last told"""
         self._on_rescan: Callable[[frozenset[int]], None] = lambda share_ids: None
@@ -354,7 +359,7 @@ class Shares:
 
     def visible(self, username: str | None) -> VisibleShares:
         """The shares that a user sees, ``None`` is somebody unknown"""
-        if username is not None and BlockFlag.SHARES in self._users().blocked.get(username, BlockFlag.NONE):
+        if username is not None and self._is_blocked(username):
             return VisibleShares()
 
         reveal = self._config().reveal_locked
@@ -414,13 +419,69 @@ class Shares:
             listed: a listing cannot say that its files are locked
         """
         directory = remote_directory.rstrip(SEPARATOR)
-        root = self._root_of(directory + SEPARATOR)
-        share_id = None if root is None else self._ids.get(root.path)
-        if root is None or share_id not in visible.open:
+        root, files = await self._files_in(directory, visible)
+        if root is None or files is None:
             return DirectoryListing(directory, ())
 
-        files = await self._index.list_folder(share_id, directory[len(root.prefix) :])
-        return DirectoryListing(directory, tuple(_remote_file(root, file) for file in files or ()))
+        return DirectoryListing(directory, tuple(_remote_file(root, file) for file in files))
+
+    async def _files_in(
+        self, directory: str, visible: VisibleShares
+    ) -> tuple[SharedRoot | None, tuple[StoredFile, ...] | None]:
+        """The share that a directory is in and the files in it, ``None`` when
+        there is no such directory for whoever asks
+        """
+        root = self._root_of(directory + SEPARATOR)
+        share_id = None if root is None else self._ids.get(root.path)
+        if root is None or share_id is None or share_id not in visible.open:
+            return None, None
+
+        return root, await self._index.list_folder(share_id, directory[len(root.prefix) :])
+
+    # What peers are answered
+
+    async def shares_reply(self, username: str) -> bytes | None:
+        """The message with everything that a user sees, ``None`` when they are
+        blocked. It is valid when this returns, and has to be sent at once
+
+        :raise StoreError: the database failed
+        """
+        while not self._is_blocked(username):
+            layout, visible, revision = self._layout, self.visible(username), self._revision
+            reply = self.replies.get(visible, revision)
+            if reply is None:
+                prefixes = {self._ids[root.path]: root.prefix for root in layout if root.path in self._ids}
+                make = partial(self._make_reply, prefixes, visible, revision)
+                reply = await self._making.run((visible, revision), make)
+
+            # Who may see what can have changed while it was made
+            if self._layout is layout and self.visible(username) == visible:
+                return None if self._is_blocked(username) else reply
+
+        return None
+
+    async def _make_reply(self, prefixes: dict[int, str], visible: VisibleShares, revision: int) -> bytes:
+        reply = await encode_shares_reply(self._index, prefixes, visible.open, visible.locked)
+        self.replies.put(visible, revision, reply)
+        return reply
+
+    async def directory_reply(self, username: str, ticket: int, directory: str) -> bytes | None:
+        """The message with the files in a directory, ``None`` when the user is
+        blocked. It is valid when this returns, and has to be sent at once
+
+        :raise StoreError: the database failed
+        """
+        while not self._is_blocked(username):
+            layout, visible = self._layout, self.visible(username)
+            _, files = await self._files_in(directory.rstrip(SEPARATOR), visible)
+            reply = await run_uninterruptible(None, encode_directory_reply, ticket, directory, files)
+            if self._layout is layout and self.visible(username) == visible:
+                return None if self._is_blocked(username) else reply
+
+        return None
+
+    def _is_blocked(self, username: str) -> bool:
+        return BlockFlag.SHARES in self._users().blocked.get(username, BlockFlag.NONE)
 
     async def search(self, query: str, visible: VisibleShares, limit: int) -> SearchMatches:
         """The files that match a query
