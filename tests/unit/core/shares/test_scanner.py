@@ -87,8 +87,9 @@ class Harness:
             self.clock,
         )
 
-    async def count(self) -> None:
+    async def count(self, may_wait: bool) -> None:
         self.changes += 1
+        self.may_wait = may_wait
 
     def read(self) -> None:
         self.reads += 1
@@ -295,6 +296,20 @@ class TestParts:
 
         await self.refresh(h, music, 'a', '1')
         assert set(await h.files(music)) == {'ab\\1'}
+
+    async def test_others_only_have_to_see_right_away_what_is_gone(self, h: Harness, music: int):
+        h.write('music/a/new')
+        await self.refresh(h, music, 'a/new')
+        assert h.may_wait
+
+        h.write('music/a/newer')
+        (h.root / 'music/a/new').unlink()
+        await self.refresh(h, music, 'a')
+        assert not h.may_wait
+
+        h.write('music/a/newest')
+        await h.scanner.scan()
+        assert not h.may_wait
 
     async def test_the_rules_count(self, h: Harness, music: int):
         h.write('music/Thumbs.db/1')

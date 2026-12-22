@@ -53,6 +53,7 @@ def absolute(path: str) -> Path:
 class Harness:
     def __init__(self, database: Database, scope: TaskScope, clock: ManualClock) -> None:
         self.scope = scope
+        self.clock = clock
         self.config = Config(Credentials('me', 'x'), users=UsersConfig(friends=frozenset({FRIEND})))
         self.link = Wire(clock, scope).link
         self.index = SharesIndex(database)
@@ -67,6 +68,7 @@ class Harness:
             ConfigView(lambda: self.config.transfers.download),
             ConfigView(lambda: self.config.search),
             self.scope,
+            self.clock,
             login='me',
         )
 
@@ -88,7 +90,7 @@ class Harness:
     async def id_of(self, path: str) -> int:
         return next(share.id for share in await self.index.shares() if Path(share.path) == absolute(path))
 
-    async def add(self, share: str, *paths: str) -> None:
+    async def add(self, share: str, *paths: str, may_wait: bool = False) -> None:
         files = []
         for path in paths:
             folder, _, name = path.rpartition('\\')
@@ -98,7 +100,7 @@ class Harness:
         generation = await self.index.next_generation(share_id)
         assert generation is not None
         assert await self.index.store_files(share_id, generation, files) is not None
-        await self.shares.refresh_counts()
+        await self.shares.refresh_counts(may_wait=may_wait)
 
     def finds(self, remote_path: str, username: str = STRANGER) -> bool:
         return self.shares.resolve(remote_path, username) is not None

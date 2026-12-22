@@ -83,12 +83,12 @@ class SharedDirectories:
         self._open: bool = False
         self._closing: bool = False
 
-        self.service: Shares = Shares(index, link, config, users, downloads, search, scope)
+        self.service: Shares = Shares(index, link, config, users, downloads, search, scope, clock)
         self.scanner: Scanner = Scanner(
             index,
             self.service.scan_targets,
             extractor,
-            self.service.refresh_counts,
+            lambda may_wait: self.service.refresh_counts(may_wait=may_wait),
             self.service.attributes_changed,
             publish,
             scope,

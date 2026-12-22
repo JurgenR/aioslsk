@@ -39,6 +39,7 @@ from ..._model.errors import ClientStoppedError
 from ..._model.shares import DirectoryListing, RemoteFile, SearchMatches
 from ..._store.search_query import SearchQuery
 from ..._store.shares_index import ShareCounts, SharesIndex, StoredFile
+from ..._util.clock import Clock
 from ..._util.config_view import ConfigView
 from ..._util.coalescer import Coalescer
 from ..._util.tasks import TaskScope, run_to_completion, run_uninterruptible
@@ -48,6 +49,7 @@ from ..session import SessionInfo
 from .replies import (
     FoundFile,
     FoundFiles,
+    Moment,
     Reply,
     ReplyCache,
     UploadLoad,
@@ -103,6 +105,7 @@ class Shares:
         downloads: ConfigView[DownloadConfig],
         search: ConfigView[SearchConfig],
         scope: TaskScope,
+        clock: Clock,
         *,
         login: str | None = None,
     ) -> None:
@@ -113,6 +116,7 @@ class Shares:
         self._downloads: ConfigView[DownloadConfig] = downloads
         self._search: ConfigView[SearchConfig] = search
         self._scope: TaskScope = scope
+        self._clock: Clock = clock
         self._login: str | None = login_name() if login is None else login
 
         self._layout: tuple[SharedRoot, ...] = ()
@@ -139,6 +143,8 @@ class Shares:
         self._announced: m.SharedFoldersFiles.Request | None = None
         """What the server was told in this session"""
         self._revision: int = 0
+        self._replaced: int = 0
+        """Goes up when a reply with all shares of before cannot be used"""
         self._rules: int = 0
         """Goes up when the configuration of the shares changes. What was read
         before that can belong to another share now
@@ -155,9 +161,7 @@ class Shares:
 
     @property
     def revision(self) -> int:
-        """Goes up when something that others see changes, also the files. A
-        reply of another revision is not used again
-        """
+        """Goes up when something that others see changes, also the files"""
         return self._revision
 
     def set_rescan_listener(self, listener: Callable[[frozenset[int]], None]) -> None:
@@ -297,6 +301,7 @@ class Shares:
     def _plan(self, directories: Collection[SharedDirectoryConfig]) -> None:
         self._layout = plan_layout(directories, self._names, self._login)
         self._rules += 1
+        self._replaced += 1
         paths = {root.path for root in self._layout}
         # Kept when it is not in use: the directory gets it again when its
         # alias goes
@@ -414,14 +419,23 @@ class Shares:
             if all(root.path != Path(share.path) for root in self._layout):
                 await self._index.remove_share(share.id)
 
-    async def refresh_counts(self) -> None:
-        """Count the files again, after the index changed"""
+    async def refresh_counts(self, *, may_wait: bool = False) -> None:
+        """Count the files again, after the index changed
+
+        :param may_wait: others do not have to see the change right away, see
+            :data:`.MAX_REPLY_AGE`
+        """
         self._counts = await self._index.counts()
         self._revision += 1
+        if not may_wait:
+            self._replaced += 1
+
         self._announce()
 
     def attributes_changed(self) -> None:
-        """Something else is known about the files, but they are the same"""
+        """Something else is known about the files, but they are the same.
+        Others can see it later
+        """
         self._revision += 1
 
     # Who may see what
@@ -516,12 +530,13 @@ class Shares:
         :raise StoreError: the database failed
         """
         while not self._is_blocked(username):
-            rules, visible, revision = self._rules, self.visible(username), self._revision
-            data = self.replies.get(visible, revision)
+            rules, visible = self._rules, self.visible(username)
+            now = Moment(self._replaced, self._revision, self._clock.monotonic())
+            data = self.replies.get(visible, now)
             if data is None:
                 prefixes = {self._ids[root.path]: root.prefix for root in self._layout if root.path in self._ids}
-                make = partial(self._make_reply, prefixes, visible, revision)
-                data = await self._making.run((visible, revision), make)
+                make = partial(self._make_reply, prefixes, visible, now)
+                data = await self._making.run((visible, now.replaced), make)
 
             # Files that came or went while it was made do not matter
             reply = self._reply(username, data, rules, visible)
@@ -530,11 +545,9 @@ class Shares:
 
         return None
 
-    async def _make_reply(self, prefixes: dict[int, str], visible: VisibleShares, revision: int) -> bytes:
+    async def _make_reply(self, prefixes: dict[int, str], visible: VisibleShares, now: Moment) -> bytes:
         reply = await encode_shares_reply(self._index, prefixes, visible.open, visible.locked)
-        if revision == self._revision:
-            self.replies.put(visible, revision, reply)
-
+        self.replies.put(visible, now, reply)
         return reply
 
     async def directory_reply(self, username: str, ticket: int, directory: str) -> Reply | None:

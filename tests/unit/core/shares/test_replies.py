@@ -7,11 +7,12 @@ import pytest
 
 from aioslsk._core.shares import replies
 from aioslsk._core.shares.metadata import encode_attributes
-from aioslsk._core.shares.replies import ReplyCache
+from aioslsk._core.shares.replies import MAX_REPLY_AGE, Moment, ReplyCache
 from aioslsk._model.config import UsersConfig
 from aioslsk._model.enums import BlockFlag, ShareAccess
 from aioslsk._model.shares import AudioAttributes
 from aioslsk._store.shares_index import FileAttributes
+from aioslsk._util.clock import ManualClock
 from aioslsk.protocol import messages as m
 from aioslsk.protocol.primitives import Attribute, DirectoryData, FileData
 
@@ -158,32 +159,113 @@ class TestDirectories:
         assert (await folder(h, FRIEND, 'Music')).directories == [DirectoryData('Music', [data('secret')])]
 
 
+class TestAge:
+    """How long a reply with all shares is used while there are more files"""
+
+    async def test_more_files_are_seen_after_a_while(self, h: Harness, clock: ManualClock):
+        await h.open(shared('/Music'))
+        await h.add('/Music', 'a')
+        first = await h.shares.shares_reply(STRANGER)
+        await clock.advance(MAX_REPLY_AGE - 1)
+
+        await h.add('/Music', 'b', may_wait=True)
+        h.shares.attributes_changed()
+        same = await h.shares.shares_reply(STRANGER)
+        assert first is not None and same is not None and same.data is first.data
+        # A listing of one directory is always made again
+        assert len((await folder(h, STRANGER, 'Music')).directories[0].files) == 2
+
+        await clock.advance(1)
+        assert len((await browse(h, STRANGER)).directories[0].files) == 2
+
+    async def test_it_does_not_age_without_a_change(self, h: Harness, clock: ManualClock):
+        await h.open(shared('/Music'))
+        await h.add('/Music', 'a')
+        first = await h.shares.shares_reply(STRANGER)
+
+        await clock.advance(MAX_REPLY_AGE * 5)
+
+        same = await h.shares.shares_reply(STRANGER)
+        assert first is not None and same is not None and same.data is first.data
+
+    async def test_a_change_that_cannot_wait_after_one_that_can(self, h: Harness):
+        await h.open(shared('/Music'))
+        await h.add('/Music', 'a')
+        await browse(h, STRANGER)
+        await h.add('/Music', 'b', may_wait=True)
+        share_id = await h.id_of('/Music')
+        file = h.index.find(share_id, 'a')
+        assert file is not None
+
+        await h.index.remove_files(share_id, None, [file.id])
+        await h.shares.refresh_counts()
+
+        assert (await browse(h, STRANGER)).directories == [DirectoryData('Music', [data('b')])]
+
+    async def test_what_is_excluded_is_gone_at_once(self, h: Harness):
+        await h.open(shared('/Music'))
+        await h.add('/Music', 'a', 'x\\b')
+        assert len((await browse(h, STRANGER)).directories) == 2
+
+        h.change(shared('/Music', exclude=('/Music/x',)))
+        await h.shares.updated()
+
+        assert (await browse(h, STRANGER)).directories == [DirectoryData('Music', [data('a')])]
+
+    @pytest.mark.parametrize('may_wait', [True, False])
+    async def test_a_change_while_it_is_made(self, h: Harness, monkeypatch: pytest.MonkeyPatch, may_wait: bool):
+        await h.open(shared('/Music'))
+        await h.add('/Music', 'a')
+        read = h.index.encode_folders
+
+        async def change(*args):
+            monkeypatch.setattr(h.index, 'encode_folders', read)
+            result = await read(*args)
+            await h.add('/Music', 'b', may_wait=may_wait)
+            return result
+
+        monkeypatch.setattr(h.index, 'encode_folders', change)
+        assert len((await browse(h, STRANGER)).directories[0].files) == 1
+
+        assert len((await browse(h, STRANGER)).directories[0].files) == (1 if may_wait else 2)
+
+
 class TestCache:
     def test_the_one_that_was_not_used_goes_first(self):
-        cache = ReplyCache(10)
-        cache.put('a', 1, b'x' * 4)
-        cache.put('b', 1, b'x' * 4)
-        assert cache.get('a', 1) is not None
+        cache, now = ReplyCache(10), Moment(1, 1, 0)
+        cache.put('a', now, b'x' * 4)
+        cache.put('b', now, b'x' * 4)
+        assert cache.get('a', now) is not None
 
-        cache.put('c', 1, b'x' * 4)
+        cache.put('c', now, b'x' * 4)
 
-        assert cache.get('b', 1) is None
-        assert cache.get('a', 1) is not None
+        assert cache.get('b', now) is None
+        assert cache.get('a', now) is not None
         assert (cache.size, len(cache), cache.hits, cache.misses, cache.evictions) == (8, 2, 2, 1, 1)
 
     def test_one_that_is_too_large_is_not_kept(self):
         cache = ReplyCache(3)
-        cache.put('a', 1, b'xxxx')
+        cache.put('a', Moment(1, 1, 0), b'xxxx')
 
         assert (len(cache), cache.size, cache.evictions) == (0, 0, 0)
 
-    def test_an_older_revision_does_not_count(self):
-        cache = ReplyCache()
-        cache.put('a', 1, b'old')
-        assert cache.get('a', 2) is None
+    def test_one_that_was_replaced_does_not_count(self):
+        cache, old, new = ReplyCache(), Moment(1, 1, 0), Moment(2, 1, 0)
+        cache.put('a', old, b'old')
+        assert cache.get('a', new) is None
 
-        cache.put('a', 2, b'new')
-        cache.put('b', 1, b'old')
+        cache.put('a', new, b'new')
+        cache.put('b', old, b'old')
 
-        assert cache.get('a', 2) == b'new'
+        assert cache.get('a', new) == b'new'
         assert (len(cache), cache.size) == (1, 3)
+
+    def test_a_newer_one_takes_the_place(self):
+        cache, later = ReplyCache(), Moment(1, 2, MAX_REPLY_AGE)
+        cache.put('a', Moment(1, 1, 0), b'old')
+        assert cache.get('a', later) is None
+
+        cache.put('a', later, b'newer')
+
+        assert cache.get('a', later) == b'newer'
+        assert (len(cache), cache.size) == (1, 5)

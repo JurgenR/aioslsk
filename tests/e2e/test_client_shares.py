@@ -38,6 +38,7 @@ from aioslsk.events import (
     SharedDirectoryUpdated,
     ShareEvent,
 )
+from aioslsk._core.shares.replies import MAX_REPLY_AGE
 from aioslsk._util.clock import ManualClock
 from aioslsk.protocol import messages as m
 from tests.e2e.mock.server import MockServer
@@ -531,6 +532,39 @@ class TestAnswering:
 
         finally:
             await bob.stop()
+
+
+async def test_how_soon_others_see_a_change_when_they_browse(make, music: Path, clock: ManualClock):
+    alice = make(SharedDirectoryConfig(music), extractor=lambda path: AudioAttributes(bitrate=320))
+    await alice.client.start()
+    await alice.idle()
+    shares = alice.client._run.shares
+
+    async def browse() -> list[str]:
+        reply = await shares.service.shares_reply('bob')
+        assert reply is not None
+        message = m.PeerSharesReply.Request.deserialize(0, reply.data)
+        return sorted(file.filename for directory in message.directories for file in directory.files)
+
+    async def finished(name: str) -> None:
+        shares.file_added(alice.write(f'Music/{name}'))
+        await alice.idle()
+
+    assert await browse() == ['loose.mp3', 'song.mp3']
+
+    # A download that is finished
+    await finished('new.mp3')
+    assert alice.client.shares.stats().files == 3
+    assert await browse() == ['loose.mp3', 'song.mp3']
+    await clock.advance(MAX_REPLY_AGE)
+    assert await browse() == ['loose.mp3', 'new.mp3', 'song.mp3']
+
+    # What a scan finds, and what is gone
+    await finished('later.mp3')
+    alice.write('Music/found.mp3')
+    (music / 'loose.mp3').unlink()
+    await alice.client.shares.scan()
+    assert await browse() == ['found.mp3', 'later.mp3', 'new.mp3', 'song.mp3']
 
 
 async def test_a_scan_that_does_not_end_keeps_the_database_open(make, clock: ManualClock, tmp_path: Path):

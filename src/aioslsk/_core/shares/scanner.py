@@ -190,7 +190,8 @@ class Scanner:
 
     :param targets: gives what there is to scan at this moment
     :param extractor: reads the attributes of a file, in a thread
-    :param files_changed: called when the files of a share changed
+    :param files_changed: called when the files of a share changed, with whether
+        that can be shown to others later: only some files came
     :param attributes_changed: called when only more is known about them
     """
 
@@ -199,7 +200,7 @@ class Scanner:
         index: SharesIndex,
         targets: Callable[[], dict[int, ScanTarget]],
         extractor: AttributeExtractor,
-        files_changed: Callable[[], Coroutine[Any, Any, None]],
+        files_changed: Callable[[bool], Coroutine[Any, Any, None]],
         attributes_changed: Callable[[], None],
         publish: Callable[[Event], None],
         scope: TaskScope,
@@ -208,7 +209,7 @@ class Scanner:
         self._index: SharesIndex = index
         self._targets: Callable[[], dict[int, ScanTarget]] = targets
         self._extractor: AttributeExtractor = extractor
-        self._files_changed: Callable[[], Coroutine[Any, Any, None]] = files_changed
+        self._files_changed: Callable[[bool], Coroutine[Any, Any, None]] = files_changed
         self._attributes_changed: Callable[[], None] = attributes_changed
         self._publish: Callable[[Event], None] = publish
         self._scope: TaskScope = scope
@@ -467,6 +468,7 @@ class Scanner:
         target = tally.target
         exclusions = await self._in_thread(target.exclusions)
         before = tally.added + tally.updated + tally.removed
+        removed = tally.removed
         try:
             _, rules = self._scanned.get(target.share_id, (None, None))
             if tally.only is None and rules != target.fingerprint:
@@ -476,7 +478,8 @@ class Scanner:
 
         finally:
             if tally.added + tally.updated + tally.removed != before:
-                await run_to_completion(self._files_changed())
+                may_wait = tally.only is not None and tally.removed == removed
+                await run_to_completion(self._files_changed(may_wait))
 
     async def _read_share(self, tally: _Tally) -> None:
         """The second stage for one share, with the first one again when the

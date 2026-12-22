@@ -22,6 +22,7 @@ from .layout import SEPARATOR, extension_of
 __all__ = [
     'FoundFile',
     'FoundFiles',
+    'Moment',
     'Reply',
     'ReplyCache',
     'UploadLoad',
@@ -38,6 +39,8 @@ FOLDERS_PER_READ: int = 200
 MAX_UINT32: int = 2**32 - 1
 MAX_CACHED: int = 64 * 1024 * 1024
 """Bytes of replies that are kept"""
+MAX_REPLY_AGE: float = 600
+"""Seconds that a reply can be used after something changed that may wait"""
 NO_FOLDER: Folder = (0, '')
 """Of a folder that only has other folders. No share has this id"""
 
@@ -90,17 +93,35 @@ class UploadLoad:
     queue_size: int
 
 
+@dataclass(frozen=True, slots=True)
+class Moment:
+    """When a reply was made or is asked for
+
+    :param replaced: goes up when no reply of before can be used any more
+    :param revision: goes up with every change
+    :param time: seconds on a clock that only goes forward
+    """
+
+    replaced: int
+    revision: int
+    time: float
+
+
 class ReplyCache:
     """The last replies with all shares, by what is seen in them. The ones that
     were not used for the longest time go first
+
+    Making one takes seconds when there are many files, and with every finished
+    download there is one more. So a reply is used for a while after a change
+    like that
 
     :param limit: bytes to keep. A reply that is larger is not kept
     """
 
     def __init__(self, limit: int = MAX_CACHED) -> None:
         self._limit: int = limit
-        self._replies: OrderedDict[object, bytes] = OrderedDict()
-        self._revision: int = -1
+        self._replies: OrderedDict[object, tuple[Moment, bytes]] = OrderedDict()
+        self._replaced: int = -1
         self.size: int = 0
         self.hits: int = 0
         self.misses: int = 0
@@ -109,9 +130,13 @@ class ReplyCache:
     def __len__(self) -> int:
         return len(self._replies)
 
-    def get(self, key: object, revision: int) -> bytes | None:
-        reply = self._replies.get(key) if revision == self._revision else None
-        if reply is None:
+    def get(self, key: object, now: Moment) -> bytes | None:
+        made, reply = self._replies.get(key, (None, b''))
+        if (
+            made is None
+            or made.replaced != now.replaced
+            or (made.revision != now.revision and now.time - made.time >= MAX_REPLY_AGE)
+        ):
             self.misses += 1
             return None
 
@@ -119,25 +144,29 @@ class ReplyCache:
         self._replies.move_to_end(key)
         return reply
 
-    def put(self, key: object, revision: int, reply: bytes) -> None:
-        """Keep a reply. The ones of an older revision are dropped, and so is
-        this one when it is the older
+    def put(self, key: object, made: Moment, reply: bytes) -> None:
+        """Keep a reply. The ones that cannot be used any more are dropped, and
+        so is this one when that goes for it
+
+        :param made: when making it began
         """
-        if revision < self._revision:
+        if made.replaced < self._replaced:
             return
 
-        if revision > self._revision:
+        if made.replaced > self._replaced:
             self._replies.clear()
             self.size = 0
-            self._revision = revision
+            self._replaced = made.replaced
 
-        if len(reply) > self._limit or key in self._replies:
+        _, old = self._replies.pop(key, (None, b''))
+        self.size -= len(old)
+        if len(reply) > self._limit:
             return
 
-        self._replies[key] = reply
+        self._replies[key] = made, reply
         self.size += len(reply)
         while self.size > self._limit:
-            _, oldest = self._replies.popitem(last=False)
+            _, (_, oldest) = self._replies.popitem(last=False)
             self.size -= len(oldest)
             self.evictions += 1
 
