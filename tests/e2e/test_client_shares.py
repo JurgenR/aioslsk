@@ -12,7 +12,17 @@ import threading
 import pytest
 import pytest_asyncio
 
-from aioslsk import AudioAttributes, Client, Config, Credentials, ShareAccess, ShareId, ShareStatus
+from aioslsk import (
+    AudioAttributes,
+    Client,
+    Config,
+    Credentials,
+    DirectoryListing,
+    RemoteFile,
+    ShareAccess,
+    ShareId,
+    ShareStatus,
+)
 from aioslsk.config import DownloadConfig, NetworkConfig, SharedDirectoryConfig, SharesConfig, TransferConfig
 from aioslsk.errors import ClientStoppedError, ShareError
 from aioslsk.events import (
@@ -388,6 +398,53 @@ class TestScanning:
         assert abs(file.modified.timestamp() - file.local_path.stat().st_mtime) < 0.001
         for path in ('Music\\missing.mp3', 'Music\\album', 'Other\\song.mp3', ''):
             assert await alice.client.shares.get_file(path) is None
+
+    async def test_what_others_see(self, make, music: Path):
+        inner = music / 'inner'
+        inner.mkdir()
+        (inner / 'secret song.mp3').write_text('x')
+        alice = make(
+            SharedDirectoryConfig(music),
+            SharedDirectoryConfig(inner, access=ShareAccess.USERS, users=frozenset({'bob'})),
+            extractor=lambda path: AudioAttributes(bitrate=320),
+        )
+        await alice.client.start()
+        await alice.idle()
+        shares = alice.client.shares
+        loose = RemoteFile('Music\\loose.mp3', 2, 'mp3', AudioAttributes(bitrate=320))
+        song = RemoteFile('Music\\album\\song.mp3', 1, 'mp3', AudioAttributes(bitrate=320))
+        secret = RemoteFile('Music\\inner\\secret song.mp3', 1, 'mp3', AudioAttributes(bitrate=320))
+
+        assert await shares.list_directory('Music') == DirectoryListing('Music', (loose,))
+        assert await shares.list_directory('Music\\album\\', as_user='eve') == DirectoryListing('Music\\album', (song,))
+        for user, files in ((None, (secret,)), ('bob', (secret,)), ('eve', ())):
+            assert (await shares.list_directory('Music\\inner', as_user=user)).files == files
+
+        for path in ('', '\\', 'Mus', 'Other', 'Music\\missing', 'Music\\loose.mp3'):
+            assert (await shares.list_directory(path)).files == ()
+
+        async def found(as_user: str | None) -> tuple[set[RemoteFile], tuple[RemoteFile, ...]]:
+            matches = await shares.search('song', as_user=as_user)
+            return set(matches.files), matches.locked
+
+        assert await found(None) == ({song, secret}, ())
+        assert await found('bob') == ({song, secret}, ())
+        assert await found('eve') == ({song}, ())
+        assert len((await shares.search('song', limit=1)).files) == 1
+        assert (await shares.search('')).files == ()
+
+        config = alice.client.config
+        await alice.client.update_config(replace(config, shares=replace(config.shares, reveal_locked=True)))
+        assert await found('eve') == ({song}, (secret,))
+        assert (await shares.list_directory('Music\\inner', as_user='eve')).files == ()
+
+        await alice.client.users.block('eve')
+        assert await found('eve') == (set(), ())
+        assert (await shares.list_directory('Music', as_user='eve')).files == ()
+
+        await alice.client.stop()
+        with pytest.raises(ClientStoppedError):
+            await shares.search('song')
 
     async def test_why_something_is_excluded(self, make, music: Path, tmp_path: Path):
         alice = make(SharedDirectoryConfig(music, exclude=(music / 'album',)))

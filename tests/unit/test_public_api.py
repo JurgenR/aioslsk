@@ -128,13 +128,15 @@ def test_package_is_typed():
 
 NOT_PATHS = {
     ('aioslsk.config.SharesConfig', 'exclude'),
+    ('aioslsk.DirectoryListing', 'directory'),
     ('aioslsk.ScanIssue', 'path'),
     ('aioslsk.ShareScanResult', 'path'),
     ('aioslsk.SharedDirectorySnapshot', 'path'),
     ('aioslsk.SharedDirectorySnapshot', 'exclude'),
 }
 """Has the name of a path parameter but holds rules, which check their own
-paths, or is a value that the library gives, which always has a ``Path``
+paths, or is a value that the library gives: always a ``Path``, or a ``str``
+for a remote path
 """
 PATH_PARAMETERS = {'path', 'paths', 'directory', 'data_dir', 'incomplete_directory', 'exclude'}
 

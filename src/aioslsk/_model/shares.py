@@ -11,8 +11,11 @@ from .types import ShareId
 
 __all__ = [
     'AudioAttributes',
+    'DirectoryListing',
+    'RemoteFile',
     'ScanIssue',
     'ScanResult',
+    'SearchMatches',
     'ShareScanResult',
     'ShareStats',
     'SharedDirectorySnapshot',
@@ -147,3 +150,40 @@ class SharedFile:
     modified: datetime
     extension: str
     attributes: AudioAttributes
+
+
+@dataclass(frozen=True, slots=True)
+class RemoteFile:
+    """A shared file as others see it
+
+    :param remote_path: the path to ask for it with
+    :param size: in bytes
+    :param extension: in lower case and without the dot, empty when there is
+        none
+    """
+
+    remote_path: str
+    size: int
+    extension: str
+    attributes: AudioAttributes
+
+
+@dataclass(frozen=True, slots=True)
+class DirectoryListing:
+    """The files that are directly in a remote directory. It has no files when
+    there is no such directory, or when it may not be seen
+    """
+
+    directory: str
+    files: tuple[RemoteFile, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SearchMatches:
+    """The files that match a search
+
+    :param locked: files that the user is told about, but has no access to
+    """
+
+    files: tuple[RemoteFile, ...]
+    locked: tuple[RemoteFile, ...]

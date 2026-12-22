@@ -23,17 +23,24 @@ from ..._model.events import (
     SharedDirectoryUpdated,
 )
 from ..._model.hooks import AttributeExtractor
-from ..._model.shares import ScanResult, SharedDirectorySnapshot, SharedFile, ShareStats
+from ..._model.shares import (
+    DirectoryListing,
+    ScanResult,
+    SearchMatches,
+    SharedDirectorySnapshot,
+    SharedFile,
+    ShareStats,
+)
 from ..._model.types import ShareId
 from ..._store.shares_index import SharesIndex
 from ..._util.clock import Clock, TimerHandle, epoch_to_datetime
 from ..._util.config_view import ConfigView
 from ..._util.tasks import TaskScope, run_uninterruptible
 from ..ask import ServerSender
-from .layout import SharedRoot
+from .layout import SharedRoot, extension_of
 from .metadata import decode_attributes
 from .scanner import Scanner, ScanTarget
-from .service import Shares
+from .service import Shares, VisibleShares
 from .walk import is_hidden
 
 __all__ = ['SharedDirectories']
@@ -308,9 +315,18 @@ class SharedDirectories:
             share_id=ShareId(file.share_id),
             size=file.size,
             modified=epoch_to_datetime(file.modified / 1e9),
-            extension=os.path.splitext(file.name)[1][1:].lower(),
+            extension=extension_of(file.name),
             attributes=decode_attributes(file.attributes),
         )
+
+    async def list_directory(self, remote_directory: str, as_user: str | None) -> DirectoryListing:
+        return await self.service.list_directory(remote_directory, self._seen_by(as_user))
+
+    async def search(self, query: str, as_user: str | None, limit: int) -> SearchMatches:
+        return await self.service.search(query, self._seen_by(as_user), limit)
+
+    def _seen_by(self, username: str | None) -> VisibleShares:
+        return self.service.everything() if username is None else self.service.visible(username)
 
     async def why_excluded(self, path: Path) -> str | None:
         """Why a path is not shared, ``None`` when no rule excludes it"""

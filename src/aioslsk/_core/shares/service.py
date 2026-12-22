@@ -30,6 +30,8 @@ from ..._model.config import (
 )
 from ..._model.enums import BlockFlag, ShareAccess
 from ..._model.errors import ClientStoppedError
+from ..._model.shares import DirectoryListing, RemoteFile, SearchMatches
+from ..._store.search_query import SearchQuery
 from ..._store.shares_index import ShareCounts, SharesIndex, StoredFile
 from ..._util.config_view import ConfigView
 from ..._util.tasks import TaskScope
@@ -37,11 +39,15 @@ from ...protocol import messages as m
 from ..ask import ServerSender, send_if_connected
 from ..session import SessionInfo
 from .scanner import ScanTarget
-from .layout import SharedRoot, local_path, login_name, plan_layout
+from .layout import SEPARATOR, SharedRoot, extension_of, local_path, login_name, plan_layout
+from .metadata import decode_attributes
 
 __all__ = ['LocatedFile', 'Shares', 'VisibleShares']
 
 logger = logging.getLogger(__name__)
+
+CANDIDATE_BUDGET: int = 10_000
+"""Files that one search compares with its query"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -352,7 +358,7 @@ class Shares:
             return VisibleShares()
 
         reveal = self._config().reveal_locked
-        incomplete = {outer for outer, _ in _nested(self._layout) - self._separated}
+        incomplete = self._incomplete()
         allowed: set[int] = set()
         locked: set[int] = set()
         for root in self._layout:
@@ -367,6 +373,10 @@ class Shares:
                 locked.add(share_id)
 
         return VisibleShares(frozenset(allowed), frozenset(locked))
+
+    def _incomplete(self) -> set[Path]:
+        """The directories that still have files of one inside them"""
+        return {outer for outer, _ in _nested(self._layout) - self._separated}
 
     def _has_access(self, root: SharedRoot, username: str | None) -> bool:
         match root.directory.access:
@@ -391,6 +401,42 @@ class Shares:
         """A file by the path that others see, whoever may see it"""
         root = self._root_of(remote_path)
         return None if root is None else self._find(root, remote_path)
+
+    def everything(self) -> VisibleShares:
+        """What the user of this client sees, which is all of it"""
+        incomplete = self._incomplete()
+        return VisibleShares(frozenset(share_id for path, share_id in self._ids.items() if path not in incomplete))
+
+    async def list_directory(self, remote_directory: str, visible: VisibleShares) -> DirectoryListing:
+        """The files directly in a directory
+
+        :param visible: what whoever asks may see. A locked share is not
+            listed: a listing cannot say that its files are locked
+        """
+        directory = remote_directory.rstrip(SEPARATOR)
+        root = self._root_of(directory + SEPARATOR)
+        share_id = None if root is None else self._ids.get(root.path)
+        if root is None or share_id not in visible.open:
+            return DirectoryListing(directory, ())
+
+        files = await self._index.list_folder(share_id, directory[len(root.prefix) :])
+        return DirectoryListing(directory, tuple(_remote_file(root, file) for file in files or ()))
+
+    async def search(self, query: str, visible: VisibleShares, limit: int) -> SearchMatches:
+        """The files that match a query
+
+        :param visible: what whoever asks may see
+        :param limit: how many files to give at most, with the locked ones
+        """
+        # Taken before the search, another configuration can move them
+        roots = {share_id: root for root in self._layout if (share_id := self._ids.get(root.path)) is not None}
+        found = await self._index.search(
+            SearchQuery.parse(query), shares=visible.open | visible.locked, limit=limit, budget=CANDIDATE_BUDGET
+        )
+        return SearchMatches(
+            tuple(_remote_file(roots[file.share_id], file) for file in found if file.share_id in visible.open),
+            tuple(_remote_file(roots[file.share_id], file) for file in found if file.share_id in visible.locked),
+        )
 
     def _root_of(self, remote_path: str) -> SharedRoot | None:
         # The deepest one: a directory inside a shared one has its own access
@@ -426,6 +472,10 @@ class Shares:
         if message != self._announced:
             self._announced = message
             send_if_connected(self._link, message, what="the number of shared files")
+
+
+def _remote_file(root: SharedRoot, file: StoredFile) -> RemoteFile:
+    return RemoteFile(root.prefix + file.path, file.size, extension_of(file.name), decode_attributes(file.attributes))
 
 
 def _nested(layout: Collection[SharedRoot]) -> set[tuple[Path, Path]]:

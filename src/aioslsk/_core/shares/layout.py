@@ -21,7 +21,7 @@ from ..._model.config import SharedDirectoryConfig
 from ..._model.errors import ShareError
 from ..._store.shares_index import StoredFile
 
-__all__ = ['SharedRoot', 'local_path', 'login_name', 'plan_layout', 'remote_name']
+__all__ = ['SharedRoot', 'extension_of', 'local_path', 'login_name', 'plan_layout', 'remote_name']
 
 SEPARATOR: str = '\\'
 REPLACEMENT: str = '_'
@@ -114,6 +114,11 @@ def local_path(directory: Path, file: StoredFile) -> Path:
     # a name
     folder = file.folder.replace(SEPARATOR, os.sep) if file.local_folder is None else file.local_folder
     return directory.joinpath(folder, file.name if file.local_name is None else file.local_name)
+
+
+def extension_of(name: str) -> str:
+    """In lower case and without the dot, empty when there is none"""
+    return os.path.splitext(name)[1][1:].lower()
 
 
 def login_name() -> str | None:

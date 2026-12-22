@@ -13,7 +13,14 @@ from .._model.config import Config, SharedDirectoryConfig
 from .._model.enums import ShareAccess
 from .._model.errors import ShareError
 from .._model.paths import StrPath, to_path
-from .._model.shares import ScanResult, SharedDirectorySnapshot, SharedFile, ShareStats
+from .._model.shares import (
+    DirectoryListing,
+    ScanResult,
+    SearchMatches,
+    SharedDirectorySnapshot,
+    SharedFile,
+    ShareStats,
+)
 from .._model.types import ShareId
 from .run import RunAccess
 
@@ -28,6 +35,8 @@ class SharesComponent(Protocol):
     def directories(self) -> tuple[SharedDirectorySnapshot, ...]: ...
     def stats(self) -> ShareStats: ...
     def get_file(self, remote_path: str) -> SharedFile | None: ...
+    async def list_directory(self, remote_directory: str, as_user: str | None) -> DirectoryListing: ...
+    async def search(self, query: str, as_user: str | None, limit: int) -> SearchMatches: ...
     async def refresh(self, paths: Iterable[Path]) -> ScanResult: ...
     async def check_directory(self, path: Path) -> None: ...
     def leave_unscanned(self, path: Path) -> None: ...
@@ -205,6 +214,30 @@ class Shares:
         :raise ClientStoppedError: the client is stopped
         """
         return self._access.current().shares.get_file(remote_path)
+
+    async def list_directory(self, remote_directory: str, *, as_user: str | None = None) -> DirectoryListing:
+        """The files directly in one of our own directories, by the path that
+        others see
+
+        :param as_user: give what this user would get, ``None`` is all there is
+        :raise StoreError: the database failed
+        :raise ClientStoppedError: the client is stopped
+        """
+        return await self._access.current().shares.list_directory(remote_directory, as_user)
+
+    async def search(self, query: str, *, as_user: str | None = None, limit: int = 100) -> SearchMatches:
+        """Search in our own files, in the way that a search of somebody else
+        is answered
+
+        All words have to be in the path inside the shared directory. ``*word``
+        is a word that ends like that and ``-word`` is one that is not in it
+
+        :param as_user: give what this user would get, ``None`` is all there is
+        :param limit: how many files to give at most, with the locked ones
+        :raise StoreError: the database failed
+        :raise ClientStoppedError: the client is stopped
+        """
+        return await self._access.current().shares.search(query, as_user, limit)
 
     async def why_excluded(self, path: StrPath) -> str | None:
         """Why a file or directory is not shared, in words. ``None`` when no
