@@ -264,7 +264,8 @@ class TestTakingIn:
         gate.set()
         await s.h.settle()
 
-        assert [reply.ticket for _, reply in s.peers.sent] == [1, 3]
+        # Each is sent by itself, in any order
+        assert sorted(reply.ticket for _, reply in s.peers.sent) == [1, 3]
         assert s.count(SearchOutcome.EXPIRED) == 1
 
     async def test_the_same_search_from_another_way(self, s: Searched):

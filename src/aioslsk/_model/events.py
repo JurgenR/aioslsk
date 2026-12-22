@@ -11,12 +11,13 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from .config import Config
-from .enums import ClientState, RoomLeftReason, ShareStatus, StateReason, TransferState, UserStatus
+from .enums import ClientState, RoomLeftReason, SearchFinishReason, ShareStatus, StateReason, TransferState, UserStatus
 from .interests import Recommendations, SimilarUser
 from .rooms import RoomList
+from .search import SearchResult, SearchSnapshot
 from .shares import ScanResult, SharedDirectorySnapshot
 from .transfers import TransferSnapshot
-from .types import ShareId, TransferId
+from .types import SearchId, ShareId, TransferId
 from .users import UserInfo, UserInterests
 
 __all__ = [
@@ -47,7 +48,10 @@ __all__ = [
     'ScanProgressed',
     'ScanStarted',
     'SearchEvent',
+    'SearchFinished',
     'SearchRequestReceived',
+    'SearchResultReceived',
+    'SearchStarted',
     'ShareEvent',
     'SharedDirectoryAdded',
     'SharedDirectoryRemoved',
@@ -453,3 +457,26 @@ class SearchRequestReceived(SearchEvent):
     username: str
     query: str
     result_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class SearchStarted(SearchEvent):
+    """A search of ours was sent, one of the wishlist too"""
+
+    search: SearchSnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class SearchResultReceived(SearchEvent):
+    """A user has something for a search of ours"""
+
+    search_id: SearchId
+    result: SearchResult
+
+
+@dataclass(frozen=True, slots=True)
+class SearchFinished(SearchEvent):
+    """A search of ours is over, no results come in any more"""
+
+    search: SearchSnapshot
+    reason: SearchFinishReason

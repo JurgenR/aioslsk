@@ -21,6 +21,7 @@ from ._api.config_holder import ConfigHolder
 from ._api.interests import Interests as InterestsApi
 from ._api.rooms import Rooms as RoomsApi
 from ._api.run import RunAccess
+from ._api.search import Searches as SearchesApi
 from ._api.shares import Shares as SharesApi
 from ._api.transfers import Transfers as TransfersApi
 from ._api.users import Users as UsersApi
@@ -30,6 +31,7 @@ from ._core.interests import Interests
 from ._core.peer_info import PeerInfo
 from ._core.rooms import Rooms
 from ._core.search.responder import SearchResponder
+from ._core.search.service import SearchService
 from ._core.session import Session
 from ._core.shares.component import SharedDirectories
 from ._core.shares.metadata import mutagen_extractor
@@ -199,6 +201,14 @@ class _ClientRun:
             clock,
         )
         self.peer_info: PeerInfo = PeerInfo(self.shares.service, self.pool, self.scope.child('peer_info'))
+        self.searches: SearchService = SearchService(
+            self.link,
+            self.pool,
+            self.tickets,
+            effective.select(lambda c: c.search),
+            publish,
+            self.scope.child('searches'),
+        )
         self.search_responder: SearchResponder = SearchResponder(
             self.shares.service,
             self.pool,
@@ -236,6 +246,7 @@ class _ClientRun:
             self.users,
             self.user_service,
             self.peer_info,
+            self.searches,
             self.search_responder,
             self.chat,
             self.interests,
@@ -246,7 +257,7 @@ class _ClientRun:
         # The order in which the services start their session, and the reverse
         # order in which they end it
         self.session.participants.extend(
-            [self.users, self.shares.service, self.interests, self.rooms, self.search_responder]
+            [self.users, self.shares.service, self.interests, self.rooms, self.searches, self.search_responder]
         )
         self.connector.set_acceptor(PeerKind.PEER, self.pool.adopt)
         self.link.set_close_handler(self.session.on_server_closed)
@@ -427,6 +438,7 @@ class _ClientRun:
             # as a failure of it
             await self._step('the transfers', self._stop_transfers, TRANSFERS_TIMEOUT, failures)
             await self._step('the shares', self.shares.stop, SHARES_TIMEOUT, failures)
+            await self._step('the searches', self.searches.stop, TASKS_TIMEOUT, failures)
             # Nothing new comes in, then what is there is closed, then what runs
             await self._step('the listener', self.listener.close, LISTENER_TIMEOUT, failures)
             await self._step('the peer pool', self.pool.close, POOL_TIMEOUT, failures)
@@ -599,6 +611,7 @@ class Client:
         mutate = self._holder.mutate_config
         self._transfers_api: TransfersApi = TransfersApi(access)
         self._users_api: UsersApi = UsersApi(access, mutate, lambda: self._holder.current)
+        self._search_api: SearchesApi = SearchesApi(access, mutate, lambda: self._holder.current)
         self._shares_api: SharesApi = SharesApi(access, mutate)
         self._chat_api: ChatApi = ChatApi(access)
         self._rooms_api: RoomsApi = RoomsApi(access, mutate, lambda: self._holder.current)
@@ -652,6 +665,11 @@ class Client:
     def shares(self) -> SharesApi:
         """The shared directories and their scans"""
         return self._shares_api
+
+    @property
+    def search(self) -> SearchesApi:
+        """Searching the files of others, and the wishlist"""
+        return self._search_api
 
     @property
     def users(self) -> UsersApi:

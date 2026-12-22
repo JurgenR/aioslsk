@@ -30,6 +30,25 @@ class BlockFlag(enum.Flag):
     ALL = MESSAGES | SHARES | UPLOADS | ROOMS
 
 
+class SearchKind(enum.Enum):
+    """Whose files a search of ours is about"""
+
+    GLOBAL = 'global'
+    ROOM = 'room'
+    USER = 'user'
+    WISHLIST = 'wishlist'
+    """Everybody, for an entry of the wishlist"""
+
+
+class SearchFinishReason(enum.Enum):
+    """Why a search of ours is over"""
+
+    TIMEOUT = 'timeout'
+    """Its time is over, for the wishlist because the next round begins"""
+    CLOSED = 'closed'
+    CLIENT_STOPPED = 'client stopped'
+
+
 class ShareAccess(enum.StrEnum):
     """Who can see and download the files of a shared directory"""
 

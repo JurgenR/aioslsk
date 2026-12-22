@@ -29,10 +29,12 @@ __all__ = [
     'Reconnect',
     'RetryPolicy',
     'RoomsConfig',
+    'SearchConfig',
     'SharedDirectoryConfig',
     'SharesConfig',
     'TransferConfig',
     'UsersConfig',
+    'WishlistEntry',
 ]
 
 T = TypeVar('T')
@@ -439,9 +441,27 @@ class SharesConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class SearchConfig:
-    """How the searches of others are answered
+class WishlistEntry:
+    """Something to search again and again
 
+    :param enabled: ``False`` keeps the entry without searching it
+    """
+
+    query: str
+    enabled: bool = True
+
+    def __post_init__(self) -> None:
+        if not self.query.strip() or not _is_unicode(self.query):
+            raise ValueError(f"{self.query!r} is not a query")
+
+
+@dataclass(frozen=True, slots=True)
+class SearchConfig:
+    """Our own searches, and how the ones of others are answered
+
+    :param wishlist: what is searched again and again
+    :param max_kept_results: results that one search of ours keeps, there is
+        one for every user that answers. What comes after that is only counted
     :param max_results: files in one answer
     :param candidate_budget: files that one search compares with its query. A
         search for something very common can miss files because of it, a higher
@@ -450,6 +470,8 @@ class SearchConfig:
 
     max_results: int = 100
     candidate_budget: int = 10_000
+    wishlist: tuple[WishlistEntry, ...] = ()
+    max_kept_results: int = 1_000
 
     def __post_init__(self) -> None:
         if self.max_results < 1:
@@ -457,6 +479,15 @@ class SearchConfig:
 
         if self.candidate_budget < 1:
             raise ValueError("candidate_budget must be at least 1")
+
+        if self.max_kept_results < 1:
+            raise ValueError("max_kept_results must be at least 1")
+
+        wishlist = _sequence('wishlist', self.wishlist)
+        if len({entry.query for entry in wishlist}) != len(wishlist):
+            raise ValueError("a query is in the wishlist more than once")
+
+        object.__setattr__(self, 'wishlist', wishlist)
 
 
 def _sequence(what: str, values: Iterable[T]) -> tuple[T, ...]:

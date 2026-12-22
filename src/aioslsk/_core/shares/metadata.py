@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 import struct
 
@@ -21,7 +22,12 @@ from mutagen.wavpack import WavPack
 from ..._model.shares import AudioAttributes
 from ...protocol.primitives import AttributeKey
 
-__all__ = ['decode_attributes', 'encode_attributes', 'mutagen_extractor']
+__all__ = [
+    'audio_attributes',
+    'decode_attributes',
+    'encode_attributes',
+    'mutagen_extractor',
+]
 
 EXTRACTOR_VERSION: str = 'aioslsk/1'
 """Changes when the same file gives other attributes than before, the files
@@ -94,7 +100,11 @@ def decode_attributes(data: bytes | None) -> AudioAttributes:
     if data is None or len(data) == 0:
         return AudioAttributes()
 
-    values = dict(_ATTRIBUTE.iter_unpack(data[_COUNT.size :]))
+    return audio_attributes(dict(_ATTRIBUTE.iter_unpack(data[_COUNT.size :])))
+
+
+def audio_attributes(values: Mapping[int, int]) -> AudioAttributes:
+    """The attributes from the numbers that the protocol gives them"""
     vbr = values.get(AttributeKey.VBR.value)
     return AudioAttributes(
         bitrate=values.get(AttributeKey.BITRATE.value),

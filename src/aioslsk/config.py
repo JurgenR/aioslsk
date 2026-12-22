@@ -16,6 +16,7 @@ from ._model.config import (
     SharesConfig,
     TransferConfig,
     UsersConfig,
+    WishlistEntry,
 )
 from ._model.enums import BlockFlag, ListenErrorMode, OnExists, PeerConnectMode, ShareAccess
 
@@ -40,4 +41,5 @@ __all__ = [
     'SharesConfig',
     'TransferConfig',
     'UsersConfig',
+    'WishlistEntry',
 ]

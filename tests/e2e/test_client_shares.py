@@ -19,6 +19,7 @@ from aioslsk import (
     Credentials,
     DirectoryListing,
     RemoteFile,
+    SearchKind,
     ShareAccess,
     ShareId,
     ShareStatus,
@@ -30,6 +31,7 @@ from aioslsk.events import (
     ScanFinished,
     ScanStarted,
     SearchRequestReceived,
+    SearchStarted,
     SharedDirectoryAdded,
     SharedDirectoryRemoved,
     SharedDirectoryStatusChanged,
@@ -474,19 +476,34 @@ class TestAnswering:
         bob = type(alice.client)(replace(config, shares=SharesConfig()))
         await bob.start()
         try:
-            run = bob._run
-            async with run.requests.expect(
-                m.PeerSearchReply.Request, peer='alice', where=lambda reply: reply.ticket == 9
-            ) as results:
-                await run.link.send(m.UserSearch.Request('alice', 9, 'song'))
-                reply = await results.wait(10)
+            async with await bob.search.start('song', user='alice') as search:
+                (result,) = await search.collect(max_results=1)
 
-            assert reply.username == 'alice'
-            assert [file.filename for file in reply.results] == ['Music\\album\\song.mp3']
+            assert result.username == 'alice'
+            assert [file.remote_path for file in result.files] == ['Music\\album\\song.mp3']
+            assert result.files[0].attributes == AudioAttributes(bitrate=320)
             assert received == [SearchRequestReceived('bob', 'song', 1)]
+
+            await bob.search.wishlist.add('song')
+            going_on = await bob.search.start('missing')
 
         finally:
             await bob.stop()
+
+        assert not going_on.active
+        assert bob.search.active == ()
+
+    async def test_the_wishlist(self, make, music: Path):
+        alice = make(SharedDirectoryConfig(music))
+        await alice.client.search.wishlist.add('song')
+        started: list[SearchStarted] = []
+        alice.client.events.on(SearchStarted, started.append)
+
+        await alice.client.start()
+        await eventually(lambda: bool(started))
+
+        assert (started[0].search.query, started[0].search.kind) == ('song', SearchKind.WISHLIST)
+        assert [search.id for search in alice.client.search.active] == [started[0].search.id]
 
     async def test_browsing(self, make, music: Path, tmp_path: Path):
         alice = make(SharedDirectoryConfig(music), extractor=lambda path: AudioAttributes(bitrate=320))

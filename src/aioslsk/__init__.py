@@ -9,6 +9,7 @@ from ._api.chat import Chat
 from ._api.handles import Transfer
 from ._api.interests import Interests
 from ._api.rooms import Rooms
+from ._api.search import Search, Searches, Wishlist
 from ._api.shares import Shares
 from ._api.transfers import Transfers
 from ._api.users import Users
@@ -22,6 +23,8 @@ from ._model.enums import (
     QueueWait,
     RoomLeftReason,
     RoomRole,
+    SearchFinishReason,
+    SearchKind,
     ShareAccess,
     ShareStatus,
     StateReason,
@@ -34,6 +37,7 @@ from ._model.enums import (
 from ._model.interests import Recommendation, Recommendations, SimilarUser
 from ._model.paths import StrPath
 from ._model.rooms import RoomList, RoomMember, RoomSnapshot
+from ._model.search import SearchResult, SearchSnapshot
 from ._model.shares import (
     AudioAttributes,
     DirectoryListing,
@@ -47,7 +51,7 @@ from ._model.shares import (
     ShareStats,
 )
 from ._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnapshot
-from ._model.types import ShareId, TransferId
+from ._model.types import SearchId, ShareId, TransferId
 from ._model.users import PeerAddress, UserInfo, UserInterests, UserSnapshot, UserStats, UserStatusInfo
 from .client import Client
 
@@ -79,7 +83,14 @@ __all__ = [
     'Rooms',
     'ScanIssue',
     'ScanResult',
+    'Search',
+    'SearchFinishReason',
+    'SearchId',
+    'SearchKind',
     'SearchMatches',
+    'SearchResult',
+    'SearchSnapshot',
+    'Searches',
     'ShareAccess',
     'ShareId',
     'ShareScanResult',
@@ -107,4 +118,5 @@ __all__ = [
     'UserStatusInfo',
     'Users',
     'Watch',
+    'Wishlist',
 ]
