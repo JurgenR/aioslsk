@@ -67,8 +67,8 @@ class ScannedFile:
 
     :param folder: the folder inside the share as others see it, empty for the
         share itself
-    :param local_folder: the folder on disk relative to the share, when it is
-        not ``folder`` with the separators of the system
+    :param local_folder: the folder on disk relative to the share, as a path of
+        this system, when it is not ``folder`` with other separators
     :param local_name: the name on disk, when it is not ``name``
     :param modified: nanoseconds since the epoch
     """

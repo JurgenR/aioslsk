@@ -18,6 +18,7 @@ import asyncio
 from collections.abc import Collection
 from dataclasses import dataclass
 import logging
+import os
 from pathlib import Path
 
 from ..._model.config import Config, SharedDirectoryConfig, SharesConfig, UsersConfig
@@ -320,5 +321,7 @@ def _nested(layout: Collection[SharedRoot]) -> set[tuple[Path, Path]]:
 
 
 def _local_path(directory: Path, file: StoredFile) -> Path:
-    folder = file.folder if file.local_folder is None else file.local_folder
-    return directory.joinpath(*folder.split(SEPARATOR), file.name if file.local_name is None else file.local_name)
+    # The local one is a path of this system, where a backslash can be a part of
+    # a name
+    folder = file.folder.replace(SEPARATOR, os.sep) if file.local_folder is None else file.local_folder
+    return directory.joinpath(folder, file.name if file.local_name is None else file.local_name)

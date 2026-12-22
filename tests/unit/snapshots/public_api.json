@@ -127,6 +127,7 @@
     "Config": "class Config(object) init(credentials: 'Credentials', network: 'NetworkConfig' = <factory>, data_dir: 'StrPath | None' = None, transfers: 'TransferConfig' = <factory>, users: 'UsersConfig' = <factory>, rooms: 'RoomsConfig' = <factory>, interests: 'InterestsConfig' = <factory>, shares: 'SharesConfig' = <factory>) -> None",
     "Credentials": "class Credentials(object) init(username: 'str', password: 'str') -> None",
     "DownloadConfig": "class DownloadConfig(object) init(directory: 'StrPath | None' = None, layout: 'str' = '', incomplete_directory: 'StrPath | None' = None, on_exists: 'OnExists' = <OnExists.RENAME: 'rename'>, portable_filenames: 'bool' = True, min_free_space: 'int' = 268435456) -> None",
+    "ExcludeRules": "class ExcludeRules(object) init(hidden: 'bool' = True, names: 'tuple[str, ...]' = ('Thumbs.db', 'desktop.ini'), paths: 'tuple[StrPath, ...]' = ()) -> None",
     "InterestsConfig": "class InterestsConfig(object) init(liked: 'frozenset[str]' = frozenset(), hated: 'frozenset[str]' = frozenset()) -> None",
     "LimitsConfig": "class LimitsConfig(object) init(upload_kbps: 'int' = 0, download_kbps: 'int' = 0) -> None",
     "ListenErrorMode": "enum(ALL, ANY, CLEAR)",
@@ -137,8 +138,8 @@
     "RetryPolicy": "class RetryPolicy(object) init(max_failures_without_progress: 'int | None' = None, initial_backoff: 'timedelta' = datetime.timedelta(seconds=10), max_backoff: 'timedelta' = datetime.timedelta(seconds=600)) -> None",
     "RoomsConfig": "class RoomsConfig(object) init(auto_join: 'tuple[str, ...]' = (), rejoin_on_reconnect: 'bool' = True) -> None",
     "ShareAccess": "enum(EVERYONE, FRIENDS, USERS)",
-    "SharedDirectoryConfig": "class SharedDirectoryConfig(object) init(path: 'StrPath', alias: 'str | None' = None, access: 'ShareAccess' = <ShareAccess.EVERYONE: 'everyone'>, users: 'frozenset[str]' = frozenset()) -> None",
-    "SharesConfig": "class SharesConfig(object) init(directories: 'tuple[SharedDirectoryConfig, ...]' = (), reveal_locked: 'bool' = False) -> None",
+    "SharedDirectoryConfig": "class SharedDirectoryConfig(object) init(path: 'StrPath', alias: 'str | None' = None, access: 'ShareAccess' = <ShareAccess.EVERYONE: 'everyone'>, users: 'frozenset[str]' = frozenset(), exclude: 'tuple[StrPath, ...]' = ()) -> None",
+    "SharesConfig": "class SharesConfig(object) init(directories: 'tuple[SharedDirectoryConfig, ...]' = (), reveal_locked: 'bool' = False, exclude: 'ExcludeRules' = <factory>, follow_symlinks: 'bool' = True) -> None",
     "TransferConfig": "class TransferConfig(object) init(download: 'DownloadConfig' = <factory>, retry: 'RetryPolicy' = <factory>, progress_interval: 'float' = 1.0) -> None",
     "UsersConfig": "class UsersConfig(object) init(friends: 'frozenset[str]' = frozenset(), blocked: 'Mapping[str, BlockFlag]' = <factory>) -> None"
   },

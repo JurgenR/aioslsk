@@ -126,6 +126,8 @@ def test_package_is_typed():
     assert (package / 'py.typed').is_file()
 
 
+NOT_PATHS = {('aioslsk.config.SharesConfig', 'exclude')}
+"""Has the name of a path parameter but holds rules, which check their own paths"""
 PATH_PARAMETERS = {'path', 'paths', 'directory', 'data_dir', 'incomplete_directory', 'exclude'}
 
 
@@ -151,6 +153,9 @@ def test_every_path_parameter_is_annotated_strpath():
         except (TypeError, NameError):
             continue
         for parameter, hint in hints.items():
+            if (qualified_name, parameter) in NOT_PATHS:
+                continue
+
             if parameter in PATH_PARAMETERS and 'StrPath' not in repr(hint) and 'PathLike' not in repr(hint):
                 wrong.append(f"{qualified_name}({parameter}: {hint})")
 

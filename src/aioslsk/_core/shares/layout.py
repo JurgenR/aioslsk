@@ -19,7 +19,7 @@ from pathlib import Path
 from ..._model.config import SharedDirectoryConfig
 from ..._model.errors import ShareError
 
-__all__ = ['SharedRoot', 'login_name', 'plan_layout']
+__all__ = ['SharedRoot', 'login_name', 'plan_layout', 'remote_name']
 
 SEPARATOR: str = '\\'
 REPLACEMENT: str = '_'
@@ -91,7 +91,7 @@ def plan_layout(
     # The parents come before what is in them
     for path in sorted(by_path, key=lambda path: len(path.parts)):
         directory, parent = by_path[path], parents[path]
-        folder = '' if parent is None else SEPARATOR.join(map(_remote_name, path.relative_to(parent).parts))
+        folder = '' if parent is None else SEPARATOR.join(map(remote_name, path.relative_to(parent).parts))
         if directory.alias is not None:
             name = directory.alias
 
@@ -122,13 +122,13 @@ def _parent(path: Path, paths: Collection[Path]) -> Path | None:
     return max(around, key=lambda other: len(other.parts), default=None)
 
 
-def _remote_name(name: str) -> str:
+def remote_name(name: str) -> str:
     """The name of a folder for others, for whom a backslash separates"""
     return name.replace(SEPARATOR, REPLACEMENT)
 
 
 def _default_name(path: Path, login: str | None) -> str:
-    name = _remote_name(path.name).strip()
+    name = remote_name(path.name).strip()
     if not name or (login is not None and name.casefold() == login.casefold()):
         return FALLBACK_NAME
 

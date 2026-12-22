@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
+import sys
 
 import pytest
 import pytest_asyncio
@@ -281,6 +282,24 @@ class TestResolving:
         assert local('Music\\a\\b\\song') == absolute('/srv/Music') / 'a' / 'b' / 'song'
         assert local('Music\\c_d\\e_f') == absolute('/srv/Music') / 'c-d' / 'e-f'
         assert local('Music') is None
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason="a backslash separates there")
+    async def test_a_backslash_in_the_names_on_disk(self, h: Harness):
+        await h.open(shared('/m'))
+        file = ScannedFile('a_b\\c', 'd_e', 10, 1, local_folder='a\\b/c', local_name='d\\e')
+        await h.index.store_files(await h.id_of('/m'), 1, [file])
+
+        located = h.shares.resolve('m\\a_b\\c\\d_e', STRANGER)
+
+        assert located is not None and located.local_path == Path('/m/a\\b/c/d\\e')
+
+    async def test_what_is_not_there(self, h: Harness):
+        await h.open(shared('/srv/Music'))
+        await h.add('/srv/Music', 'song')
+
+        def local(remote_path: str) -> object:
+            return h.shares.resolve(remote_path, STRANGER)
+
         assert local('music\\song') is None
         assert local('Other\\song') is None
 

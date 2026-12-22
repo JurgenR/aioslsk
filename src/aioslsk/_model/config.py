@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import string
 from types import MappingProxyType
+from typing import TypeVar
 
 from .enums import BlockFlag, ListenErrorMode, OnExists, PeerConnectMode, ShareAccess
 from .paths import StrPath, to_path
@@ -21,6 +22,7 @@ __all__ = [
     'Config',
     'Credentials',
     'DownloadConfig',
+    'ExcludeRules',
     'InterestsConfig',
     'LimitsConfig',
     'NetworkConfig',
@@ -32,6 +34,8 @@ __all__ = [
     'TransferConfig',
     'UsersConfig',
 ]
+
+T = TypeVar('T')
 
 DEFAULT_SERVER_HOST: str = 'server.slsknet.org'
 DEFAULT_SERVER_PORT: int = 2416
@@ -45,6 +49,7 @@ DEFAULT_MAX_BACKOFF: timedelta = timedelta(minutes=10)
 DEFAULT_MIN_FREE_SPACE: int = 256 * 2**20
 DEFAULT_PROGRESS_INTERVAL: float = 1.0
 INCOMPLETE_DIRECTORY: str = '.incomplete'
+DEFAULT_EXCLUDED_NAMES: tuple[str, ...] = ('Thumbs.db', 'desktop.ini')
 LAYOUT_FIELDS: frozenset[str] = frozenset({'username', 'parent', 'path'})
 
 
@@ -296,6 +301,46 @@ class InterestsConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class ExcludeRules:
+    """What is not shared in any of the shared directories
+
+    The rules do not look at upper and lower case. In a pattern ``*`` is any
+    text without a ``/``, ``**`` any number of directories, ``?`` one character
+    and ``[abc]`` one of the characters. A directory that is excluded is
+    excluded with everything in it
+
+    :param hidden: files and directories that the system hides: a name that
+        starts with a dot on Linux and macOS, the hidden attribute on Windows
+    :param names: patterns for the name of a file or a directory
+    :param paths: patterns for the whole path inside a shared directory, with
+        ``/`` between the names on every system, or absolute paths, which are
+        held as ``Path`` and are not patterns
+    """
+
+    hidden: bool = True
+    names: tuple[str, ...] = DEFAULT_EXCLUDED_NAMES
+    paths: tuple[StrPath, ...] = ()
+
+    def __post_init__(self) -> None:
+        names = _sequence('names', self.names)
+        for name in names:
+            if not isinstance(name, str) or not name or '/' in name:
+                raise ValueError(f"names has an invalid pattern {name!r}")
+
+        paths: list[StrPath] = []
+        for value in _sequence('paths', self.paths):
+            raw = os.fspath(value)
+            if not isinstance(raw, str) or not raw:
+                raise ValueError(f"paths has an invalid path {value!r}")
+
+            absolute = raw.startswith(('/', '~')) or os.path.isabs(raw)
+            paths.append(to_path(raw, absolute=True) if absolute else raw)
+
+        object.__setattr__(self, 'names', names)
+        object.__setattr__(self, 'paths', tuple(paths))
+
+
+@dataclass(frozen=True, slots=True)
 class SharedDirectoryConfig:
     """A directory that is shared, with everything in it
 
@@ -311,15 +356,24 @@ class SharedDirectoryConfig:
         queued from it fails
     :param access: who can see and download the files
     :param users: the users for ``ShareAccess.USERS``
+    :param exclude: directories inside it that are not shared, held as
+        absolute ``Path``
     """
 
     path: StrPath
     alias: str | None = None
     access: ShareAccess = ShareAccess.EVERYONE
     users: frozenset[str] = frozenset()
+    exclude: tuple[StrPath, ...] = ()
 
     def __post_init__(self) -> None:
         path = to_path(self.path, absolute=True)
+        exclude = tuple(to_path(excluded, absolute=True) for excluded in _sequence('exclude', self.exclude))
+        for excluded in exclude:
+            if excluded == path or not excluded.is_relative_to(path):
+                raise ValueError(f"{excluded} is not inside {path} and cannot be excluded from it")
+
+        object.__setattr__(self, 'exclude', exclude)
         if not _is_unicode(str(path)):
             raise ValueError(f"the path {str(path)!r} is not valid unicode and cannot be shared")
 
@@ -341,10 +395,16 @@ class SharesConfig:
     :param directories: the shared directories
     :param reveal_locked: show the directories that a user has no access to as
         locked, instead of not at all
+    :param exclude: what is not shared in any of the directories
+    :param follow_symlinks: share what symbolic links point to. A link to
+        something in another shared directory is never followed, that has an
+        access of its own
     """
 
     directories: tuple[SharedDirectoryConfig, ...] = ()
     reveal_locked: bool = False
+    exclude: ExcludeRules = field(default_factory=ExcludeRules)
+    follow_symlinks: bool = True
 
     def __post_init__(self) -> None:
         directories = tuple(self.directories)
@@ -366,6 +426,13 @@ class SharesConfig:
                 raise ValueError(f"the alias {directory.alias!r} is used by more than one shared directory")
 
             aliases.add(alias)
+
+
+def _sequence(what: str, values: Iterable[T]) -> tuple[T, ...]:
+    if isinstance(values, (str, os.PathLike)):
+        raise ValueError(f"{what} must be a collection, not a single value")
+
+    return tuple(values)
 
 
 def _is_unicode(text: str) -> bool:
