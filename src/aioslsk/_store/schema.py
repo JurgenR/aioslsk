@@ -4,6 +4,10 @@
 applied. A migration runs in a transaction together with the change of the
 version, so a database is always at a complete version. Migrations are only
 ever added at the end: one that was released is never edited
+
+Nothing of version 2 of the library was released yet, so until then the first
+migration is edited instead. A database that was made before such a change has
+to be deleted
 """
 
 from __future__ import annotations
@@ -34,7 +38,7 @@ INSTALL_ID_ALPHABET: str = string.ascii_lowercase + string.digits
 
 
 def _initial(connection: sqlite3.Connection) -> None:
-    """The first version: the meta table and the transfers
+    """The first version, which creates everything
 
     The identity of the store and of this installation are made here, with the
     database: ``store_id`` tells a handle that it belongs to this database,
@@ -79,10 +83,15 @@ def _initial(connection: sqlite3.Connection) -> None:
             ('install_id', install_id),
         ],
     )
+    _create_shares(connection)
 
 
-def _shared_files(connection: sqlite3.Connection) -> None:
+def _create_shares(connection: sqlite3.Connection) -> None:
     """The shares, their folders and their files
+
+    ``default_name`` is the name of a share that the configuration does not
+    name, ``scanned_with`` tells which rules the last scan had. The index
+    ``files_unread`` finds the files whose attributes were not read yet
 
     The tables of the search terms are not here: which ones there are depends
     on what SQLite can do, so the index makes them when it opens. An id of a
@@ -93,7 +102,10 @@ def _shared_files(connection: sqlite3.Connection) -> None:
         CREATE TABLE shares (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             path TEXT NOT NULL UNIQUE,
-            generation INTEGER NOT NULL DEFAULT 1
+            generation INTEGER NOT NULL DEFAULT 1,
+            default_name TEXT,
+            scanned_at REAL,
+            scanned_with TEXT
         )
         """
     )
@@ -122,21 +134,10 @@ def _shared_files(connection: sqlite3.Connection) -> None:
         )
         """
     )
-
-
-def _default_names(connection: sqlite3.Connection) -> None:
-    """The names of the shares that the configuration does not name"""
-    connection.execute("ALTER TABLE shares ADD COLUMN default_name TEXT")
-
-
-def _scans(connection: sqlite3.Connection) -> None:
-    """When a share was scanned and with which rules, and finding the files that are not read yet"""
-    connection.execute("ALTER TABLE shares ADD COLUMN scanned_at REAL")
-    connection.execute("ALTER TABLE shares ADD COLUMN scanned_with TEXT")
     connection.execute("CREATE INDEX files_unread ON files (id) WHERE attributes IS NULL")
 
 
-MIGRATIONS: tuple[Migration, ...] = (_initial, _shared_files, _default_names, _scans)
+MIGRATIONS: tuple[Migration, ...] = (_initial,)
 """Every migration, the first one creates the database"""
 
 
