@@ -242,11 +242,13 @@ class SharesIndex:
         :return: whether there was enough to do
         """
 
-        def count(connection: sqlite3.Connection) -> tuple[int, int]:
-            return _removed(connection), int(connection.execute("SELECT count(*) FROM files").fetchone()[0])
+        def is_enough(connection: sqlite3.Connection, removed: int) -> bool:
+            files = connection.execute("SELECT count(*) FROM files").fetchone()[0]
+            return removed * TIDY_SHARE >= int(files)
 
-        removed, files = await self._read(count)
-        if not removed or removed * TIDY_SHARE < files:
+        # Counting the files looks at all of them
+        removed = await self._read(_removed)
+        if not removed or not await self._read(partial(is_enough, removed=removed)):
             return False
 
         def tidy(connection: sqlite3.Connection, after: int) -> int | None:
@@ -429,15 +431,17 @@ class SharesIndex:
 
         return ChunkResult(len(added), updated, unchanged, tuple(to_read))
 
-    async def remove_files(self, share_id: int, generation: int, file_ids: Collection[int]) -> int | None:
+    async def remove_files(self, share_id: int, generation: int | None, file_ids: Collection[int]) -> int | None:
         """Forget files of a share, in one transaction
 
+        :param generation: the one that they were found in, ``None`` when they
+            have to go whatever it is now
         :return: how many there were, ``None`` when the share is of another
             generation
         """
 
         def remove(connection: sqlite3.Connection) -> int | None:
-            if _generation(connection, share_id) != generation:
+            if generation is not None and _generation(connection, share_id) != generation:
                 return None
 
             owned = [
@@ -643,21 +647,41 @@ class SharesIndex:
 
         return await self._read(read)
 
-    async def files(self, share_id: int, *, after: int, limit: int, unread: bool = False) -> list[StoredFile]:
+    async def files(self, share_id: int, *, after: int, limit: int) -> list[StoredFile]:
         """A page of the files of a share, in the order of their ids
 
         :param after: the last id of the page before it, 0 for the first page
-        :param unread: only the ones whose attributes were not read
         """
-        condition = "AND f.attributes IS NULL" if unread else ""
 
         def read(connection: sqlite3.Connection) -> list[StoredFile]:
             rows = connection.execute(
                 f"""
                 SELECT {FILE_COLUMNS} FROM files f CROSS JOIN folders d ON d.id = f.folder_id
-                WHERE f.id > ? AND d.share_id = ? {condition} ORDER BY f.id LIMIT ?
+                WHERE f.id > ? AND d.share_id = ? ORDER BY f.id LIMIT ?
                 """,
                 (after, share_id, limit),
+            )
+            return [StoredFile(*row) for row in rows]
+
+        return await self._read(read)
+
+    async def unread_files(self, share_id: int, *, after: StoredFile | None, limit: int) -> list[StoredFile]:
+        """A page of the files of a share whose attributes were not read, a
+        folder at a time
+
+        :param after: the last file of the page before it
+        """
+        folder, name = ('', '') if after is None else (after.folder, after.name)
+
+        def read(connection: sqlite3.Connection) -> list[StoredFile]:
+            rows = connection.execute(
+                f"""
+                SELECT {FILE_COLUMNS} FROM folders d CROSS JOIN files f ON f.folder_id = d.id
+                WHERE d.share_id = ?1 AND d.remote_path >= ?2 AND f.attributes IS NULL
+                AND (d.remote_path > ?2 OR f.name > ?3)
+                ORDER BY d.remote_path, f.name LIMIT ?4
+                """,
+                (share_id, folder, name, limit),
             )
             return [StoredFile(*row) for row in rows]
 

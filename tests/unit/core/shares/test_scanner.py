@@ -71,16 +71,27 @@ class Harness:
         self.extractor = Extractor()
         self.events: list[Event] = []
         self.changes = 0
+        self.reads = 0
         self.scope = scope
         self.scanner = self.make()
 
     def make(self) -> Scanner:
         return Scanner(
-            self.index, lambda: self.targets, self.extractor, self.count, self.events.append, self.scope, self.clock
+            self.index,
+            lambda: self.targets,
+            self.extractor,
+            self.count,
+            self.read,
+            self.events.append,
+            self.scope,
+            self.clock,
         )
 
     async def count(self) -> None:
         self.changes += 1
+
+    def read(self) -> None:
+        self.reads += 1
 
     async def share(self, name: str, **fields) -> int:
         path = self.root / name
@@ -141,7 +152,9 @@ class TestScanning:
         assert (result.metadata_read, result.metadata_failed, result.excluded, result.cancelled) == (2, 1, 1, False)
         assert (await h.index.shares())[0].scanned_at == h.clock.time()
         # For the files, and for what was read of them
-        assert h.changes == 2
+        # The attributes are not counted
+        assert h.changes == 1
+        assert h.reads >= 1
 
     async def test_only_what_changed_is_read_again(self, h: Harness, music: int):
         for name in ('same', 'bigger', 'newer', 'gone', 'a/gone', 'b/c/gone', 'same.txt', 'same.bad'):
@@ -512,6 +525,142 @@ class TestCancelling:
 
         assert running.result().cancelled and waiting.result().cancelled
         await scanner.close()
+
+
+class TestStages:
+    """The files of all shares are known before any attribute is read"""
+
+    async def test_the_last_share_does_not_wait_for_the_attributes_of_the_first(self, h: Harness, music: int):
+        photos = await h.share('photos')
+        h.write('music/a')
+        h.write('photos/b')
+        gate = Gate()
+        h.extractor.before = gate
+        statuses: list[frozenset[int]] = []
+        h.scanner.set_status_listener(lambda: statuses.append(h.scanner.scanning))
+
+        running = asyncio.ensure_future(h.scanner.scan())
+        await eventually(gate.reached.is_set)
+
+        assert await h.files(photos) == {'b': None}
+        assert h.changes == 2
+        assert h.scanner.scanning == {music, photos}
+        h.extractor.before = lambda path: None
+        gate.release.set()
+        result = await running
+
+        assert [share.status for share in result.shares] == [ShareStatus.READY] * 2
+        assert result.metadata_read == 2
+        assert await h.files(photos) == {'b': 1}
+        assert statuses[-2:] == [{photos}, frozenset()]
+
+    async def test_one_that_is_not_there_is_done_at_once(self, h: Harness, music: int):
+        photos = await h.share('photos')
+        (h.root / 'photos').rmdir()
+        h.write('music/a')
+        gate = Gate()
+        h.extractor.before = gate
+
+        running = asyncio.ensure_future(h.scanner.scan())
+        await eventually(gate.reached.is_set)
+        assert h.scanner.scanning == {music}
+        assert h.scanner.error(photos) is not None
+        gate.release.set()
+
+        assert [share.status for share in (await running).shares] == [ShareStatus.READY, ShareStatus.UNAVAILABLE]
+
+    async def test_stopping_between_the_stages(self, h: Harness, music: int):
+        photos = await h.share('photos')
+        h.write('music/a')
+        h.write('photos/b')
+        gate = Gate()
+        h.extractor.before = gate
+        running = asyncio.ensure_future(h.scanner.scan())
+        await eventually(gate.reached.is_set)
+        cancelling = asyncio.ensure_future(h.scanner.cancel())
+        await let_the_loop_run()
+        h.extractor.before = lambda path: None
+        gate.release.set()
+        await cancelling
+
+        assert (await running).cancelled
+        assert h.scanner.scanning == frozenset()
+        assert (await h.scanner.scan()).metadata_read >= 1
+        assert (await h.files(music), await h.files(photos)) == ({'a': 1}, {'b': 1})
+
+    async def test_a_share_that_changes_while_it_waits_for_the_second(self, h: Harness, music: int):
+        photos = await h.share('photos')
+        h.write('music/a')
+        h.write('photos/b')
+        h.write('photos/secret/c')
+        gate = Gate()
+        h.extractor.before = gate
+        running = asyncio.ensure_future(h.scanner.scan())
+        await eventually(gate.reached.is_set)
+
+        h.targets[photos] = replace(h.targets[photos], exclude=(h.root / 'photos' / 'secret',))
+        await h.index.next_generation(photos)
+        h.extractor.before = lambda path: None
+        gate.release.set()
+
+        assert [share.status for share in (await running).shares] == [ShareStatus.READY] * 2
+        assert await h.files(photos) == {'b': 1}
+
+
+class TestStoppedWhileStoring:
+    """The writer does what it was given, also when the scan is cancelled"""
+
+    @pytest.mark.parametrize('step', ['store_files', 'remove_files', 'store_attributes'])
+    async def test_what_is_stored_is_counted(
+        self, h: Harness, music: int, step: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        path = h.write('music/a')
+        await h.index.use_extractor(h.extractor.version)
+        if step == 'remove_files':
+            await h.scanner.scan()
+            path.unlink()
+
+        h.changes = h.reads = 0
+        original, stored, release = getattr(h.index, step), asyncio.Event(), asyncio.Event()
+
+        async def held(*args):
+            result = await original(*args)
+            stored.set()
+            await release.wait()
+            return result
+
+        monkeypatch.setattr(h.index, step, held)
+        running = asyncio.ensure_future(h.scanner.scan())
+        await stored.wait()
+        cancelling = asyncio.ensure_future(h.scanner.cancel())
+        await let_the_loop_run()
+        assert not cancelling.done()
+        release.set()
+        await cancelling
+
+        result = await running
+        share = result.shares[0]
+        assert result.cancelled
+        match step:
+            case 'store_files':
+                assert (share.added, h.changes, h.reads) == (1, 1, 0)
+
+            case 'remove_files':
+                assert (share.removed, h.changes, h.reads) == (1, 1, 0)
+
+            case _:
+                assert (result.metadata_read, h.changes, h.reads) == (1, 1, 1)
+
+    async def test_the_database_stays_open_for_it(self, h: Harness, music: int):
+        h.write('music/a')
+        gate = Gate()
+        h.extractor.before = gate
+        running = asyncio.ensure_future(h.scanner.scan())
+        await eventually(gate.reached.is_set)
+
+        assert h.scanner._worker is not None and h.scope._is_owning(h.scanner._worker)
+        gate.release.set()
+        await running
 
 
 class TestChanges:

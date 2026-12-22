@@ -1,6 +1,7 @@
 """Answering the searches of others, with the real index"""
 
 import asyncio
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import replace
 
@@ -40,6 +41,10 @@ class Peers:
         self.gate = asyncio.Event()
         self.gate.set()
         self.connecting = 0
+        self.turn = asyncio.Event()
+        """Set when nothing else is sent over the connections"""
+        self.turn.set()
+        self.waiting = 0
 
     async def get(self, username: str):
         self.connecting += 1
@@ -63,8 +68,19 @@ class Connection:
         self.peers = peers
         self.username = username
 
-    async def send_serialized(self, data: bytes) -> None:
+    async def send_serialized(self, data: bytes, *, valid: Callable[[], bool]) -> bool:
+        self.peers.waiting += 1
+        try:
+            await self.peers.turn.wait()
+
+        finally:
+            self.peers.waiting -= 1
+
+        if not valid():
+            return False
+
         self.peers.sent.append((self.username, m.PeerSearchReply.Request.deserialize(0, data)))
+        return True
 
 
 class Searched:
@@ -178,6 +194,7 @@ class TestAnswering:
         await s.h.settle()
 
         assert [username for username, _ in s.peers.sent] == [FRIEND]
+        assert (s.count(SearchOutcome.ANSWERED), s.count(SearchOutcome.NOT_SENT)) == (1, 1)
 
     async def test_a_search_that_fails_does_not_stop_the_next(self, s: Searched, monkeypatch: pytest.MonkeyPatch):
         await s.h.open(shared('/Music'))
@@ -222,15 +239,172 @@ class TestAnswering:
         for ticket in range(30):
             s.search('song', ticket)
 
-        while s.count(SearchOutcome.ANSWERED) < 30:
+        while len(s.events) < 30:
             await asyncio.sleep(0)
 
         assert s.peers.connecting <= 5
+        assert s.count(SearchOutcome.ANSWERED) == 0
         await s.clock.advance(3600)
         s.peers.gate.set()
         await s.h.settle()
 
         assert sorted(reply.ticket for _, reply in s.peers.sent) == list(range(30))
+
+    async def test_no_more_searches_than_can_be_answered(self, s: Searched, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(responder, 'MAX_WAITING', 3)
+        await s.h.open(shared('/Music'))
+        await s.h.add('/Music', 'song')
+        s.responder._answering = asyncio.Semaphore(2)
+        s.peers.gate.clear()
+        for ticket in range(10):
+            s.search('song', ticket)
+            while len(s.events) < min(ticket + 1, 2):
+                await asyncio.sleep(0)
+
+        # Two on their way and three that wait
+        assert len(s.events) == 2
+        assert s.count(SearchOutcome.FULL) == 5
+        assert len(s.responder._seen) == 5
+        s.peers.gate.set()
+        await s.h.settle()
+
+        assert sorted(reply.ticket for _, reply in s.peers.sent) == list(range(5))
+        assert not s.responder._answering.locked()
+
+
+@pytest.fixture(params=['connecting', 'sending'])
+def hold(request: pytest.FixtureRequest, s: Searched):
+    """Holds an answer at a place where it can wait for minutes"""
+    gate = s.peers.gate if request.param == 'connecting' else s.peers.turn
+
+    async def reached() -> None:
+        while not (s.peers.connecting or s.peers.waiting):
+            await asyncio.sleep(0)
+
+    gate.clear()
+    return gate, reached
+
+
+class TestChangesBeforeItIsSent:
+    """What is sent is what the user may see at that moment"""
+
+    async def test_a_directory_that_becomes_private(self, s: Searched, hold):
+        gate, reached = hold
+        await s.h.open(shared('/Music'))
+        await s.h.add('/Music', 'private\\song', 'public\\song')
+        s.search('song')
+        await reached()
+
+        s.h.change(shared('/Music'), shared('/Music/private', access=ShareAccess.FRIENDS))
+        await s.h.shares.updated()
+        assert not s.h.finds('Music\\private\\song')
+        gate.set()
+        await s.h.settle()
+
+        assert s.files == ['Music\\public\\song']
+
+    async def test_a_private_directory_that_is_only_shown(self, s: Searched, hold):
+        gate, reached = hold
+        await s.h.open(shared('/Music'), reveal_locked=True)
+        await s.h.add('/Music', 'private\\song', 'public\\song')
+        s.search('song')
+        await reached()
+
+        private = shared('/Music/private', access=ShareAccess.FRIENDS)
+        s.h.change(shared('/Music'), private, reveal_locked=True)
+        await s.h.shares.updated()
+        await s.h.add('/Music/private', 'song')
+        gate.set()
+        await s.h.settle()
+
+        assert s.files == ['Music\\public\\song']
+        assert [f.filename for f in s.peers.sent[0][1].locked_results] == ['Music\\private\\song']
+
+    async def test_another_alias(self, s: Searched, hold):
+        gate, reached = hold
+        await s.h.open(shared('/Music'))
+        await s.h.add('/Music', 'song')
+        s.search('song')
+        await reached()
+
+        s.h.change(shared('/Music', alias='Other'))
+        gate.set()
+        await s.h.settle()
+
+        assert s.files == ['Other\\song']
+
+    async def test_a_friend_who_is_removed(self, s: Searched, hold):
+        gate, reached = hold
+        await s.h.open(shared('/Music', access=ShareAccess.FRIENDS))
+        await s.h.add('/Music', 'song')
+        s.search('song', username=FRIEND)
+        await reached()
+
+        s.h.apply(replace(s.h.config, users=UsersConfig()))
+        gate.set()
+        await s.h.settle()
+
+        assert s.peers.sent == []
+        assert s.count(SearchOutcome.NOT_SENT) == 1
+
+    async def test_phrases_that_the_server_excludes_now(self, s: Searched, hold):
+        gate, reached = hold
+        await s.h.open(shared('/Music'))
+        await s.h.add('/Music', 'bad song', 'good song')
+        s.search('song')
+        await reached()
+
+        await s.wire.receive(m.ExcludedSearchPhrases.Response(['bad']))
+        gate.set()
+        await s.h.settle()
+
+        assert s.files == ['Music\\good song']
+
+    @pytest.mark.parametrize('again', [False, True])
+    async def test_the_end_of_the_session(self, s: Searched, hold, again: bool):
+        gate, reached = hold
+        await s.h.open(shared('/Music'))
+        await s.h.add('/Music', 'song')
+        s.search('song')
+        await reached()
+
+        s.responder.session_ended()
+        if again:
+            s.responder.session_started(INFO)
+
+        gate.set()
+        await s.h.settle()
+
+        assert s.peers.sent == []
+
+    async def test_a_scan_does_not_matter(self, s: Searched, hold):
+        gate, reached = hold
+        await s.h.open(shared('/Music'))
+        await s.h.add('/Music', 'song')
+        s.search('song')
+        await reached()
+
+        await s.h.add('/Music', 'another song')
+        gate.set()
+        await s.h.settle()
+
+        assert s.files == ['Music\\song']
+
+    async def test_the_end_of_the_session_during_the_search(self, s: Searched, monkeypatch: pytest.MonkeyPatch):
+        await s.h.open(shared('/Music'))
+        await s.h.add('/Music', 'song')
+        find = s.h.shares.find_files
+
+        async def ending(*args, **kwargs):
+            found = await find(*args, **kwargs)
+            s.responder.session_ended()
+            return found
+
+        monkeypatch.setattr(s.h.shares, 'find_files', ending)
+        s.search('song')
+        await s.h.settle()
+
+        assert (s.peers.sent, s.events) == ([], [])
 
 
 class TestTakingIn:

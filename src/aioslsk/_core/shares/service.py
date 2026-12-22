@@ -10,6 +10,10 @@ removed is gone at once
 When a directory inside a shared one gets its own entry, the files that the
 outer one has of it are taken out of the index. Until that is done nobody sees
 the outer one: its access would be used for files that have another one
+
+What new rules exclude is taken out of the index right away, a scan can be busy
+for hours with other shares. Only the scan knows where links lead, so what is
+excluded because of that stays until then
 """
 
 from __future__ import annotations
@@ -37,19 +41,21 @@ from ..._store.search_query import SearchQuery
 from ..._store.shares_index import ShareCounts, SharesIndex, StoredFile
 from ..._util.config_view import ConfigView
 from ..._util.coalescer import Coalescer
-from ..._util.tasks import TaskScope, run_uninterruptible
+from ..._util.tasks import TaskScope, run_to_completion, run_uninterruptible
 from ...protocol import messages as m
 from ..ask import ServerSender, send_if_connected
 from ..session import SessionInfo
 from .replies import (
     FoundFile,
+    FoundFiles,
+    Reply,
     ReplyCache,
     UploadLoad,
     encode_directory_reply,
     encode_search_reply,
     encode_shares_reply,
 )
-from .scanner import ScanTarget
+from .scanner import CHECK_FILES, STORE_FILES, ScanTarget, excluded_files
 from .layout import SEPARATOR, SharedRoot, extension_of, local_path, login_name, plan_layout
 from .metadata import decode_attributes
 
@@ -123,6 +129,8 @@ class Shares:
         self._making: Coalescer[tuple[VisibleShares, int], bytes] = Coalescer(scope)
         self._targets: dict[int, ScanTarget] = {}
         """How the shares were to be scanned when they were last told"""
+        self._unchecked: set[int] = set()
+        """The shares that can have files that the rules exclude"""
         self._on_rescan: Callable[[frozenset[int]], None] = lambda share_ids: None
         self._on_update: Callable[[], None] = lambda: None
 
@@ -131,6 +139,10 @@ class Shares:
         self._announced: m.SharedFoldersFiles.Request | None = None
         """What the server was told in this session"""
         self._revision: int = 0
+        self._rules: int = 0
+        """Goes up when the configuration of the shares changes. What was read
+        before that can belong to another share now
+        """
         self._stale: bool = False
         """The index is behind the configuration"""
         self._updating: asyncio.Lock = asyncio.Lock()
@@ -143,8 +155,8 @@ class Shares:
 
     @property
     def revision(self) -> int:
-        """Goes up when it changes what somebody sees. A reply that was made for
-        another revision must not be sent
+        """Goes up when something that others see changes, also the files. A
+        reply of another revision is not used again
         """
         return self._revision
 
@@ -230,11 +242,14 @@ class Shares:
             await self._bring_up()
 
         self._targets = self.scan_targets()
+        rules = {share.id: share.scanned_with for share in stored}
+        self._unchecked = {
+            share_id for share_id, target in self._targets.items() if rules.get(share_id) != target.fingerprint
+        }
         self._update()
         if not complete:
-            self._scope.spawn(self._index.rebuild(), name='rebuild the search terms')
+            self._scope.spawn(self._index.rebuild(), name='rebuild the search terms', owning=True)
 
-        rules = {share.id: share.scanned_with for share in stored}
         return frozenset(
             share_id
             for share_id, target in self._targets.items()
@@ -281,6 +296,7 @@ class Shares:
 
     def _plan(self, directories: Collection[SharedDirectoryConfig]) -> None:
         self._layout = plan_layout(directories, self._names, self._login)
+        self._rules += 1
         paths = {root.path for root in self._layout}
         # Kept when it is not in use: the directory gets it again when its
         # alias goes
@@ -294,7 +310,7 @@ class Shares:
     def _update(self) -> None:
         self._stale = True
         if self._worker is None:
-            self._worker = self._scope.spawn(self._work(), name='update the shares')
+            self._worker = self._scope.spawn(self._work(), name='update the shares', owning=True)
 
     async def _work(self) -> None:
         try:
@@ -304,6 +320,7 @@ class Shares:
                     await self._bring_up()
                     await self._tell_what_to_scan()
                     self._on_update()
+                    await self._apply_rules()
                     await self._clean_up()
 
         finally:
@@ -346,9 +363,49 @@ class Shares:
             # What a scan that is running found before the change is dropped
             await self._index.next_generation(share_id)
 
+        self._unchecked.update(
+            share_id
+            for share_id in changed
+            if (known := self._targets.get(share_id)) is None or known.excludes != targets[share_id].excludes
+        )
         self._targets = targets
         if changed:
             self._on_rescan(changed)
+
+    async def _apply_rules(self) -> None:
+        """Take out what the rules exclude, by the paths in the index"""
+        for share_id, target in self._targets.items():
+            if share_id in self._unchecked and not await self._apply_rules_to(share_id, target):
+                return
+
+        self._unchecked.clear()
+
+    async def _apply_rules_to(self, share_id: int, target: ScanTarget) -> bool:
+        """:return: whether it got to the end, and the configuration did not
+        change again
+        """
+        exclusions = await run_uninterruptible(None, target.exclusions)
+        after = 0
+        removed = 0
+        try:
+            while files := await self._index.files(share_id, after=after, limit=CHECK_FILES):
+                after = files[-1].id
+                excluded = await run_uninterruptible(None, excluded_files, exclusions, target.path, files)
+                if self._stale:
+                    return False
+
+                for start in range(0, len(excluded), STORE_FILES):
+                    chunk = excluded[start : start + STORE_FILES]
+                    removed += await self._index.remove_files(share_id, None, chunk) or 0
+
+        finally:
+            if removed:
+                # What was read before this can have them
+                self._rules += 1
+                await run_to_completion(self.refresh_counts())
+
+        self._unchecked.discard(share_id)
+        return True
 
     async def _clean_up(self) -> None:
         """Take the directories out of the index that are not shared any more"""
@@ -362,6 +419,10 @@ class Shares:
         self._counts = await self._index.counts()
         self._revision += 1
         self._announce()
+
+    def attributes_changed(self) -> None:
+        """Something else is known about the files, but they are the same"""
+        self._revision += 1
 
     # Who may see what
 
@@ -448,45 +509,57 @@ class Shares:
 
     # What peers are answered
 
-    async def shares_reply(self, username: str) -> bytes | None:
+    async def shares_reply(self, username: str) -> Reply | None:
         """The message with everything that a user sees, ``None`` when they are
-        blocked. It is valid when this returns, and has to be sent at once
+        blocked
 
         :raise StoreError: the database failed
         """
         while not self._is_blocked(username):
-            layout, visible, revision = self._layout, self.visible(username), self._revision
-            reply = self.replies.get(visible, revision)
-            if reply is None:
-                prefixes = {self._ids[root.path]: root.prefix for root in layout if root.path in self._ids}
+            rules, visible, revision = self._rules, self.visible(username), self._revision
+            data = self.replies.get(visible, revision)
+            if data is None:
+                prefixes = {self._ids[root.path]: root.prefix for root in self._layout if root.path in self._ids}
                 make = partial(self._make_reply, prefixes, visible, revision)
-                reply = await self._making.run((visible, revision), make)
+                data = await self._making.run((visible, revision), make)
 
-            # Who may see what can have changed while it was made
-            if self._layout is layout and self.visible(username) == visible:
-                return None if self._is_blocked(username) else reply
+            # Files that came or went while it was made do not matter
+            reply = self._reply(username, data, rules, visible)
+            if reply.is_current():
+                return reply
 
         return None
 
     async def _make_reply(self, prefixes: dict[int, str], visible: VisibleShares, revision: int) -> bytes:
         reply = await encode_shares_reply(self._index, prefixes, visible.open, visible.locked)
-        self.replies.put(visible, revision, reply)
+        if revision == self._revision:
+            self.replies.put(visible, revision, reply)
+
         return reply
 
-    async def directory_reply(self, username: str, ticket: int, directory: str) -> bytes | None:
+    async def directory_reply(self, username: str, ticket: int, directory: str) -> Reply | None:
         """The message with the files in a directory, ``None`` when the user is
-        blocked. It is valid when this returns, and has to be sent at once
+        blocked
 
         :raise StoreError: the database failed
         """
         while not self._is_blocked(username):
-            layout, visible = self._layout, self.visible(username)
+            rules, visible = self._rules, self.visible(username)
             _, files = await self._files_in(directory.rstrip(SEPARATOR), visible)
-            reply = await run_uninterruptible(None, encode_directory_reply, ticket, directory, files)
-            if self._layout is layout and self.visible(username) == visible:
-                return None if self._is_blocked(username) else reply
+            data = await run_uninterruptible(None, encode_directory_reply, ticket, directory, files)
+            reply = self._reply(username, data, rules, visible)
+            if reply.is_current():
+                return reply
 
         return None
+
+    def _reply(self, username: str, data: bytes, rules: int, visible: VisibleShares) -> Reply:
+        """A message that was made for what a user saw"""
+
+        def is_current() -> bool:
+            return self._rules == rules and self.visible(username) == visible and not self._is_blocked(username)
+
+        return Reply(data, is_current)
 
     def _is_blocked(self, username: str) -> bool:
         return BlockFlag.SHARES in self._users().blocked.get(username, BlockFlag.NONE)
@@ -497,7 +570,7 @@ class Shares:
         :param visible: what whoever asks may see
         :param limit: how many files to give at most, with the locked ones
         """
-        found = await self.find_files(SearchQuery.parse(query), visible, limit)
+        found = (await self.find_files(SearchQuery.parse(query), visible, limit)).files
         return SearchMatches(
             tuple(_remote_file(item.prefix, item.file) for item in found if item.file.share_id in visible.open),
             tuple(_remote_file(item.prefix, item.file) for item in found if item.file.share_id in visible.locked),
@@ -505,7 +578,7 @@ class Shares:
 
     async def find_files(
         self, query: SearchQuery, visible: VisibleShares, limit: int, phrases: Collection[str] = ()
-    ) -> list[FoundFile]:
+    ) -> FoundFiles:
         """The files that match a query, in no order
 
         :param phrases: a file with one of these in its path is left out,
@@ -513,6 +586,7 @@ class Shares:
         :raise StoreError: the database failed
         """
         # Taken before the search, another configuration can move them
+        rules = self._rules
         prefixes = {self._ids[root.path]: root.prefix for root in self._layout if root.path in self._ids}
         unwanted = [phrase.casefold() for phrase in phrases if phrase]
 
@@ -527,25 +601,31 @@ class Shares:
             budget=self._search().candidate_budget,
             accept=accept if unwanted else None,
         )
-        return [FoundFile(prefixes[file.share_id], file) for file in found]
+        return FoundFiles(tuple(FoundFile(prefixes[file.share_id], file) for file in found), rules)
+
+    def is_current(self, found: FoundFiles) -> bool:
+        """Whether the shares are still the ones of when a search was done. If
+        not, a file can have another place, another share with its own access,
+        or not be shared any more
+        """
+        return found.rules == self._rules
 
     async def search_reply(
-        self, username: str, found: Collection[FoundFile], own_name: str, ticket: int, load: UploadLoad
-    ) -> bytes | None:
+        self, username: str, found: FoundFiles, own_name: str, ticket: int, load: UploadLoad
+    ) -> Reply | None:
         """The message with what a search found, as far as the user may see it
-        now. ``None`` when nothing is left. It is valid when this returns, and
-        has to be sent at once
-        """
-        while True:
-            visible = self.visible(username)
-            files = [item for item in found if item.file.share_id in visible.open]
-            locked = [item for item in found if item.file.share_id in visible.locked]
-            if not files and not locked:
-                return None
+        now. ``None`` when nothing is left
 
-            reply = await run_uninterruptible(None, encode_search_reply, own_name, ticket, load, files, locked)
-            if self.visible(username) == visible:
-                return reply
+        :param found: has to be current
+        """
+        visible = self.visible(username)
+        files = [item for item in found.files if item.file.share_id in visible.open]
+        locked = [item for item in found.files if item.file.share_id in visible.locked]
+        if not files and not locked:
+            return None
+
+        data = await run_uninterruptible(None, encode_search_reply, own_name, ticket, load, files, locked)
+        return self._reply(username, data, found.rules, visible)
 
     def _root_of(self, remote_path: str) -> SharedRoot | None:
         # The deepest one: a directory inside a shared one has its own access

@@ -508,6 +508,76 @@ def _stored(name: str) -> str:
     return f'{folder}\\{file}' if folder else file
 
 
+class TestUnreadFiles:
+    @staticmethod
+    async def pages(index: SharesIndex, share: int, limit: int) -> list[list[str]]:
+        pages = []
+        after = None
+        while files := await index.unread_files(share, after=after, limit=limit):
+            pages.append([file.path for file in files])
+            after = files[-1]
+
+        return pages
+
+    async def test_a_page_at_a_time(self, index: SharesIndex, share: int):
+        other = await index.add_share('/other')
+        await store(index, other, 'a\\1', 'z')
+        ids = await store(index, share, 'b\\2', 'root', 'a\\1', 'b\\1', 'a\\c\\1', 'a\\2')
+        read = [FileAttributes(ids['a\\2'], 10, 1, b'')]
+        assert await index.store_attributes(share, 1, read) is not None
+
+        everything = ['root', 'a\\1', 'a\\c\\1', 'b\\1', 'b\\2']
+        for limit in (1, 2, 100):
+            pages = await self.pages(index, share, limit)
+            assert [path for page in pages for path in page] == everything
+            assert all(len(page) <= limit for page in pages)
+
+    async def test_it_goes_on_when_what_it_gave_is_read_or_gone(self, index: SharesIndex, share: int):
+        ids = await store(index, share, 'a\\1', 'a\\2', 'b\\1')
+        (first,) = await index.unread_files(share, after=None, limit=1)
+        await index.remove_files(share, 1, [ids['a\\1']])
+
+        following = await index.unread_files(share, after=first, limit=5)
+
+        assert [file.path for file in following] == ['a\\2', 'b\\1']
+
+    async def test_only_the_share_is_looked_at(self, database: Database, index: SharesIndex, share: int):
+        """Neither the files of others nor the ones that were read, and nothing
+        is sorted
+        """
+        plans: list[str] = []
+
+        original = database.read_listing
+
+        async def traced(fn):
+            def run(connection: sqlite3.Connection):
+                statements: list[str] = []
+                connection.set_trace_callback(statements.append)
+                try:
+                    result = fn(connection)
+
+                finally:
+                    connection.set_trace_callback(None)
+
+                for statement in statements:
+                    plans.extend(row[3] for row in connection.execute(f"EXPLAIN QUERY PLAN {statement}"))
+
+                return result
+
+            return await original(run)
+
+        database.read_listing = traced  # type: ignore[method-assign]
+        try:
+            await index.unread_files(share, after=None, limit=5)
+
+        finally:
+            database.read_listing = original  # type: ignore[method-assign]
+
+        assert len(plans) == 2, plans
+        assert 'share_id=?' in plans[0]
+        assert 'files_unread' in plans[1]
+
+
 class TestTidying:
     async def test_terms_without_files_do_not_count_for_a_wildcard(
         self, database: Database, index: SharesIndex, share: int, monkeypatch: pytest.MonkeyPatch

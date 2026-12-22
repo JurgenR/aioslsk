@@ -134,7 +134,7 @@ def _create_shares(connection: sqlite3.Connection) -> None:
         )
         """
     )
-    connection.execute("CREATE INDEX files_unread ON files (id) WHERE attributes IS NULL")
+    connection.execute("CREATE INDEX files_unread ON files (folder_id, name) WHERE attributes IS NULL")
 
 
 MIGRATIONS: tuple[Migration, ...] = (_initial,)

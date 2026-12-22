@@ -505,6 +505,31 @@ class TestWholeWrites:
         assert conn.buffered == 0
         await conn.close()
 
+    async def test_one_that_is_not_valid_when_its_turn_comes(
+        self, conn: MessageConnection, writer: WholeWrites, clock: ManualClock
+    ):
+        asked: list[bool] = []
+
+        def valid() -> bool:
+            asked.append(True)
+            return False
+
+        first = asyncio.ensure_future(conn.send_serialized(self.DATA))
+        await let_the_loop_run()
+        second = asyncio.ensure_future(conn.send_serialized(self.DATA, valid=valid))
+        await let_the_loop_run()
+        assert not asked
+
+        while not first.done():
+            writer.take(10**9)
+            await let_the_loop_run()
+
+        assert (await first, await second) == (True, False)
+        conn.send_nowait(self.SMALL[0])
+        writer.take(10**9)
+        assert writer.received == self.DATA + self.SMALL[0].serialize()
+        await conn.close()
+
     async def test_what_comes_meanwhile_goes_after_it(
         self, conn: MessageConnection, writer: WholeWrites, clock: ManualClock
     ):
