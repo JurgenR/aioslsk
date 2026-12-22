@@ -1,6 +1,7 @@
 """The index of the shared files, with each layout of the search terms"""
 
 from collections.abc import AsyncIterator, Collection
+import itertools
 from pathlib import Path
 import re
 import sqlite3
@@ -72,7 +73,8 @@ async def terms_of(database: Database, layout: Postings, term: str) -> set[int]:
     query = postings.SearchPlan((term,), (), ())
 
     def read(connection: sqlite3.Connection) -> set[int]:
-        candidates = layout.candidates(connection, query)
+        shares = tuple(row[0] for row in connection.execute("SELECT id FROM shares"))
+        candidates = layout.candidates(connection, query, postings.Scope(shares))
         return set() if candidates is None else {row[0] for row in connection.execute(*candidates)}
 
     return await database.read_search(read)
@@ -578,6 +580,50 @@ class TestUnreadFiles:
         assert 'files_unread' in plans[1]
 
 
+class TestSharesOfASearch:
+    """Which files are looked at depends on the shares"""
+
+    @pytest.mark.parametrize('counted', [True, False])
+    @pytest.mark.parametrize('query', ['song', 'song x', 'song -y', '*g', '*g x', 'song *y'])
+    async def test_every_choice_of_shares(
+        self, index: SharesIndex, monkeypatch: pytest.MonkeyPatch, query: str, counted: bool
+    ):
+        # The wildcards stand for too many words, or not
+        monkeypatch.setattr(postings, 'MAX_EXPANSION', 2)
+        shares = [await index.add_share(f'/{n}') for n in range(3)]
+        for share, files in zip(shares, (1, 3, 9), strict=True):
+            names = [f'{share}\\{n} song {letter} {n}g' for n in range(files) for letter in 'xy']
+            await store(index, share, *names)
+
+        if counted:
+            await index.counts()
+
+        everything = await search(index, query, shares)
+        assert everything
+        for size in (1, 2):
+            for some in itertools.combinations(shares, size):
+                expected = [path for path in everything if int(path.partition('\\')[0]) in some]
+                assert await search(index, query, some) == expected, some
+
+    @pytest.mark.parametrize('query', ['song', 'song mp3', '*g', '*g mp3', 'song -other', '*x', '*x -other'])
+    @pytest.mark.parametrize('place', ['before', 'after'])
+    async def test_files_of_other_shares_are_not_gone_through(
+        self, index: SharesIndex, monkeypatch: pytest.MonkeyPatch, query: str, place: str
+    ):
+        shares = [await index.add_share('/a'), await index.add_share('/b')]
+        small, large = shares if place == 'after' else reversed(shares)
+        for share, files in sorted([(small, 5), (large, 5000)]):
+            await store(index, share, *(f'{n // 100}\\{n}x song.mp3' for n in range(files)))
+
+        await index.counts()
+        # One of the wildcards stands for too many words
+        monkeypatch.setattr(postings, 'MAX_EXPANSION', 3)
+        # Far too few to look at each of the files
+        monkeypatch.setattr(shares_index, 'MAX_SEARCH_STEPS', 2000)
+
+        assert len(await search(index, query, {small})) == 5
+
+
 class TestTidying:
     async def test_terms_without_files_do_not_count_for_a_wildcard(
         self, database: Database, index: SharesIndex, share: int, monkeypatch: pytest.MonkeyPatch
@@ -639,6 +685,18 @@ class TestRebuilding:
 
         assert await search(again, 'song', {share}) == sorted(ids)
         assert await SharesIndex(database, layout=layout).open()
+
+    async def test_another_version_of_the_layout(
+        self, database: Database, index: SharesIndex, share: int, layout: Postings, monkeypatch: pytest.MonkeyPatch
+    ):
+        await store(index, share, 'song')
+        monkeypatch.setattr(shares_index, 'LAYOUT_VERSION', 99)
+        again = SharesIndex(database, layout=layout)
+
+        assert not await again.open()
+        await again.rebuild()
+
+        assert await search(again, 'song', {share}) == ['song']
 
     async def test_it_goes_on_where_it_was_while_files_change(
         self, database: Database, index: SharesIndex, share: int, layout: Postings, monkeypatch: pytest.MonkeyPatch

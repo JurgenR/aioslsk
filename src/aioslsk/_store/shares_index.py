@@ -26,7 +26,16 @@ import sqlite3
 from typing import TypeVar
 
 from .db import Database, store_error
-from .postings import LAYOUTS, Postings, add_terms, best_layout, create_vocabulary, remove_unused_terms
+from .postings import (
+    LAYOUT_VERSION,
+    LAYOUTS,
+    Postings,
+    Scope,
+    add_terms,
+    best_layout,
+    create_vocabulary,
+    remove_unused_terms,
+)
 from .search_query import SearchQuery, matcher, plan
 from .tokenizer import fingerprint, tokenize
 
@@ -162,6 +171,8 @@ class SharesIndex:
     def __init__(self, database: Database, *, layout: Postings | None = None) -> None:
         self._database: Database = database
         self._postings: Postings = best_layout() if layout is None else layout
+        self._files: dict[int, int] = {}
+        """How many files each share had when they were last counted"""
 
     @property
     def layout(self) -> str:
@@ -186,7 +197,7 @@ class SharesIndex:
             pass
 
     def _prepare(self, connection: sqlite3.Connection) -> bool:
-        wanted = {META_LAYOUT: self._postings.name, META_FINGERPRINT: fingerprint()}
+        wanted = {META_LAYOUT: f'{self._postings.name}:{LAYOUT_VERSION}', META_FINGERPRINT: fingerprint()}
         if all(_get_meta(connection, key) == value for key, value in wanted.items()):
             return _get_meta(connection, META_POSITION) is None
 
@@ -220,7 +231,7 @@ class SharesIndex:
 
         rows = connection.execute(
             """
-            SELECT f.id, d.remote_path, f.name FROM files f CROSS JOIN folders d ON d.id = f.folder_id
+            SELECT f.id, d.share_id, d.remote_path, f.name FROM files f CROSS JOIN folders d ON d.id = f.folder_id
             WHERE f.id > ? ORDER BY f.id LIMIT ?
             """,
             (int(position), CHUNK_FILES),
@@ -265,12 +276,15 @@ class SharesIndex:
 
         return True
 
-    def _add_terms(self, connection: sqlite3.Connection, files: Iterable[tuple[int, str, str]]) -> None:
-        rows = [(file_id, frozenset(tokenize(_join(folder, name)))) for file_id, folder, name in files]
+    def _add_terms(self, connection: sqlite3.Connection, files: Iterable[tuple[int, int, str, str]]) -> None:
+        """:param files: the id, share, folder and name of each"""
+        rows = [
+            (file_id, share_id, frozenset(tokenize(_join(folder, name)))) for file_id, share_id, folder, name in files
+        ]
         if not rows:
             return
 
-        add_terms(connection, frozenset().union(*(terms for _, terms in rows)))
+        add_terms(connection, frozenset().union(*(terms for _, _, terms in rows)))
         self._postings.add(connection, rows)
 
     # The shares
@@ -365,7 +379,9 @@ class SharesIndex:
             )
             return {int(share_id): ShareCounts(folders, files, size) for share_id, folders, files, size in rows}
 
-        return await self._read(count)
+        counts = await self._read(count)
+        self._files = {share_id: count.files for share_id, count in counts.items()}
+        return counts
 
     # Changing the files
 
@@ -389,7 +405,7 @@ class SharesIndex:
 
     def _store_files(self, connection: sqlite3.Connection, share_id: int, files: Sequence[ScannedFile]) -> ChunkResult:
         folders: dict[str, int] = {}
-        added: list[tuple[int, str, str]] = []
+        added: list[tuple[int, int, str, str]] = []
         to_read: list[int] = []
         updated = 0
         unchanged = 0
@@ -408,7 +424,7 @@ class SharesIndex:
                     (folder_id, file.name, file.local_name, file.size, file.modified),
                 )
                 assert cursor.lastrowid is not None
-                added.append((cursor.lastrowid, file.folder, file.name))
+                added.append((cursor.lastrowid, share_id, file.folder, file.name))
                 to_read.append(cursor.lastrowid)
 
             elif tuple(row[2:]) == (file.size, file.modified, file.local_name):
@@ -744,10 +760,12 @@ class SharesIndex:
         if not query.asks or asked.impossible or not shares or limit <= 0 or budget <= 0:
             return []
 
+        files = self._files
+
         def run(connection: sqlite3.Connection) -> list[StoredFile]:
             found: list[StoredFile] = []
             with _one_view(connection), _limited(connection, MAX_SEARCH_STEPS):
-                candidates = self._postings.candidates(connection, asked)
+                candidates = self._postings.candidates(connection, asked, _scope(connection, shares, files))
                 if candidates is None:
                     return found
 
@@ -793,6 +811,13 @@ class SharesIndex:
 
         except sqlite3.Error as exc:
             raise store_error(exc) from exc
+
+
+def _scope(connection: sqlite3.Connection, shares: Collection[int], files: Mapping[int, int]) -> Scope:
+    """:param files: how many files the shares have, about"""
+    others = tuple(share_id for (share_id,) in connection.execute("SELECT id FROM shares") if share_id not in shares)
+    seen = sum(files.get(share_id, 0) for share_id in shares)
+    return Scope(tuple(shares), others, seen >= sum(files.get(share_id, 0) for share_id in others))
 
 
 def _below(folder: str) -> tuple[str, str]:

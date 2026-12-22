@@ -6,12 +6,14 @@ vocabulary is a table that both share. It holds the terms in reverse, so the
 terms that end with something are a range of its index
 
 The layouts are asked for candidates in SQL, which the index reads only as far
-as it needs
+as it needs. They know the share of each file, so a search does not go through
+the files that somebody may not see
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 import sqlite3
 from typing import Protocol
 
@@ -23,12 +25,20 @@ __all__ = [
     'FtsPostings',
     'PlainPostings',
     'Postings',
+    'Scope',
+    'TermRow',
     'add_terms',
     'best_layout',
     'create_vocabulary',
     'remove_unused_terms',
 ]
 
+LAYOUT_VERSION: int = 2
+"""Goes up when a layout holds something else, it is made again then"""
+SHARE_MARK: str = '\ue000'
+"""Starts the term that says in which share a file is. No word has it, it is not
+a letter
+"""
 MAX_EXPANSION: int = 256
 """Terms that a wildcard stands for. One that stands for more does not select
 candidates, the check of the results still looks at it
@@ -46,6 +56,24 @@ Candidates = tuple[str, list[object]]
 
 ALL_FILES: Candidates = ('SELECT id FROM files', [])
 
+TermRow = tuple[int, int, frozenset[str]]
+"""The id of a file, the id of its share and its terms"""
+
+
+@dataclass(frozen=True, slots=True)
+class Scope:
+    """The shares that a search looks in
+
+    :param shares: at least one
+    :param others: the shares that it does not look in
+    :param is_most: the shares have more files than the others. It only
+        matters for how fast a search is
+    """
+
+    shares: tuple[int, ...]
+    others: tuple[int, ...] = ()
+    is_most: bool = False
+
 
 class Postings(Protocol):
     """A layout: which files have a term"""
@@ -57,7 +85,7 @@ class Postings(Protocol):
 
     def create(self, connection: sqlite3.Connection) -> None: ...
     def drop(self, connection: sqlite3.Connection) -> None: ...
-    def add(self, connection: sqlite3.Connection, rows: Sequence[tuple[int, frozenset[str]]]) -> None:
+    def add(self, connection: sqlite3.Connection, rows: Sequence[TermRow]) -> None:
         """Add files that are not there, with their terms. The vocabulary has
         the terms already
         """
@@ -68,7 +96,7 @@ class Postings(Protocol):
     def uses(self, connection: sqlite3.Connection, term_id: int, term: str) -> bool:
         """Whether there is a file with a term of the vocabulary"""
 
-    def candidates(self, connection: sqlite3.Connection, plan: SearchPlan) -> Candidates | None:
+    def candidates(self, connection: sqlite3.Connection, plan: SearchPlan, scope: Scope) -> Candidates | None:
         """The files that may match, ``None`` when there are none"""
 
 
@@ -105,10 +133,10 @@ class FtsPostings:
     def drop(self, connection: sqlite3.Connection) -> None:
         connection.execute("DROP TABLE IF EXISTS search_fts")
 
-    def add(self, connection: sqlite3.Connection, rows: Sequence[tuple[int, frozenset[str]]]) -> None:
+    def add(self, connection: sqlite3.Connection, rows: Sequence[TermRow]) -> None:
         connection.executemany(
             "INSERT INTO search_fts (rowid, terms) VALUES (?, ?)",
-            ((file_id, ' '.join(sorted(terms))) for file_id, terms in rows),
+            ((file_id, ' '.join([*sorted(terms), _mark(share_id)])) for file_id, share_id, terms in rows),
         )
 
     def delete(self, connection: sqlite3.Connection, file_ids: Iterable[int]) -> None:
@@ -118,7 +146,7 @@ class FtsPostings:
         sql = "SELECT 1 FROM search_fts WHERE search_fts MATCH ? LIMIT 1"
         return connection.execute(sql, (f'"{term}"',)).fetchone() is not None
 
-    def candidates(self, connection: sqlite3.Connection, plan: SearchPlan) -> Candidates | None:
+    def candidates(self, connection: sqlite3.Connection, plan: SearchPlan, scope: Scope) -> Candidates | None:
         groups = _expand(connection, plan.suffixes)
         if groups is None:
             return None
@@ -126,18 +154,27 @@ class FtsPostings:
         # The terms are letters and digits only, there is nothing to escape
         clauses = [f'"{term}"' for term in plan.exact]
         clauses += [_any(term for _, term in group) for group in groups]
-        if not clauses:
+        if not clauses and not scope.others:
             return ALL_FILES
 
+        excluded = list(plan.excluded)
+        # Both give the same files. It has to go through the files of a share
+        # that it looks for, one that it leaves out costs next to nothing
+        if scope.is_most and clauses:
+            excluded += map(_mark, scope.others)
+
+        elif scope.others:
+            clauses.append(_any(map(_mark, scope.shares)))
+
         expression = f"({' AND '.join(clauses)})"
-        if plan.excluded:
-            expression += f" NOT {_any(plan.excluded)}"
+        if excluded:
+            expression += f" NOT {_any(excluded)}"
 
         return "SELECT rowid AS id FROM search_fts WHERE search_fts MATCH ?", [expression]
 
 
 class PlainPostings:
-    """A table with a row for each term of each file"""
+    """A table with a row for each term of each file, by share"""
 
     name: str = 'plain'
 
@@ -149,8 +186,9 @@ class PlainPostings:
             """
             CREATE TABLE search_postings (
                 term_id INTEGER NOT NULL,
+                share_id INTEGER NOT NULL,
                 file_id INTEGER NOT NULL,
-                PRIMARY KEY (term_id, file_id)
+                PRIMARY KEY (term_id, share_id, file_id)
             ) WITHOUT ROWID
             """
         )
@@ -159,11 +197,11 @@ class PlainPostings:
     def drop(self, connection: sqlite3.Connection) -> None:
         connection.execute("DROP TABLE IF EXISTS search_postings")
 
-    def add(self, connection: sqlite3.Connection, rows: Sequence[tuple[int, frozenset[str]]]) -> None:
-        ids = {term: _term_id(connection, term) for term in frozenset().union(*(terms for _, terms in rows))}
+    def add(self, connection: sqlite3.Connection, rows: Sequence[TermRow]) -> None:
+        ids = {term: _term_id(connection, term) for term in frozenset().union(*(terms for _, _, terms in rows))}
         connection.executemany(
-            "INSERT INTO search_postings (term_id, file_id) VALUES (?, ?)",
-            sorted((ids[term], file_id) for file_id, terms in rows for term in terms),
+            "INSERT INTO search_postings (term_id, share_id, file_id) VALUES (?, ?, ?)",
+            sorted((ids[term], share_id, file_id) for file_id, share_id, terms in rows for term in terms),
         )
 
     def delete(self, connection: sqlite3.Connection, file_ids: Iterable[int]) -> None:
@@ -173,7 +211,7 @@ class PlainPostings:
         sql = "SELECT 1 FROM search_postings WHERE term_id = ? LIMIT 1"
         return connection.execute(sql, (term_id,)).fetchone() is not None
 
-    def candidates(self, connection: sqlite3.Connection, plan: SearchPlan) -> Candidates | None:
+    def candidates(self, connection: sqlite3.Connection, plan: SearchPlan, scope: Scope) -> Candidates | None:
         groups = _expand(connection, plan.suffixes)
         if groups is None:
             return None
@@ -188,15 +226,18 @@ class PlainPostings:
 
         wanted += [[term_id for term_id, _ in group] for group in groups]
         if not wanted:
-            return ALL_FILES
+            return _files_of(scope.shares) if scope.others else ALL_FILES
 
         # Goes through the files of what is rarest and looks the others up
-        wanted.sort(key=lambda ids: _rarity(connection, ids))
+        wanted.sort(key=lambda ids: _rarity(connection, ids, scope.shares))
         first, *others = wanted
         # A file can have more than one of the terms of a wildcard
         distinct = 'DISTINCT ' if len(first) > 1 else ''
-        sql = f"SELECT {distinct}p.file_id AS id FROM search_postings p WHERE p.term_id IN ({_marks(first)})"
-        parameters: list[object] = [*first]
+        sql = f"""
+            SELECT {distinct}p.file_id AS id FROM search_postings p
+            WHERE p.term_id IN ({_marks(first)}) AND p.share_id IN ({_marks(scope.shares)})
+        """
+        parameters: list[object] = [*first, *scope.shares]
         for ids in others:
             sql += f" AND EXISTS ({_has_term(ids)})"
             parameters += ids
@@ -274,13 +315,18 @@ def _expand(connection: sqlite3.Connection, suffixes: Iterable[str]) -> list[lis
     return groups
 
 
-def _rarity(connection: sqlite3.Connection, term_ids: Sequence[int]) -> int:
-    """The files that have one of the terms, counted up to where it does not
-    matter
+def _rarity(connection: sqlite3.Connection, term_ids: Sequence[int], shares: Sequence[int]) -> int:
+    """The files in the shares that have one of the terms, counted up to where
+    it does not matter
     """
     row = connection.execute(
-        f"SELECT count(*) FROM (SELECT 1 FROM search_postings WHERE term_id IN ({_marks(term_ids)}) LIMIT ?)",
-        [*term_ids, RARITY_SAMPLE],
+        f"""
+        SELECT count(*) FROM (
+            SELECT 1 FROM search_postings WHERE term_id IN ({_marks(term_ids)}) AND share_id IN ({_marks(shares)})
+            LIMIT ?
+        )
+        """,
+        [*term_ids, *shares, RARITY_SAMPLE],
     ).fetchone()
     return int(row[0])
 
@@ -290,7 +336,23 @@ def _has_term(ids: Sequence[int]) -> str:
     # The plus keeps SQLite from using the index for the terms, which it would
     # search once for each of them
     column = 'o.term_id' if len(ids) <= MAX_LOOKUPS else '+o.term_id'
-    return f"SELECT 1 FROM search_postings o WHERE o.file_id = p.file_id AND {column} IN ({_marks(ids)})"
+    return f"""
+        SELECT 1 FROM search_postings o
+        WHERE o.file_id = p.file_id AND o.share_id = p.share_id AND {column} IN ({_marks(ids)})
+    """
+
+
+def _files_of(shares: Sequence[int]) -> Candidates:
+    # The cross join keeps SQLite from starting with all files
+    sql = f"""
+        SELECT a.id FROM folders b CROSS JOIN files a ON a.folder_id = b.id
+        WHERE b.share_id IN ({_marks(shares)})
+    """
+    return sql, [*shares]
+
+
+def _mark(share_id: int) -> str:
+    return f'{SHARE_MARK}{share_id}'
 
 
 def _any(terms: Iterable[str]) -> str:
