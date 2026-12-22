@@ -18,6 +18,7 @@ __all__ = [
     'RequestTimeoutError',
     'RoomJoinError',
     'ServerRefusedError',
+    'ShareError',
     'StoreError',
     'StoreVersionError',
     'SubscriptionOverflowError',
@@ -130,6 +131,18 @@ class StoreVersionError(StoreError):
         )
         self.found: int = found
         self.supported: int = supported
+
+
+class ShareError(AioSlskError):
+    """A directory cannot be shared as the configuration says
+
+    :param path: the shared directory
+    """
+
+    def __init__(self, path: Path, reason: str) -> None:
+        super().__init__(f"cannot share {path} : {reason}")
+        self.path: Path = path
+        self.reason: str = reason
 
 
 class UnsafeDownloadPathError(AioSlskError):

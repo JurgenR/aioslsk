@@ -17,7 +17,7 @@ the rebuilding gets there
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Generator, Iterable, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -30,7 +30,7 @@ from .postings import LAYOUTS, Postings, add_terms, best_layout, create_vocabula
 from .search_query import SearchQuery, matcher, plan
 from .tokenizer import fingerprint, tokenize
 
-__all__ = ['ChunkResult', 'FileAttributes', 'ScannedFile', 'ShareCounts', 'SharesIndex', 'StoredFile']
+__all__ = ['ChunkResult', 'FileAttributes', 'ScannedFile', 'ShareCounts', 'SharesIndex', 'StoredFile', 'StoredShare']
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +117,14 @@ class StoredFile:
     def path(self) -> str:
         """The path inside the share as others see it"""
         return _join(self.folder, self.name)
+
+
+@dataclass(frozen=True, slots=True)
+class StoredShare:
+    id: int
+    path: str
+    default_name: str | None
+    """The name that was chosen for it, which stays the same"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,13 +269,23 @@ class SharesIndex:
 
     # The shares
 
-    async def shares(self) -> dict[str, int]:
-        """The ids of the shares by their path on disk"""
+    async def shares(self) -> tuple[StoredShare, ...]:
         return await self._read(
-            lambda connection: {
-                str(path): int(share_id) for path, share_id in connection.execute("SELECT path, id FROM shares")
-            }
+            lambda connection: tuple(
+                StoredShare(*row) for row in connection.execute("SELECT id, path, default_name FROM shares ORDER BY id")
+            )
         )
+
+    async def set_default_names(self, names: Mapping[int, str]) -> None:
+        """Remember the names that were chosen, by the id of the share"""
+
+        def store(connection: sqlite3.Connection) -> None:
+            connection.executemany(
+                "UPDATE shares SET default_name = ? WHERE id = ?",
+                [(name, share_id) for share_id, name in names.items()],
+            )
+
+        await self._write(store)
 
     async def add_share(self, path: str) -> int:
         """Add a share, or find the one that exists with this path
@@ -424,6 +442,30 @@ class SharesIndex:
 
         return await self._write(remove)
 
+    async def remove_folder(self, share_id: int, folder: str) -> None:
+        """Forget everything in a folder of a share, a part at a time. What was
+        made for the share before is dropped
+        """
+        await self.next_generation(share_id)
+
+        def remove(connection: sqlite3.Connection) -> bool:
+            rows = connection.execute(
+                """
+                SELECT f.id, d.id FROM folders d CROSS JOIN files f ON f.folder_id = d.id
+                WHERE d.share_id = ?1 AND d.remote_path = ?2
+                UNION ALL
+                SELECT f.id, d.id FROM folders d CROSS JOIN files f ON f.folder_id = d.id
+                WHERE d.share_id = ?1 AND d.remote_path >= ?3 AND d.remote_path < ?4
+                LIMIT ?5
+                """,
+                (share_id, folder, *_below(folder), CHUNK_FILES),
+            ).fetchall()
+            self._delete_files(connection, rows)
+            return len(rows) < CHUNK_FILES
+
+        while not await self._write(remove):
+            pass
+
     def _delete_files(self, connection: sqlite3.Connection, files: Collection[tuple[int, int]]) -> None:
         """Delete files, given with their folders, and the folders that have no
         files after it
@@ -516,8 +558,8 @@ class SharesIndex:
         if await self._read(lambda connection: _get_meta(connection, META_EXTRACTOR)) == version:
             return False
 
-        for share_id in (await self.shares()).values():
-            await self.forget_attributes(share_id)
+        for share in await self.shares():
+            await self.forget_attributes(share.id)
 
         await self._write(lambda connection: _set_meta(connection, META_EXTRACTOR, version))
         return True
@@ -556,11 +598,8 @@ class SharesIndex:
             if rows:
                 return tuple(StoredFile(*row) for row in rows)
 
-            # Everything that starts with the folder and a separator, which is
-            # followed by ] in the order of the characters
             below = "SELECT 1 FROM folders WHERE share_id = ? AND remote_path >= ? AND remote_path < ? LIMIT 1"
-            start, end = (folder + REMOTE_SEPARATOR, folder + ']') if folder else ('', '\U0010ffff')
-            return () if connection.execute(below, (share_id, start, end)).fetchone() else None
+            return () if connection.execute(below, (share_id, *_below(folder))).fetchone() else None
 
         return await self._read(read)
 
@@ -627,6 +666,12 @@ class SharesIndex:
 
         except sqlite3.Error as exc:
             raise store_error(exc) from exc
+
+
+def _below(folder: str) -> tuple[str, str]:
+    """The first path of the folders in a folder, and the first one after them"""
+    # The separator is followed by ] in the order of the characters
+    return (folder + REMOTE_SEPARATOR, folder + ']') if folder else ('', '\U0010ffff')
 
 
 def _join(folder: str, name: str) -> str:

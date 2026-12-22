@@ -1,0 +1,369 @@
+"""The shared directories, with the real index"""
+
+import asyncio
+from collections.abc import AsyncIterator
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+
+from aioslsk._core.session import SessionInfo
+from aioslsk._core.shares.service import Shares, VisibleShares
+from aioslsk._model.config import Config, Credentials, SharedDirectoryConfig, SharesConfig, UsersConfig
+from aioslsk._model.enums import BlockFlag, ShareAccess
+from aioslsk._model.errors import ShareError
+from aioslsk._store.db import Database
+from aioslsk._store.shares_index import ScannedFile, ShareCounts, SharesIndex
+from aioslsk._util.clock import ManualClock
+from aioslsk._util.config_view import ConfigView
+from aioslsk._util.tasks import TaskScope
+from aioslsk.protocol import messages as m
+from tests.unit.core.wire import Wire
+from tests.waiting import eventually
+
+INFO = SessionInfo('me', 'hello', '127.0.0.1', None)
+FRIEND = 'alice'
+STRANGER = 'bob'
+
+
+def shared(path: str, **fields) -> SharedDirectoryConfig:
+    return SharedDirectoryConfig(path, **fields)
+
+
+def absolute(path: str) -> Path:
+    return Path(path).absolute()
+
+
+class Harness:
+    def __init__(self, database: Database, scope: TaskScope, clock: ManualClock) -> None:
+        self.scope = scope
+        self.config = Config(Credentials('me', 'x'), users=UsersConfig(friends=frozenset({FRIEND})))
+        self.link = Wire(clock, scope).link
+        self.index = SharesIndex(database)
+        self.shares = self.make()
+
+    def make(self) -> Shares:
+        return Shares(
+            self.index,
+            self.link,
+            ConfigView(lambda: self.config.shares),
+            ConfigView(lambda: self.config.users),
+            self.scope,
+            login='me',
+        )
+
+    async def open(self, *directories: SharedDirectoryConfig, **fields) -> None:
+        self.config = replace(self.config, shares=SharesConfig(directories, **fields))
+        await self.shares.open()
+        await self.settle()
+
+    async def settle(self) -> None:
+        await eventually(lambda: len(self.scope) == 0)
+
+    def change(self, *directories: SharedDirectoryConfig, **fields) -> None:
+        self.apply(replace(self.config, shares=SharesConfig(directories, **fields)))
+
+    def apply(self, new: Config) -> None:
+        old, self.config = self.config, new
+        self.shares.config_changed(old, new)
+
+    async def id_of(self, path: str) -> int:
+        return next(share.id for share in await self.index.shares() if Path(share.path) == absolute(path))
+
+    async def add(self, share: str, *paths: str, generation: int = 1) -> None:
+        files = []
+        for path in paths:
+            folder, _, name = path.rpartition('\\')
+            files.append(ScannedFile(folder, name, 10, 1))
+
+        assert await self.index.store_files(await self.id_of(share), generation, files) is not None
+        await self.shares.refresh_counts()
+
+    def finds(self, remote_path: str, username: str = STRANGER) -> bool:
+        return self.shares.resolve(remote_path, username) is not None
+
+
+@pytest_asyncio.fixture
+async def database(tmp_path: Path) -> AsyncIterator[Database]:
+    database = Database(ConfigView.fixed(tmp_path / 'data'))
+    await database.open()
+    yield database
+    await database.close()
+
+
+@pytest.fixture
+def h(database: Database, scope: TaskScope, clock: ManualClock) -> Harness:
+    return Harness(database, scope, clock)
+
+
+def names(shares: Shares) -> list[str]:
+    return [root.name for root in shares.roots]
+
+
+class TestDirectories:
+    async def test_a_name_stays_after_a_restart(self, h: Harness):
+        await h.open(shared('/b/Music'))
+
+        h.shares = h.make()
+        await h.open(shared('/a/Music'), shared('/b/Music'))
+
+        assert names(h.shares) == ['Music2', 'Music']
+        h.shares = h.make()
+        await h.open(shared('/a/Music'))
+        assert names(h.shares) == ['Music2']
+
+    async def test_a_name_comes_back_when_the_alias_goes(self, h: Harness):
+        await h.open(shared('/a/Music'), shared('/b/Music'))
+        h.change(shared('/a/Music'), shared('/b/Music', alias='Other'))
+        await h.settle()
+        h.change(shared('/b/Music'))
+        await h.settle()
+
+        assert names(h.shares) == ['Music2']
+
+    async def test_an_alias_that_is_in_use(self, h: Harness):
+        await h.open(shared('/b/Music'))
+        config = replace(h.config, shares=SharesConfig((shared('/a', alias='music'), shared('/b/Music'))))
+
+        with pytest.raises(ShareError):
+            h.shares.check_config(config)
+
+        h.config, h.shares = config, h.make()
+        with pytest.raises(ShareError):
+            await h.shares.open()
+
+    async def test_one_that_is_removed_is_gone_at_once(self, h: Harness):
+        await h.open(shared('/a'), shared('/b'))
+        await h.add('/a', 'song')
+
+        h.change(shared('/b'))
+
+        assert not h.finds('a\\song')
+        assert h.shares.counts() == ShareCounts(0, 0, 0)
+        await h.settle()
+        assert [Path(share.path) for share in await h.index.shares()] == [absolute('/b')]
+
+    async def test_one_that_was_removed_while_stopped(self, h: Harness):
+        await h.open(shared('/a'), shared('/b'))
+
+        h.shares = h.make()
+        await h.open(shared('/b'))
+
+        assert [Path(share.path) for share in await h.index.shares()] == [absolute('/b')]
+
+    async def test_one_that_stays_keeps_its_files(self, h: Harness):
+        await h.open(shared('/a'))
+        await h.add('/a', 'song')
+
+        h.change(shared('/b'), shared('/a', alias='x', access=ShareAccess.FRIENDS))
+        await h.settle()
+
+        assert h.finds('x\\song', FRIEND)
+
+    async def test_one_that_comes_back_while_it_is_removed(self, h: Harness, monkeypatch: pytest.MonkeyPatch):
+        await h.open(shared('/a'))
+        await h.add('/a', 'song')
+        started, go_on = asyncio.Event(), asyncio.Event()
+        remove_share = h.index.remove_share
+
+        async def slow(share_id: int) -> None:
+            started.set()
+            await go_on.wait()
+            await remove_share(share_id)
+
+        monkeypatch.setattr(h.index, 'remove_share', slow)
+        h.change()
+        await started.wait()
+        h.change(shared('/a'))
+        go_on.set()
+        await h.settle()
+
+        assert not h.finds('a\\song')
+        await h.add('/a', 'new')
+        assert h.finds('a\\new')
+
+    async def test_a_change_while_it_opens(self, h: Harness, monkeypatch: pytest.MonkeyPatch):
+        started, go_on = asyncio.Event(), asyncio.Event()
+        add_share = h.index.add_share
+
+        async def slow(path: str) -> int:
+            started.set()
+            await go_on.wait()
+            return await add_share(path)
+
+        monkeypatch.setattr(h.index, 'add_share', slow)
+        h.config = replace(h.config, shares=SharesConfig((shared('/a'), shared('/b'))))
+        opening = asyncio.ensure_future(h.shares.open())
+        await started.wait()
+        h.change(shared('/b'), shared('/c'))
+        go_on.set()
+        await opening
+        await h.settle()
+
+        assert {Path(share.path) for share in await h.index.shares()} == {absolute('/b'), absolute('/c')}
+        assert len(h.shares.visible(None).open) == 2
+
+
+class TestAccess:
+    @pytest.fixture
+    def directories(self) -> list[SharedDirectoryConfig]:
+        return [
+            shared('/all'),
+            shared('/friends', access=ShareAccess.FRIENDS),
+            shared('/listed', access=ShareAccess.USERS, users=frozenset({'carol'})),
+        ]
+
+    @pytest.mark.parametrize(
+        'username, expected',
+        [
+            (None, {'/all'}),
+            (STRANGER, {'/all'}),
+            (FRIEND, {'/all', '/friends'}),
+            ('carol', {'/all', '/listed'}),
+        ],
+    )
+    async def test_what_a_user_sees(
+        self, h: Harness, directories: list[SharedDirectoryConfig], username: str | None, expected: set[str]
+    ):
+        await h.open(*directories)
+        ids = {await h.id_of(path) for path in expected}
+        everything = {await h.id_of(path) for path in ('/all', '/friends', '/listed')}
+
+        assert h.shares.visible(username) == VisibleShares(frozenset(ids))
+
+        h.change(*directories, reveal_locked=True)
+        assert h.shares.visible(username) == VisibleShares(frozenset(ids), frozenset(everything - ids))
+
+    async def test_a_blocked_user_sees_nothing(self, h: Harness, directories: list[SharedDirectoryConfig]):
+        await h.open(*directories, reveal_locked=True)
+        h.apply(replace(h.config, users=UsersConfig(blocked={STRANGER: BlockFlag.SHARES, 'x': BlockFlag.UPLOADS})))
+
+        assert h.shares.visible(STRANGER) == VisibleShares()
+        assert h.shares.visible('x').open
+
+    async def test_a_change_of_access_counts_at_once(self, h: Harness, directories: list[SharedDirectoryConfig]):
+        await h.open(*directories)
+        await h.add('/friends', 'song')
+        assert h.finds('friends\\song', FRIEND)
+        revision = h.shares.revision
+
+        h.apply(replace(h.config, users=UsersConfig()))
+
+        assert not h.finds('friends\\song', FRIEND)
+        assert h.shares.revision > revision
+
+    async def test_a_change_of_something_else(self, h: Harness, directories: list[SharedDirectoryConfig]):
+        await h.open(*directories)
+        revision = h.shares.revision
+
+        h.apply(replace(h.config, credentials=Credentials('me', 'y')))
+
+        assert h.shares.revision == revision
+
+
+class TestResolving:
+    async def test_where_the_file_is(self, h: Harness):
+        await h.open(shared('/srv/Music'))
+        share_id = await h.id_of('/srv/Music')
+        files = [
+            ScannedFile('', 'song', 10, 1),
+            ScannedFile('a\\b', 'song', 10, 1),
+            ScannedFile('c_d', 'e_f', 10, 1, local_folder='c-d', local_name='e-f'),
+        ]
+        await h.index.store_files(share_id, 1, files)
+
+        def local(remote_path: str) -> Path | None:
+            located = h.shares.resolve(remote_path, STRANGER)
+            return None if located is None else located.local_path
+
+        assert local('Music\\song') == absolute('/srv/Music') / 'song'
+        assert local('Music\\a\\b\\song') == absolute('/srv/Music') / 'a' / 'b' / 'song'
+        assert local('Music\\c_d\\e_f') == absolute('/srv/Music') / 'c-d' / 'e-f'
+        assert local('Music') is None
+        assert local('music\\song') is None
+        assert local('Other\\song') is None
+
+
+class TestNested:
+    """A directory for friends inside one for everyone"""
+
+    OUTER = shared('/Music')
+    INNER = shared('/Music/Private', access=ShareAccess.FRIENDS)
+
+    async def test_the_outer_one_does_not_give_its_files(self, h: Harness, monkeypatch: pytest.MonkeyPatch):
+        await h.open(self.OUTER)
+        await h.add('/Music', 'song', 'Private\\secret', 'Private\\x\\secret', 'Privately\\song')
+        outer = await h.id_of('/Music')
+        started, go_on = asyncio.Event(), asyncio.Event()
+        remove_folder = h.index.remove_folder
+
+        async def slow(share_id: int, folder: str) -> None:
+            started.set()
+            await go_on.wait()
+            await remove_folder(share_id, folder)
+
+        monkeypatch.setattr(h.index, 'remove_folder', slow)
+        h.change(self.OUTER, self.INNER)
+
+        # Not before the files of the inner one are taken out of it
+        assert h.shares.visible(STRANGER).open == set()
+        await started.wait()
+        assert h.shares.visible(STRANGER).open == set()
+        assert not h.finds('Music\\Private\\secret')
+        assert h.finds('Music\\song')
+        go_on.set()
+        await h.settle()
+
+        assert h.shares.visible(STRANGER).open == {outer}
+        assert (await h.index.counts())[outer].files == 2
+        assert h.shares.counts().files == 2
+
+    async def test_it_has_its_own_files_and_access(self, h: Harness):
+        await h.open(self.OUTER, self.INNER)
+        await h.add('/Music/Private', 'secret')
+
+        assert h.finds('Music\\Private\\secret', FRIEND)
+        assert not h.finds('Music\\Private\\secret', STRANGER)
+
+    async def test_it_is_separated_again_when_it_comes_back(self, h: Harness):
+        await h.open(self.OUTER, self.INNER)
+        h.change(self.OUTER)
+        await h.settle()
+        await h.add('/Music', 'Private\\secret', generation=2)
+
+        h.change(self.OUTER, self.INNER)
+        assert h.shares.visible(STRANGER).open == set()
+        await h.settle()
+
+        assert (await h.index.counts()) == {}
+
+
+class TestCounts:
+    async def test_the_server_is_told_what_a_stranger_sees(self, h: Harness):
+        hidden = shared('/b', access=ShareAccess.FRIENDS)
+        await h.open(shared('/a'), hidden)
+        await h.add('/a', 'x\\1', 'x\\2', 'y\\1')
+        await h.add('/b', '1')
+
+        h.shares.session_started(INFO)
+        assert h.link.sent == [m.SharedFoldersFiles.Request(2, 3)]
+
+        h.change(shared('/a'), hidden, reveal_locked=True)
+        assert h.link.sent[1:] == [m.SharedFoldersFiles.Request(3, 4)]
+
+        h.apply(replace(h.config, users=UsersConfig()))
+        await h.shares.refresh_counts()
+        assert len(h.link.sent) == 2
+
+    async def test_every_session_is_told(self, h: Harness):
+        await h.open(shared('/a'))
+        await h.add('/a', '1')
+        assert h.link.sent == []
+
+        h.shares.session_started(INFO)
+        h.shares.session_ended()
+        await h.add('/a', '2')
+        h.shares.session_started(INFO)
+
+        assert h.link.sent == [m.SharedFoldersFiles.Request(1, 1), m.SharedFoldersFiles.Request(1, 2)]

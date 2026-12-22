@@ -30,6 +30,16 @@ class BlockFlag(enum.Flag):
     ALL = MESSAGES | SHARES | UPLOADS | ROOMS
 
 
+class ShareAccess(enum.StrEnum):
+    """Who can see and download the files of a shared directory"""
+
+    EVERYONE = 'everyone'
+    FRIENDS = 'friends'
+    """The friends in the configuration"""
+    USERS = 'users'
+    """Only the users that are listed with the directory"""
+
+
 class UploadPermission(enum.Enum):
     """Who may upload to a user, as a peer describes it"""
 

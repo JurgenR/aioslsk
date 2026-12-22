@@ -14,7 +14,7 @@ from aioslsk._store import postings, shares_index
 from aioslsk._store.db import Database
 from aioslsk._store.postings import LAYOUTS, Postings
 from aioslsk._store.search_query import SearchQuery
-from aioslsk._store.shares_index import ChunkResult, FileAttributes, ScannedFile, ShareCounts, SharesIndex
+from aioslsk._store.shares_index import ChunkResult, FileAttributes, ScannedFile, ShareCounts, SharesIndex, StoredShare
 from aioslsk._util.config_view import ConfigView
 
 PLAIN = LAYOUTS[-1]
@@ -84,7 +84,25 @@ class TestShares:
         second = await index.add_share('/video')
 
         assert await index.add_share('/music') == first
-        assert await index.shares() == {'/music': first, '/video': second}
+        assert await index.shares() == (StoredShare(first, '/music', None), StoredShare(second, '/video', None))
+
+    async def test_a_name_that_was_chosen(self, index: SharesIndex, share: int):
+        await index.set_default_names({share: 'Music'})
+
+        assert await index.shares() == (StoredShare(share, '/music', 'Music'),)
+
+    async def test_a_folder_that_is_removed(
+        self, index: SharesIndex, share: int, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(shares_index, 'CHUNK_FILES', 2)
+        await store(index, share, 'a\\1', 'a\\2', 'a\\b\\3', 'a\\b\\4', 'a\\b\\5', 'ab\\6', 'A\\7', '8')
+
+        await index.remove_folder(share, 'a')
+
+        assert await search(index, '3', {share}) == []
+        assert (await index.counts())[share].files == 3
+        assert await index.list_folder(share, 'a') is None
+        assert await index.store_files(share, 1, [scanned('a\\1')]) is None
 
     async def test_a_removed_share_takes_only_its_own_files(
         self, index: SharesIndex, share: int, monkeypatch: pytest.MonkeyPatch
@@ -96,7 +114,7 @@ class TestShares:
 
         await index.remove_share(share)
 
-        assert await index.shares() == {'/video': other}
+        assert [stored.id for stored in await index.shares()] == [other]
         assert await index.counts() == {other: ShareCounts(1, 1, 10)}
         assert await search(index, 'song', {share, other}) == ['a\\song']
 

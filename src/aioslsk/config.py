@@ -10,10 +10,12 @@ from ._model.config import (
     Reconnect,
     RetryPolicy,
     RoomsConfig,
+    SharedDirectoryConfig,
+    SharesConfig,
     TransferConfig,
     UsersConfig,
 )
-from ._model.enums import BlockFlag, ListenErrorMode, OnExists, PeerConnectMode
+from ._model.enums import BlockFlag, ListenErrorMode, OnExists, PeerConnectMode, ShareAccess
 
 __all__ = [
     'BlockFlag',
@@ -29,6 +31,9 @@ __all__ = [
     'Reconnect',
     'RetryPolicy',
     'RoomsConfig',
+    'ShareAccess',
+    'SharedDirectoryConfig',
+    'SharesConfig',
     'TransferConfig',
     'UsersConfig',
 ]

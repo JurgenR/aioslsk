@@ -19,7 +19,7 @@ import re
 import sys
 from typing import Callable, TypeVar, TypeVarTuple
 
-from ..._model.config import DownloadConfig
+from ..._model.config import INCOMPLETE_DIRECTORY, DownloadConfig
 from ..._model.enums import OnExists
 from ..._model.paths import sanitize_path_component, split_remote_path
 from ..._model.storage import FinalisationLog, PartialWriter, Recovery
@@ -37,7 +37,6 @@ logger = logging.getLogger(__name__)
 T = TypeVar('T')
 Ts = TypeVarTuple('Ts')
 
-INCOMPLETE_DIRECTORY: str = '.incomplete'
 IO_THREADS: int = 4
 WRITE_SIZE: int = 1024 * 1024
 

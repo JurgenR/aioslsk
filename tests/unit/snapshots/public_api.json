@@ -22,7 +22,7 @@
     "Client.update_config": "async def(self, config: 'Config') -> 'None'",
     "Client.users": "property -> Users",
     "ClientState": "enum(STOPPED, CONNECTING, LOGGING_IN, READY, RECONNECTING, DISCONNECTED, STOPPING)",
-    "Config": "class Config(object) init(credentials: 'Credentials', network: 'NetworkConfig' = <factory>, data_dir: 'StrPath | None' = None, transfers: 'TransferConfig' = <factory>, users: 'UsersConfig' = <factory>, rooms: 'RoomsConfig' = <factory>, interests: 'InterestsConfig' = <factory>) -> None",
+    "Config": "class Config(object) init(credentials: 'Credentials', network: 'NetworkConfig' = <factory>, data_dir: 'StrPath | None' = None, transfers: 'TransferConfig' = <factory>, users: 'UsersConfig' = <factory>, rooms: 'RoomsConfig' = <factory>, interests: 'InterestsConfig' = <factory>, shares: 'SharesConfig' = <factory>) -> None",
     "Credentials": "class Credentials(object) init(username: 'str', password: 'str') -> None",
     "FailureInfo": "class FailureInfo(object) init(reason: 'TransferFailure', remote_reason: 'str | None' = None, message: 'str' = '') -> None",
     "Interests": "class Interests(object) init(access: 'RunAccess[InterestsRun]', mutate: 'Callable[[Callable[[Config], Config]], Awaitable[None]]') -> 'None'",
@@ -124,7 +124,7 @@
   },
   "aioslsk.config": {
     "BlockFlag": "enum(MESSAGES, SHARES, UPLOADS, ROOMS)",
-    "Config": "class Config(object) init(credentials: 'Credentials', network: 'NetworkConfig' = <factory>, data_dir: 'StrPath | None' = None, transfers: 'TransferConfig' = <factory>, users: 'UsersConfig' = <factory>, rooms: 'RoomsConfig' = <factory>, interests: 'InterestsConfig' = <factory>) -> None",
+    "Config": "class Config(object) init(credentials: 'Credentials', network: 'NetworkConfig' = <factory>, data_dir: 'StrPath | None' = None, transfers: 'TransferConfig' = <factory>, users: 'UsersConfig' = <factory>, rooms: 'RoomsConfig' = <factory>, interests: 'InterestsConfig' = <factory>, shares: 'SharesConfig' = <factory>) -> None",
     "Credentials": "class Credentials(object) init(username: 'str', password: 'str') -> None",
     "DownloadConfig": "class DownloadConfig(object) init(directory: 'StrPath | None' = None, layout: 'str' = '', incomplete_directory: 'StrPath | None' = None, on_exists: 'OnExists' = <OnExists.RENAME: 'rename'>, portable_filenames: 'bool' = True, min_free_space: 'int' = 268435456) -> None",
     "InterestsConfig": "class InterestsConfig(object) init(liked: 'frozenset[str]' = frozenset(), hated: 'frozenset[str]' = frozenset()) -> None",
@@ -136,6 +136,9 @@
     "Reconnect": "class Reconnect(object) init(enabled: 'bool' = True, initial_delay: 'float' = 10.0, max_delay: 'float' = 600.0) -> None",
     "RetryPolicy": "class RetryPolicy(object) init(max_failures_without_progress: 'int | None' = None, initial_backoff: 'timedelta' = datetime.timedelta(seconds=10), max_backoff: 'timedelta' = datetime.timedelta(seconds=600)) -> None",
     "RoomsConfig": "class RoomsConfig(object) init(auto_join: 'tuple[str, ...]' = (), rejoin_on_reconnect: 'bool' = True) -> None",
+    "ShareAccess": "enum(EVERYONE, FRIENDS, USERS)",
+    "SharedDirectoryConfig": "class SharedDirectoryConfig(object) init(path: 'StrPath', alias: 'str | None' = None, access: 'ShareAccess' = <ShareAccess.EVERYONE: 'everyone'>, users: 'frozenset[str]' = frozenset()) -> None",
+    "SharesConfig": "class SharesConfig(object) init(directories: 'tuple[SharedDirectoryConfig, ...]' = (), reveal_locked: 'bool' = False) -> None",
     "TransferConfig": "class TransferConfig(object) init(download: 'DownloadConfig' = <factory>, retry: 'RetryPolicy' = <factory>, progress_interval: 'float' = 1.0) -> None",
     "UsersConfig": "class UsersConfig(object) init(friends: 'frozenset[str]' = frozenset(), blocked: 'Mapping[str, BlockFlag]' = <factory>) -> None"
   },

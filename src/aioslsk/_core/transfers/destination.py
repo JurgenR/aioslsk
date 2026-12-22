@@ -14,7 +14,7 @@ import os
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING
 
-from ..._model.config import DownloadConfig
+from ..._model.config import INCOMPLETE_DIRECTORY, DownloadConfig
 from ..._model.errors import UnsafeDownloadPathError
 from ..._model.hooks import Destination, DestinationPolicy, DestinationRequest
 from ..._model.paths import StrPath, sanitize_path_component, split_remote_path, to_path
@@ -206,7 +206,7 @@ class DestinationPlanner:
         if config.incomplete_directory is not None:
             return Path(config.incomplete_directory)
 
-        return self.download_directory() / '.incomplete'
+        return self.download_directory() / INCOMPLETE_DIRECTORY
 
     def _directory_of(self, plan: PlannedDestination) -> Path:
         override = None if plan.directory_override is None else Path(plan.directory_override)

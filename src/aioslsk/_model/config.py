@@ -9,10 +9,12 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
+import os
+from pathlib import Path
 import string
 from types import MappingProxyType
 
-from .enums import BlockFlag, ListenErrorMode, OnExists, PeerConnectMode
+from .enums import BlockFlag, ListenErrorMode, OnExists, PeerConnectMode, ShareAccess
 from .paths import StrPath, to_path
 
 __all__ = [
@@ -25,6 +27,8 @@ __all__ = [
     'Reconnect',
     'RetryPolicy',
     'RoomsConfig',
+    'SharedDirectoryConfig',
+    'SharesConfig',
     'TransferConfig',
     'UsersConfig',
 ]
@@ -40,6 +44,7 @@ DEFAULT_INITIAL_BACKOFF: timedelta = timedelta(seconds=10)
 DEFAULT_MAX_BACKOFF: timedelta = timedelta(minutes=10)
 DEFAULT_MIN_FREE_SPACE: int = 256 * 2**20
 DEFAULT_PROGRESS_INTERVAL: float = 1.0
+INCOMPLETE_DIRECTORY: str = '.incomplete'
 LAYOUT_FIELDS: frozenset[str] = frozenset({'username', 'parent', 'path'})
 
 
@@ -290,6 +295,96 @@ class InterestsConfig:
         object.__setattr__(self, 'hated', hated)
 
 
+@dataclass(frozen=True, slots=True)
+class SharedDirectoryConfig:
+    """A directory that is shared, with everything in it
+
+    A directory inside another shared one can be listed as well, to give it
+    another access. Its files stay in the same place for others, unless it has
+    an ``alias``
+
+    :param path: the directory, held as an absolute ``Path``. This is what
+        identifies the share: another path is another share
+    :param alias: the name that others see for the directory. ``None`` is the
+        name of the directory itself, with a number when that is taken.
+        Changing it changes the paths of all its files, so what others have
+        queued from it fails
+    :param access: who can see and download the files
+    :param users: the users for ``ShareAccess.USERS``
+    """
+
+    path: StrPath
+    alias: str | None = None
+    access: ShareAccess = ShareAccess.EVERYONE
+    users: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        path = to_path(self.path, absolute=True)
+        if not _is_unicode(str(path)):
+            raise ValueError(f"the path {str(path)!r} is not valid unicode and cannot be shared")
+
+        object.__setattr__(self, 'path', path)
+        object.__setattr__(self, 'access', ShareAccess(self.access))
+        object.__setattr__(self, 'users', _names('users', self.users))
+        if self.alias is not None:
+            alias = self.alias.strip()
+            if alias in ('', '.', '..') or '/' in alias or '\\' in alias or not _is_unicode(alias):
+                raise ValueError(f"{self.alias!r} cannot be the alias of a shared directory")
+
+            object.__setattr__(self, 'alias', alias)
+
+
+@dataclass(frozen=True, slots=True)
+class SharesConfig:
+    """What is shared
+
+    :param directories: the shared directories
+    :param reveal_locked: show the directories that a user has no access to as
+        locked, instead of not at all
+    """
+
+    directories: tuple[SharedDirectoryConfig, ...] = ()
+    reveal_locked: bool = False
+
+    def __post_init__(self) -> None:
+        directories = tuple(self.directories)
+        object.__setattr__(self, 'directories', directories)
+        paths: set[str] = set()
+        aliases: set[str] = set()
+        for directory in directories:
+            path = os.path.normcase(directory.path)
+            if path in paths:
+                raise ValueError(f"{directory.path} is shared more than once")
+
+            paths.add(path)
+            if directory.alias is None:
+                continue
+
+            # Others may not see the difference between upper and lower case
+            alias = directory.alias.casefold()
+            if alias in aliases:
+                raise ValueError(f"the alias {directory.alias!r} is used by more than one shared directory")
+
+            aliases.add(alias)
+
+
+def _is_unicode(text: str) -> bool:
+    try:
+        text.encode('utf-8')
+
+    except UnicodeEncodeError:
+        return False
+
+    return True
+
+
+def _incomplete_directory(config: DownloadConfig) -> Path | None:
+    if config.incomplete_directory is not None:
+        return Path(config.incomplete_directory)
+
+    return None if config.directory is None else Path(config.directory) / INCOMPLETE_DIRECTORY
+
+
 def _names(what: str, names: Iterable[str]) -> frozenset[str]:
     if isinstance(names, str):
         raise ValueError(f"{what} must be a collection of names, not a single string")
@@ -318,7 +413,16 @@ class Config:
     users: UsersConfig = field(default_factory=UsersConfig)
     rooms: RoomsConfig = field(default_factory=RoomsConfig)
     interests: InterestsConfig = field(default_factory=InterestsConfig)
+    shares: SharesConfig = field(default_factory=SharesConfig)
 
     def __post_init__(self) -> None:
         if self.data_dir is not None:
             object.__setattr__(self, 'data_dir', to_path(self.data_dir, absolute=True))
+
+        incomplete = _incomplete_directory(self.transfers.download)
+        if incomplete is None:
+            return
+
+        for directory in self.shares.directories:
+            if Path(directory.path).is_relative_to(incomplete):
+                raise ValueError(f"{directory.path} is in the directory of the incomplete downloads")

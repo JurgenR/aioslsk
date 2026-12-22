@@ -124,7 +124,12 @@ def _shared_files(connection: sqlite3.Connection) -> None:
     )
 
 
-MIGRATIONS: tuple[Migration, ...] = (_initial, _shared_files)
+def _default_names(connection: sqlite3.Connection) -> None:
+    """The names of the shares that the configuration does not name"""
+    connection.execute("ALTER TABLE shares ADD COLUMN default_name TEXT")
+
+
+MIGRATIONS: tuple[Migration, ...] = (_initial, _shared_files, _default_names)
 """Every migration, the first one creates the database"""
 
 
