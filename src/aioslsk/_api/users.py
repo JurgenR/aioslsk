@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from types import MappingProxyType
 from typing import Protocol
 
 from .._model.config import Config
 from .._model.enums import BlockFlag, UserStatus
-from .._model.errors import ClientStoppedError
 from .._model.users import PeerAddress, UserInfo, UserInterests, UserSnapshot, UserStats, UserStatusInfo
+from .run import RunAccess
 from .watch import Watch
 
 __all__ = ['Users']
@@ -37,13 +37,15 @@ class UsersInterests(Protocol):
     async def get_user_interests(self, username: str) -> UserInterests: ...
 
 
-@dataclass(frozen=True, slots=True)
-class UsersParts:
-    """The components of the run that is current"""
+class UsersRun(Protocol):
+    """What the facade needs of a run"""
 
-    registry: UsersRegistry
-    service: UsersService
-    interests: UsersInterests
+    @property
+    def users(self) -> UsersRegistry: ...
+    @property
+    def user_service(self) -> UsersService: ...
+    @property
+    def interests(self) -> UsersInterests: ...
 
 
 class Users:
@@ -54,24 +56,21 @@ class Users:
     finished. The facts about followed users are kept up to date by the
     server. Other users can be asked about, the answer is returned and not kept
 
-    :param parts: gives the components of the run that is current
+    :param access: gives the run that is current
     :param mutate: changes the configuration, see
         :meth:`.ConfigHolder.mutate_config`
     :param config: gives the configuration as it is now
-    :param running: tells whether the client is running
     """
 
     def __init__(
         self,
-        parts: Callable[[], UsersParts],
+        access: RunAccess[UsersRun],
         mutate: Callable[[Callable[[Config], Config]], Awaitable[None]],
         config: Callable[[], Config],
-        running: Callable[[], bool],
     ) -> None:
-        self._parts: Callable[[], UsersParts] = parts
+        self._access: RunAccess[UsersRun] = access
         self._mutate: Callable[[Callable[[Config], Config]], Awaitable[None]] = mutate
         self._config: Callable[[], Config] = config
-        self._running: Callable[[], bool] = running
         self._watches: Counter[str] = Counter()
         """The watches that are not cancelled, by user. They belong to the
         client and not to a run: each run follows them again when it is built
@@ -79,13 +78,13 @@ class Users:
 
     def _replay_watches(self) -> None:
         """Follow the watches again in the run that was just built"""
-        service = self._parts().service
+        service = self._access.last().user_service
         for username, count in sorted(self._watches.items()):
             for _ in range(count):
                 service.rewatch(username)
 
     def _snapshot(self, username: str) -> UserSnapshot | None:
-        return self._parts().registry.snapshot(username)
+        return self._access.last().users.snapshot(username)
 
     def _release(self, username: str) -> None:
         self._watches[username] -= 1
@@ -94,13 +93,7 @@ class Users:
 
         # Also while stopped: the run that ended is followed again only as
         # far as the count says
-        self._parts().service.unwatch(username)
-
-    def _require_running(self) -> UsersParts:
-        if not self._running():
-            raise ClientStoppedError("the client is not running")
-
-        return self._parts()
+        self._access.last().user_service.unwatch(username)
 
     # What is known
 
@@ -108,7 +101,7 @@ class Users:
         """What is known about a followed user, ``None`` for other users and
         while there is no connection to the server. Nothing is requested
         """
-        return self._parts().registry.snapshot(username)
+        return self._access.last().users.snapshot(username)
 
     async def watch(self, username: str) -> Watch:
         """Follow a user until the handle is cancelled
@@ -123,13 +116,13 @@ class Users:
 
         :raise ClientStoppedError: the client is stopped
         """
-        parts = self._require_running()
-        await parts.service.watch(username)
-        current = self._parts()
-        if current.service is not parts.service:
+        run = self._access.current()
+        await run.user_service.watch(username)
+        current = self._access.last()
+        if current is not run:
             # A new run was built while the answer was awaited. It followed
             # the watches that existed then, this one was not counted yet
-            current.service.rewatch(username)
+            current.user_service.rewatch(username)
 
         # No await between the check and the count: a run that is built after
         # this follows the watch again
@@ -145,7 +138,7 @@ class Users:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while the request waited. The server may have received it
         """
-        return await self._require_running().service.get_status(username)
+        return await self._access.current().user_service.get_status(username)
 
     async def get_stats(self, username: str) -> UserStats:
         """The stats of a user, the snapshot is updated for a followed user
@@ -154,7 +147,7 @@ class Users:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while the request waited. The server may have received it
         """
-        return await self._require_running().service.get_stats(username)
+        return await self._access.current().user_service.get_stats(username)
 
     async def get_info(self, username: str) -> UserInfo:
         """What a user tells about itself, asked from the user. It is
@@ -163,7 +156,7 @@ class Users:
         :raise PeerError: the user could not be reached
         :raise RequestTimeoutError: the user did not answer
         """
-        return await self._require_running().service.get_info(username)
+        return await self._access.current().user_service.get_info(username)
 
     async def get_interests(self, username: str) -> UserInterests:
         """What a user likes and hates, returned and published as
@@ -173,7 +166,7 @@ class Users:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while the request waited. The server may have received it
         """
-        return await self._require_running().interests.get_user_interests(username)
+        return await self._access.current().interests.get_user_interests(username)
 
     async def get_address(self, username: str) -> PeerAddress:
         """Where the server says the user can be reached
@@ -183,14 +176,14 @@ class Users:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while the request waited. The server may have received it
         """
-        return await self._require_running().service.get_address(username)
+        return await self._access.current().user_service.get_address(username)
 
     async def give_privileges(self, username: str, days: int) -> None:
         """Give some of our privileged days to a user
 
         :raise NotConnectedError: there is no connection to the server
         """
-        self._require_running().service.give_privileges(username, days)
+        self._access.current().user_service.give_privileges(username, days)
 
     # Friends and blocked users, which are settings
 

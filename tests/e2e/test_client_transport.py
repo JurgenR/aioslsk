@@ -46,10 +46,10 @@ class Peer:
         self.user_info_requests: list[tuple[PeerUserInfoRequest.Request, str | None]] = []
 
         for kind in PeerKind:
-            previous = client._connector._acceptors.get(kind)
-            client._connector.set_acceptor(kind, self._acceptor(kind, previous))
+            previous = client._run.connector._acceptors.get(kind)
+            client._run.connector.set_acceptor(kind, self._acceptor(kind, previous))
 
-        client._router.register(
+        client._run.router.register(
             PeerUserInfoRequest.Request,
             lambda message, connection: self.user_info_requests.append((message, connection.username)),
             owner='test',
@@ -61,9 +61,9 @@ class Peer:
             if previous is not None:
                 previous(incoming)
             elif isinstance(incoming.connection, MessageConnection):
-                self.client._scope.spawn(incoming.connection.close(), name='drop')  # nobody owns it
+                self.client._run.scope.spawn(incoming.connection.close(), name='drop')  # nobody owns it
             else:
-                self.client._scope.spawn(incoming.connection.close(), name='drop')
+                self.client._run.scope.spawn(incoming.connection.close(), name='drop')
 
         return accept
 
@@ -118,10 +118,10 @@ class TestLogin:
 
         alice = await make_peer('alice')
 
-        assert alice.client._link.connected
+        assert alice.client._run.link.connected
         assert server.find_user_by_name('alice') is not None
-        await eventually(lambda: server.find_user_by_name('alice').port == alice.client._listener.ports[0] != 0)
-        assert server.find_user_by_name('alice').obfuscated_port == alice.client._listener.ports[1] != 0
+        await eventually(lambda: server.find_user_by_name('alice').port == alice.client._run.listener.ports[0] != 0)
+        assert server.find_user_by_name('alice').obfuscated_port == alice.client._run.listener.ports[1] != 0
 
     async def test_a_wrong_password_is_refused(self, mock_server, make_peer):
         _, server_port = mock_server
@@ -144,18 +144,18 @@ class TestLogin:
         server, _ = mock_server
         alice = await make_peer('alice')
         closed: list[CloseReason] = []
-        session_handler = alice.client._session.on_server_closed
+        session_handler = alice.client._run.session.on_server_closed
 
         def on_closed(reason: CloseReason) -> None:
             closed.append(reason)
             session_handler(reason)
 
-        alice.client._link.set_close_handler(on_closed)
+        alice.client._run.link.set_close_handler(on_closed)
 
         await server.disconnect_peers()
 
         await eventually(lambda: closed)
-        assert not alice.client._link.connected
+        assert not alice.client._run.link.connected
 
     async def test_start_twice_is_a_mistake(self, make_peer):
         alice = await make_peer('alice')
@@ -168,7 +168,7 @@ class TestDirectConnections:
     async def test_connecting_directly(self, make_peer):
         alice, bob = await make_peer('alice'), await make_peer('bob')
 
-        connection = await alice.client._connector.connect('bob', PeerKind.PEER)
+        connection = await alice.client._run.connector.connect('bob', PeerKind.PEER)
 
         assert isinstance(connection, MessageConnection)
         assert connection.username == 'bob'
@@ -180,15 +180,15 @@ class TestDirectConnections:
     async def test_messages_go_both_ways_over_the_connection(self, make_peer):
         alice, bob = await make_peer('alice'), await make_peer('bob')
 
-        await alice.client._pool.send('bob', PeerUserInfoRequest.Request())
+        await alice.client._run.pool.send('bob', PeerUserInfoRequest.Request())
 
         await eventually(lambda: bob.user_info_requests)
         assert bob.user_info_requests[0][1] == 'alice'
         # bob answers over the connection that alice made
-        await bob.client._pool.send('alice', PeerUserInfoRequest.Request())
+        await bob.client._run.pool.send('alice', PeerUserInfoRequest.Request())
         await eventually(lambda: alice.user_info_requests)
         assert alice.user_info_requests[0][1] == 'bob'
-        assert len(bob.client._pool.connections('alice')) == 1
+        assert len(bob.client._run.pool.connections('alice')) == 1
 
     @pytest.mark.parametrize(
         'kind, expected', [(PeerKind.DISTRIBUTED, MessageConnection), (PeerKind.FILE, FileConnection)]
@@ -196,7 +196,7 @@ class TestDirectConnections:
     async def test_the_other_kinds(self, make_peer, kind: PeerKind, expected: type):
         alice, bob = await make_peer('alice'), await make_peer('bob')
 
-        connection = await alice.client._connector.connect('bob', kind)
+        connection = await alice.client._run.connector.connect('bob', kind)
 
         assert isinstance(connection, expected)
         await eventually(lambda: bob.incoming[kind])
@@ -206,26 +206,26 @@ class TestDirectConnections:
     async def test_obfuscated(self, make_peer):
         alice, bob = await make_peer('alice', obfuscate=True), await make_peer('bob')
 
-        await alice.client._pool.send('bob', PeerUserInfoRequest.Request())
+        await alice.client._run.pool.send('bob', PeerUserInfoRequest.Request())
 
         await eventually(lambda: bob.user_info_requests)
         connection = bob.incoming[PeerKind.PEER][0].connection
         assert isinstance(connection, MessageConnection)
         assert connection.obfuscated
-        assert alice.client._pool.connections('bob')[0].obfuscated
+        assert alice.client._run.pool.connections('bob')[0].obfuscated
 
     async def test_only_the_obfuscated_port(self, make_peer):
         alice, bob = await make_peer('alice'), await make_peer('bob', listening_port=NO_PORT)
 
-        await alice.client._pool.send('bob', PeerUserInfoRequest.Request())
+        await alice.client._run.pool.send('bob', PeerUserInfoRequest.Request())
 
         await eventually(lambda: bob.user_info_requests)
-        assert alice.client._pool.connections('bob')[0].obfuscated
+        assert alice.client._run.pool.connections('bob')[0].obfuscated
 
     async def test_distributed_connections_are_plain_after_the_init_message(self, make_peer):
         alice, bob = await make_peer('alice', obfuscate=True), await make_peer('bob')
 
-        connection = await alice.client._connector.connect('bob', PeerKind.DISTRIBUTED)
+        connection = await alice.client._run.connector.connect('bob', PeerKind.DISTRIBUTED)
 
         assert isinstance(connection, MessageConnection)
         assert not connection.obfuscated
@@ -241,7 +241,7 @@ class TestIndirectConnections:
         alice = await make_peer('alice', connect_mode=PeerConnectMode.FALLBACK)
         bob = await make_peer('bob', listening_port=NO_PORT, obfuscated_port=NO_PORT)
 
-        connection = await alice.client._connector.connect('bob', PeerKind.PEER)
+        connection = await alice.client._run.connector.connect('bob', PeerKind.PEER)
 
         assert isinstance(connection, MessageConnection)
         assert connection.username == 'bob'
@@ -254,17 +254,17 @@ class TestIndirectConnections:
         alice = await make_peer('alice', connect_mode=PeerConnectMode.FALLBACK)
         bob = await make_peer('bob', listening_port=NO_PORT, obfuscated_port=NO_PORT)
 
-        await alice.client._pool.send('bob', PeerUserInfoRequest.Request())
+        await alice.client._run.pool.send('bob', PeerUserInfoRequest.Request())
 
         await eventually(lambda: bob.user_info_requests)
-        await bob.client._pool.send('alice', PeerUserInfoRequest.Request())
+        await bob.client._run.pool.send('alice', PeerUserInfoRequest.Request())
         await eventually(lambda: alice.user_info_requests)
 
     async def test_the_race_is_won_by_the_indirect_connection(self, make_peer):
         alice = await make_peer('alice', connect_mode=PeerConnectMode.RACE)
         bob = await make_peer('bob', listening_port=NO_PORT, obfuscated_port=NO_PORT)
 
-        connection = await alice.client._connector.connect('bob', PeerKind.PEER)
+        connection = await alice.client._run.connector.connect('bob', PeerKind.PEER)
 
         assert isinstance(connection, MessageConnection)
         await eventually(lambda: bob.incoming[PeerKind.PEER])
@@ -274,12 +274,12 @@ class TestIndirectConnections:
         alice = await make_peer('alice', connect_mode=PeerConnectMode.RACE)
         bob = await make_peer('bob')
 
-        connection = await alice.client._connector.connect('bob', PeerKind.PEER)
+        connection = await alice.client._run.connector.connect('bob', PeerKind.PEER)
 
         assert not connection.closed.done()  # type: ignore[union-attr]
         # The loser is closed again: bob is not left with two
         await eventually(lambda: bob.incoming[PeerKind.PEER])
-        await eventually(lambda: len(alice.client._connector) == 0)
+        await eventually(lambda: len(alice.client._run.connector) == 0)
         await connection.close()
 
 
@@ -288,18 +288,18 @@ class TestCannotConnect:
         alice = await make_peer('alice', connect_mode=PeerConnectMode.FALLBACK)
 
         with pytest.raises(PeerError):
-            await alice.client._connector.connect('nobody', PeerKind.PEER)
+            await alice.client._run.connector.connect('nobody', PeerKind.PEER)
 
-        assert len(alice.client._requests) == 0
-        assert len(alice.client._connector) == 0
+        assert len(alice.client._run.requests) == 0
+        assert len(alice.client._run.connector) == 0
 
     async def test_in_a_race_too(self, make_peer):
         alice = await make_peer('alice', connect_mode=PeerConnectMode.RACE)
 
         with pytest.raises(PeerError):
-            await alice.client._connector.connect('nobody', PeerKind.PEER)
+            await alice.client._run.connector.connect('nobody', PeerKind.PEER)
 
-        assert len(alice.client._requests) == 0
+        assert len(alice.client._run.requests) == 0
 
     async def test_nobody_can_connect_to_anybody(self, make_peer):
         """Neither listens: bob tells the server that he cannot connect, and alice hears of it"""
@@ -309,26 +309,26 @@ class TestCannotConnect:
         bob = await make_peer('bob', listening_port=NO_PORT, obfuscated_port=NO_PORT)
 
         with pytest.raises(PeerError, match=r'cannot be reached|failed to connect'):
-            await alice.client._connector.connect('bob', PeerKind.PEER)
+            await alice.client._run.connector.connect('bob', PeerKind.PEER)
 
         assert bob.incoming[PeerKind.PEER] == []
-        assert len(alice.client._requests) == 0
+        assert len(alice.client._run.requests) == 0
 
     async def test_not_connected_to_the_server(self, mock_server, make_peer):
         server, _ = mock_server
         alice = await make_peer('alice', connect_mode=PeerConnectMode.FALLBACK)
         await server.disconnect_peers()
-        await eventually(lambda: not alice.client._link.connected)
+        await eventually(lambda: not alice.client._run.link.connected)
 
         with pytest.raises(PeerError):
-            await alice.client._connector.connect('bob', PeerKind.PEER)
+            await alice.client._run.connector.connect('bob', PeerKind.PEER)
 
 
 class TestPool:
     async def test_concurrent_callers_share_one_connect(self, make_peer):
         alice, bob = await make_peer('alice'), await make_peer('bob')
 
-        connections = await asyncio.gather(*[alice.client._pool.get('bob') for _ in range(3)])
+        connections = await asyncio.gather(*[alice.client._run.pool.get('bob') for _ in range(3)])
 
         assert connections[0] is connections[1] is connections[2]
         await eventually(lambda: bob.incoming[PeerKind.PEER])
@@ -338,19 +338,19 @@ class TestPool:
         alice = await make_peer('alice')
         await make_peer('bob')
 
-        first = await alice.client._pool.get('bob')
-        second = await alice.client._pool.get('bob')
+        first = await alice.client._run.pool.get('bob')
+        second = await alice.client._run.pool.get('bob')
 
         assert first is second
 
     async def test_a_closed_connection_is_replaced(self, make_peer):
         alice = await make_peer('alice')
         await make_peer('bob')
-        first = await alice.client._pool.get('bob')
+        first = await alice.client._run.pool.get('bob')
         await first.close()
-        await eventually(lambda: alice.client._pool.connections('bob') == [])
+        await eventually(lambda: alice.client._run.pool.connections('bob') == [])
 
-        second = await alice.client._pool.get('bob')
+        second = await alice.client._run.pool.get('bob')
 
         assert second is not first
         assert not second.closed.done()
@@ -358,8 +358,8 @@ class TestPool:
     async def test_a_caller_that_gives_up_does_not_stop_the_connect_for_the_others(self, make_peer):
         alice = await make_peer('alice')
         await make_peer('bob')
-        leaving = asyncio.ensure_future(alice.client._pool.get('bob'))
-        staying = asyncio.ensure_future(alice.client._pool.get('bob'))
+        leaving = asyncio.ensure_future(alice.client._run.pool.get('bob'))
+        staying = asyncio.ensure_future(alice.client._run.pool.get('bob'))
         await asyncio.sleep(0)
 
         leaving.cancel()
@@ -371,53 +371,53 @@ class TestPool:
     async def test_an_unreachable_user_fails_every_caller(self, make_peer):
         alice = await make_peer('alice')
 
-        results = await asyncio.gather(*[alice.client._pool.get('nobody') for _ in range(2)], return_exceptions=True)
+        results = await asyncio.gather(*[alice.client._run.pool.get('nobody') for _ in range(2)], return_exceptions=True)
 
         assert all(isinstance(result, PeerError) for result in results)
-        assert len(alice.client._pool) == 0
+        assert len(alice.client._run.pool) == 0
 
     async def test_a_connection_the_peer_opened_is_closed_when_nothing_needs_it(self, make_peer):
         alice, bob = await make_peer('alice'), await make_peer('bob')
-        await alice.client._pool.send('bob', PeerUserInfoRequest.Request())
-        await eventually(lambda: bob.client._pool.connections('alice'))
-        connection = bob.client._pool.connections('alice')[0]
+        await alice.client._run.pool.send('bob', PeerUserInfoRequest.Request())
+        await eventually(lambda: bob.client._run.pool.connections('alice'))
+        connection = bob.client._run.pool.connections('alice')[0]
 
-        assert bob.client._pool.close_if_idle(connection)
+        assert bob.client._run.pool.close_if_idle(connection)
 
         await eventually(lambda: connection.closed.done())
-        await eventually(lambda: bob.client._pool.connections('alice') == [])
+        await eventually(lambda: bob.client._run.pool.connections('alice') == [])
 
     async def test_a_connection_that_we_opened_is_not_closed_that_way(self, make_peer):
         alice = await make_peer('alice')
         await make_peer('bob')
-        connection = await alice.client._pool.get('bob')
+        connection = await alice.client._run.pool.get('bob')
 
-        assert not alice.client._pool.close_if_idle(connection)
+        assert not alice.client._run.pool.close_if_idle(connection)
 
     async def test_a_connection_in_use_is_not_closed(self, make_peer):
         alice, bob = await make_peer('alice'), await make_peer('bob')
-        await alice.client._pool.send('bob', PeerUserInfoRequest.Request())
-        await eventually(lambda: bob.client._pool.connections('alice'))
-        connection = bob.client._pool.connections('alice')[0]
+        await alice.client._run.pool.send('bob', PeerUserInfoRequest.Request())
+        await eventually(lambda: bob.client._run.pool.connections('alice'))
+        connection = bob.client._run.pool.connections('alice')[0]
 
-        with bob.client._pool.busy(connection):
-            assert not bob.client._pool.close_if_idle(connection)
+        with bob.client._run.pool.busy(connection):
+            assert not bob.client._run.pool.close_if_idle(connection)
 
-        assert bob.client._pool.close_if_idle(connection)
+        assert bob.client._run.pool.close_if_idle(connection)
 
     async def test_a_connection_with_a_pending_request_is_not_closed(self, make_peer):
         alice, bob = await make_peer('alice'), await make_peer('bob')
-        await alice.client._pool.send('bob', PeerUserInfoRequest.Request())
-        await eventually(lambda: bob.client._pool.connections('alice'))
-        connection = bob.client._pool.connections('alice')[0]
+        await alice.client._run.pool.send('bob', PeerUserInfoRequest.Request())
+        await eventually(lambda: bob.client._run.pool.connections('alice'))
+        connection = bob.client._run.pool.connections('alice')[0]
 
-        async with bob.client._requests.expect(PeerUserInfoRequest.Request, peer='alice'):
-            assert not bob.client._pool.close_if_idle(connection)
+        async with bob.client._run.requests.expect(PeerUserInfoRequest.Request, peer='alice'):
+            assert not bob.client._run.pool.close_if_idle(connection)
 
     async def test_sending_on_a_closed_connection_fails(self, make_peer):
         alice = await make_peer('alice')
         await make_peer('bob')
-        connection = await alice.client._pool.get('bob')
+        connection = await alice.client._run.pool.get('bob')
         await connection.close()
 
         with pytest.raises(ConnectionLost):
@@ -436,7 +436,7 @@ class TestHostGlobalState:
 
         alice = await make_peer('alice')
         bob = await make_peer('bob')
-        await alice.client._pool.send('bob', PeerUserInfoRequest.Request())
+        await alice.client._run.pool.send('bob', PeerUserInfoRequest.Request())
         await alice.client.stop()
         await bob.client.stop()
 

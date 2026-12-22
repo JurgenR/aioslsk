@@ -8,9 +8,9 @@ from dataclasses import replace
 from typing import Protocol
 
 from .._model.config import Config
-from .._model.errors import ClientStoppedError
 from .._model.rooms import RoomList, RoomSnapshot
 from .._model.users import UserSnapshot
+from .run import RunAccess
 
 __all__ = ['Rooms']
 
@@ -35,48 +35,46 @@ class RoomsComponent(Protocol):
     async def set_private_room_invites(self, enabled: bool) -> None: ...
 
 
+class RoomsRun(Protocol):
+    """What the facade needs of a run"""
+
+    @property
+    def rooms(self) -> RoomsComponent: ...
+
+
 class Rooms:
     """The rooms that the server knows and the ones that we joined
 
-    :param source: gives the rooms of the run that is current
+    :param access: gives the run that is current
     :param mutate: changes the configuration, see
         :meth:`.ConfigHolder.mutate_config`
     :param config: gives the configuration as it is now
-    :param running: tells whether the client is running
     """
 
     def __init__(
         self,
-        source: Callable[[], RoomsComponent],
+        access: RunAccess[RoomsRun],
         mutate: Callable[[Callable[[Config], Config]], Awaitable[None]],
         config: Callable[[], Config],
-        running: Callable[[], bool],
     ) -> None:
-        self._source: Callable[[], RoomsComponent] = source
+        self._access: RunAccess[RoomsRun] = access
         self._mutate: Callable[[Callable[[Config], Config]], Awaitable[None]] = mutate
         self._config: Callable[[], Config] = config
-        self._running: Callable[[], bool] = running
-
-    def _rooms(self) -> RoomsComponent:
-        if not self._running():
-            raise ClientStoppedError("the client is not running")
-
-        return self._source()
 
     # What is known
 
     def get(self, name: str) -> RoomSnapshot | None:
         """A room that is in the list of the server or that we are in"""
-        return self._source().get(name)
+        return self._access.last().rooms.get(name)
 
     @property
     def joined(self) -> builtins.list[RoomSnapshot]:
         """The rooms that we are in"""
-        return self._source().joined
+        return self._access.last().rooms.joined
 
     def members(self, name: str) -> builtins.list[UserSnapshot]:
         """The members of a room that we are in"""
-        return self._source().members(name)
+        return self._access.last().rooms.members(name)
 
     async def list(self) -> RoomList:
         """The rooms of the server with their number of users
@@ -85,7 +83,7 @@ class Rooms:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while the request waited. The server may have received it
         """
-        return await self._rooms().room_list()
+        return await self._access.current().rooms.room_list()
 
     # Our own membership
 
@@ -99,7 +97,7 @@ class Rooms:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while the request waited. The server may have received it
         """
-        return await self._rooms().join(name, private)
+        return await self._access.current().rooms.join(name, private)
 
     async def leave(self, name: str) -> None:
         """Leave a room, it is not joined again after a reconnect
@@ -119,7 +117,7 @@ class Rooms:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while waiting. The room may have been left
         """
-        await self._rooms().leave(name)
+        await self._access.current().rooms.leave(name)
 
     @property
     def auto_join(self) -> tuple[str, ...]:
@@ -148,7 +146,7 @@ class Rooms:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while the request waited. The server may have received it
         """
-        await self._rooms().send_message(name, text)
+        await self._access.current().rooms.send_message(name, text)
 
     async def set_ticker(self, name: str, text: str) -> None:
         """Set our ticker in a room that we are in, an empty text removes it
@@ -158,7 +156,7 @@ class Rooms:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while the request waited. The server may have received it
         """
-        await self._rooms().set_ticker(name, text)
+        await self._access.current().rooms.set_ticker(name, text)
 
     async def set_public_chat(self, enabled: bool) -> None:
         """Receive what is said in every public room, as
@@ -167,7 +165,7 @@ class Rooms:
         :raise NotConnectedError: there is no connection to the server. The
             setting is made again after a reconnect
         """
-        await self._rooms().set_public_chat(enabled)
+        await self._access.current().rooms.set_public_chat(enabled)
 
     # Private rooms
 
@@ -178,7 +176,7 @@ class Rooms:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while the request waited. The server may have received it
         """
-        await self._rooms().add_member(name, username)
+        await self._access.current().rooms.add_member(name, username)
 
     async def remove_member(self, name: str, username: str) -> None:
         """Remove a member of a private room that we own or operate
@@ -187,7 +185,7 @@ class Rooms:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while the request waited. The server may have received it
         """
-        await self._rooms().remove_member(name, username)
+        await self._access.current().rooms.remove_member(name, username)
 
     async def add_operator(self, name: str, username: str) -> None:
         """Make a member of a private room that we own an operator
@@ -196,7 +194,7 @@ class Rooms:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while the request waited. The server may have received it
         """
-        await self._rooms().add_operator(name, username)
+        await self._access.current().rooms.add_operator(name, username)
 
     async def remove_operator(self, name: str, username: str) -> None:
         """Make an operator of a private room that we own a plain member
@@ -205,7 +203,7 @@ class Rooms:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while the request waited. The server may have received it
         """
-        await self._rooms().remove_operator(name, username)
+        await self._access.current().rooms.remove_operator(name, username)
 
     async def drop_membership(self, name: str) -> None:
         """Stop being a member of a private room
@@ -214,7 +212,7 @@ class Rooms:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while the request waited. The server may have received it
         """
-        await self._rooms().drop_membership(name)
+        await self._access.current().rooms.drop_membership(name)
 
     async def drop_ownership(self, name: str) -> None:
         """Give up a private room that we own, which removes its members
@@ -223,7 +221,7 @@ class Rooms:
             it is lost while the request is written, the room may have been
             given up
         """
-        await self._rooms().drop_ownership(name)
+        await self._access.current().rooms.drop_ownership(name)
 
     async def set_private_room_invites(self, enabled: bool) -> None:
         """Whether others can make us a member of their private rooms
@@ -232,4 +230,4 @@ class Rooms:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while the request waited. The server may have received it
         """
-        await self._rooms().set_private_room_invites(enabled)
+        await self._access.current().rooms.set_private_room_invites(enabled)

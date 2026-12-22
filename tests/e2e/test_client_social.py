@@ -231,7 +231,7 @@ class TestWatching:
                 )
             )
 
-        bob.client._router.register(m.PeerUserInfoRequest.Request, answer, owner='scripted-peer')
+        bob.client._run.router.register(m.PeerUserInfoRequest.Request, answer, owner='scripted-peer')
 
         info = await alice.client.users.get_info('bob')
 
@@ -243,7 +243,7 @@ class TestWatching:
         bob = await start('bob')
         alice = await start('alice')
         received: list[str | None] = []
-        bob.client._router.register(
+        bob.client._run.router.register(
             m.PeerUserInfoRequest.Request,
             lambda message, connection: received.append(connection.username),
             owner='silent-peer',

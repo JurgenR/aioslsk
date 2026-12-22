@@ -433,8 +433,9 @@ class TestAdmission:
         writes.fail_next()
         store.put(replace(stored, state=TransferState.PAUSED))
         await eventually(lambda: len(writes.batches) == 1)
+        # The writer puts the change back in its own thread, after the failure
+        await eventually(lambda: store.pending == 1)  # stays queued, nothing is scheduled for it
         await let_the_loop_run()
-        assert store.pending == 1  # stays queued, nothing is scheduled for it
         refuse_submission(database, monkeypatch)
 
         with pytest.raises(RuntimeError):

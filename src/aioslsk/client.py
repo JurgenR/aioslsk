@@ -1,9 +1,8 @@
 """The composition root
 
-Everything is built here and nothing does I/O until :meth:`Client.start`. The
-services that use the connections come with later phases, for now the client
-goes as far as logging in, staying logged in, accepting and making peer
-connections and downloading
+Everything is built here and nothing does I/O until :meth:`Client.start`. What
+lives as long as the client (the configuration, the event bus and the facades)
+is in :class:`Client`, what is built again for every start is in the run
 """
 
 from __future__ import annotations
@@ -21,9 +20,9 @@ from ._api.chat import Chat as ChatApi
 from ._api.config_holder import ConfigHolder
 from ._api.interests import Interests as InterestsApi
 from ._api.rooms import Rooms as RoomsApi
+from ._api.run import RunAccess
 from ._api.transfers import Transfers as TransfersApi
 from ._api.users import Users as UsersApi
-from ._api.users import UsersParts
 from ._core.ask import not_connected, to_not_connected
 from ._core.chat import Chat
 from ._core.interests import Interests
@@ -101,6 +100,425 @@ def _data_dir(config: Config) -> Path | None:
     return None if config.data_dir is None else Path(config.data_dir)
 
 
+class _ClientRun:
+    """What lives from one start of the client to the stop after it
+
+    It is built before the start and does no I/O until then, and it stays to
+    be read until the next start replaces it. It is stopped once and never
+    started again. The configuration and the event bus are the client's
+
+    :param opened: the transfers of the run before this one, which the handles
+        read until this run opened its own
+    """
+
+    def __init__(
+        self,
+        bus: EventBus,
+        holder: ConfigHolder,
+        clock: Clock,
+        *,
+        strict: bool,
+        destination_policy: DestinationPolicy | None,
+        download_storage: DownloadStorage | None,
+        opened: tuple[Transfers, str] | None,
+    ) -> None:
+        self._bus: EventBus = bus
+        self._holder: ConfigHolder = holder
+        self._clock: Clock = clock
+        self._destination_policy: DestinationPolicy | None = destination_policy
+        self._download_storage: DownloadStorage | None = download_storage
+        self._owned_storage: FileSystemDownloadStorage | None = None
+        self._startup: asyncio.Task[Exception | None] | None = None
+        self._stop_reason: StateReason | None = None
+        self._shutdown: Once = Once(self._close_everything, name='client/stop')
+        self._events_closed: Once = Once(self._close_events, name='client/stop/events')
+        self._steps: dict[str, Once] = {}
+        """The steps of the shutdown, by name, for the ones that overran"""
+        self.scope: TaskScope = TaskScope('client', strict=strict, clock=clock)
+        # Stopping because of a failure cannot be a task of the scope it closes
+        self._supervisor: TaskScope = TaskScope('client/supervisor', strict=strict, clock=clock)
+
+        publish = bus.publish
+        effective = holder.effective
+        network = effective.select(lambda c: c.network)
+        credentials = effective.select(lambda c: c.credentials)
+
+        self.database: Database = Database(effective.select(_data_dir), on_failure=self.fail)
+        self.transfer_store: TransferStore = TransferStore(self.database)
+
+        self.requests: RequestRegistry = RequestRegistry(clock, strict=strict)
+        self.router: Router = Router(self.requests, strict=strict)
+        self.decoder: Decoder = Decoder()
+        self.limits: RateLimits = RateLimits(network.select(lambda n: n.limits), clock)
+        self.tickets: TicketGenerator = TicketGenerator()
+
+        self.link: ServerLink = ServerLink(
+            network, self.router, self.requests, self.decoder, self.scope.child('server'), clock
+        )
+        self.connector: PeerConnector = PeerConnector(
+            network,
+            credentials,
+            self.link,
+            self.requests,
+            self.limits,
+            self.tickets,
+            self.decoder,
+            self.scope.child('connector'),
+            clock,
+        )
+        self.listener: Listener = Listener(network, self.connector, self.link, self.scope.child('listener'), clock)
+        self.pool: PeerPool = PeerPool(self.connector, self.router, self.requests, self.scope.child('pool'))
+        users_config = effective.select(lambda c: c.users)
+        users_scope = self.scope.child('users')
+        self.tracker: Tracker = Tracker(self.link, self.requests, users_scope, clock)
+        self.users: UserRegistry = UserRegistry(self.tracker, users_config, publish, clock)
+        self.user_service: UserService = UserService(
+            self.users, self.link, self.pool, self.requests, publish, users_scope, clock
+        )
+        self.chat: Chat = Chat(self.link, users_config, publish)
+        self.interests: Interests = Interests(self.link, effective.select(lambda c: c.interests), publish)
+        self.rooms: Rooms = Rooms(
+            self.link,
+            self.requests,
+            self.users,
+            effective.select(lambda c: c.rooms),
+            users_config,
+            publish,
+            self.scope.child('rooms'),
+            clock,
+        )
+        self.session: Session = Session(
+            self.link,
+            self.listener,
+            credentials,
+            network.select(lambda n: n.reconnect),
+            publish,
+            self.scope.child('session'),
+            clock,
+            on_failure=self.fail,
+        )
+
+        for component in (
+            self.connector,
+            self.session,
+            self.users,
+            self.user_service,
+            self.chat,
+            self.interests,
+            self.rooms,
+        ):
+            component.register_handlers(self.router)
+
+        # The order in which the services start their session, and the reverse
+        # order in which they end it
+        self.session.participants.extend([self.users, self.interests, self.rooms])
+        self.connector.set_acceptor(PeerKind.PEER, self.pool.adopt)
+        self.link.set_close_handler(self.session.on_server_closed)
+        holder.set_hooks([self.limits, self.users, self.interests])
+
+        self.transfers: Transfers | None = None
+        """The transfers of this run, once the database is open"""
+        self.opened_transfers: tuple[Transfers, str] | None = opened
+        """The transfers that can be read and the identity of their database,
+        they stay for the handles after the client stopped
+        """
+
+    @property
+    def state(self) -> ClientState:
+        return self.session.state
+
+    @property
+    def starting(self) -> bool:
+        """A caller of :meth:`start` has not returned yet"""
+        return self._startup is not None
+
+    @property
+    def ended(self) -> bool:
+        """The run was asked to stop, it may still be busy with it"""
+        return self._shutdown.started
+
+    def require_finished(self) -> None:
+        """Refuse a new run while anything of this one is busy: it could
+        still use what the new run opens
+
+        :raise ClientStoppedError: something is busy
+        """
+        busy = [name for name, step in self._steps.items() if not step.done]
+        if self.scope.unfinished_owning:
+            busy.append('the tasks that own a resource')
+        if not self._events_closed.done:
+            busy.append('the event delivery')
+        if busy:
+            raise ClientStoppedError(f"the previous run has not finished stopping: {', '.join(busy)}")
+
+    # Starting
+
+    async def start(self) -> None:
+        """Do the steps of :meth:`Client.start`, and undo them when one fails
+        or the caller is cancelled
+        """
+        self._holder.capture()
+        # A task of its own, so that stop() can end it while this waits
+        task = self._supervisor.spawn(self._open(), name='client/start')
+        self._startup = task
+        try:
+            try:
+                await asyncio.wait([task])
+
+            except BaseException:
+                task.cancel()
+                try:
+                    await asyncio.wait([task])
+
+                finally:
+                    await self.stop(None)
+
+                raise
+
+            if task.cancelled():
+                raise ClientStoppedError("the client was stopped while it was starting")
+
+            failure = task.result()
+            if failure is not None:
+                await self.stop(None)
+                if isinstance(failure, ConnectionLost):
+                    raise to_not_connected(failure) from failure
+
+                raise failure
+
+        finally:
+            self._startup = None
+
+    async def _open(self) -> Exception | None:
+        """The steps of :meth:`start`, the failure is the result"""
+        try:
+            await self.database.open()
+            await self._open_transfers()
+            await self.listener.bind()
+            await self.session.connect()
+            await self.session.login()
+            self.listener.start_upnp()
+
+        except Exception as exc:
+            return exc
+
+        return None
+
+    async def _open_transfers(self) -> None:
+        """Build the transfers, wire them and bring them up to date with the
+        database, before anything can start a try
+
+        The transfers wire their own parts, what is left here is what they
+        share with the rest of the client. It runs after the database opened
+        because the files of the partial downloads carry the id of this
+        installation
+        """
+        storage = self._download_storage
+        if storage is None:
+            effective = self._holder.effective.select(lambda c: c.transfers.download)
+            self._owned_storage = default = FileSystemDownloadStorage(effective, self.database.install_id)
+            storage = default
+
+        transfers = Transfers(
+            self.transfer_store,
+            self._bus.publish,
+            self._clock,
+            self.scope.child('transfers'),
+            self._holder.effective.select(lambda c: c.transfers),
+            self.users,
+            self.pool,
+            self.requests,
+            storage,
+            self._destination_policy,
+        )
+        self.users.set_status_listener(transfers.controller.user_status_changed)
+        self.connector.set_acceptor(PeerKind.FILE, transfers.controller.attempts.accept_file_connection)
+        transfers.register_handlers(self.router)
+        self.session.participants.append(transfers.controller)
+
+        self.transfers = transfers
+        self.opened_transfers = (transfers, self.database.store_id)
+        await transfers.start()
+
+    # Stopping
+
+    async def stop(self, reason: StateReason | None) -> None:
+        """Stop the run, see :meth:`Client.stop`. The first reason counts"""
+        if not self._shutdown.started:
+            self._stop_reason = reason
+
+        failure: Exception | None = None
+        try:
+            await self._shutdown.run()
+
+        except Exception as exc:
+            failure = exc
+
+        # The callback that asked is what the delivery would wait for
+        if not self._bus.delivering():
+            await self._events_closed.run()
+
+        if failure is not None:
+            raise failure
+
+    def fail(self, exc: BaseException | None) -> None:
+        """A task that the client cannot do without failed"""
+        logger.error("stopping the client because of an internal error", exc_info=exc)
+        try:
+            self._supervisor.spawn(self.stop(StateReason.INTERNAL_ERROR), name='stop')
+
+        except ScopeClosedError:
+            pass
+
+    async def _close_everything(self) -> None:
+        """Close the components, every one of them within its own time
+
+        A component that is not done in time is not waited for any more, but
+        it is not given up either: its step goes on, the client does not start
+        again before it is done, and the client stops with ``STOP_INCOMPLETE``.
+        What a step owns is closed by that step, never by the deadline
+        """
+        failures: list[Exception] = []
+
+        self.session.stopping(self._stop_reason)
+        try:
+            # The start first, or it opens what the next steps are closing
+            await self._step('the start', self._cancel_start, STARTUP_TIMEOUT, failures)
+            # The tries first: a connection that is closed under a try counts
+            # as a failure of it
+            await self._step('the transfers', self._stop_transfers, TRANSFERS_TIMEOUT, failures)
+            # Nothing new comes in, then what is there is closed, then what runs
+            await self._step('the listener', self.listener.close, LISTENER_TIMEOUT, failures)
+            await self._step('the peer pool', self.pool.close, POOL_TIMEOUT, failures)
+            # Nothing answers any more: whoever waits for a peer is told so now
+            # and not when the request times out
+            self.requests.fail_peers(ClientStoppedError("the client stopped"))
+            await self._step('the server link', lambda: self.link.close(CloseReason.REQUESTED), LINK_TIMEOUT, failures)
+            await self._step(
+                'the tasks', lambda: self.scope.close(TASKS_TIMEOUT), TASKS_TIMEOUT + TASKS_MARGIN, failures
+            )
+            await self._step('the decoder', self.decoder.close, DECODER_TIMEOUT, failures)
+            await self._step('the download storage', self._close_storage, FILES_TIMEOUT, failures)
+            # Last: nothing that uses the database is running any more, or the
+            # step waits for it, see _close_store
+            await self._step('the database', self._close_store, STORE_TIMEOUT, failures)
+
+            # A step that is not done keeps what it owns open
+            unfinished = [name for name, step in self._steps.items() if not step.done]
+            unfinished += [task.get_name() for task in self.scope.unfinished_owning]
+            incomplete = bool(unfinished)
+            if incomplete:
+                logger.warning("the client stopped, but not everything is closed yet : %s", ', '.join(unfinished))
+            self._holder.release()
+            self.session.stopped(StateReason.STOP_INCOMPLETE if incomplete else self._stop_reason)
+
+        finally:
+            self._events_closed.start()
+
+        if len(failures) == 1:
+            raise failures[0]
+        if failures:
+            raise ExceptionGroup("failed to stop the client", failures)
+
+    async def _step(
+        self,
+        name: str,
+        operation: Callable[[], Awaitable[object] | None],
+        deadline: float,
+        failures: list[Exception],
+    ) -> None:
+        """Run a step of the shutdown, and stop waiting for it after
+        ``deadline`` seconds
+        """
+
+        async def run() -> None:
+            try:
+                result = operation()
+                if inspect.isawaitable(result):
+                    await result
+
+            except Exception as exc:
+                logger.debug("closing %s failed : %r", name, exc)
+                failures.append(exc)
+
+        step = Once(run, name=f'client/stop/{name}')
+        self._steps[name] = step
+        try:
+            async with self._clock.timeout(deadline):
+                await step.run()
+
+        except TimeoutError:
+            logger.warning("closing %s is not done after %s seconds, going on without waiting for it", name, deadline)
+
+    async def _stop_transfers(self) -> None:
+        if self.transfers is not None:
+            await self.transfers.stop()
+
+    async def _owning_tasks_ended(self) -> None:
+        """Wait for the tasks that own a resource, which the deadline of the
+        tasks does not end
+        """
+        owning = self.scope.unfinished_owning
+        if owning:
+            await asyncio.wait(owning)
+
+    async def _close_storage(self) -> None:
+        """Close the storage that the client made, once the tasks that own a
+        file are done. A storage that was given is its owner's
+        """
+        await self._owning_tasks_ended()
+
+        storage, self._owned_storage = self._owned_storage, None
+        if storage is not None:
+            await storage.close()
+
+    async def _close_store(self) -> None:
+        """Write what is queued and close the database
+
+        A task that owns a resource may still be using the connection: this
+        waits for it, and the deadline of the step only ends the waiting of
+        the shutdown, not this. The database is closed also when what is
+        queued cannot be written, then the step fails with that error: the
+        changes are lost and the caller has to know
+        """
+        await self._owning_tasks_ended()
+
+        failures: list[Exception] = []
+        try:
+            if self.database.is_open:
+                await self.transfer_store.flush()
+
+        except Exception as exc:
+            logger.error("the transfer changes were not written, they are lost", exc_info=exc)
+            failures.append(exc)
+
+        try:
+            await self.database.close()
+
+        except Exception as exc:
+            failures.append(exc)
+
+        if len(failures) == 1:
+            raise failures[0]
+        if failures:
+            raise ExceptionGroup("failed to close the database", failures)
+
+    async def _cancel_start(self) -> None:
+        task = self._startup
+        if task is None or task.done() or task is asyncio.current_task():
+            return
+
+        task.cancel()
+        await asyncio.wait([task])
+
+    async def _close_events(self) -> None:
+        try:
+            await self._bus.close(EVENT_DELIVERY_TIMEOUT)
+
+        except Exception:
+            logger.exception("closing the event delivery failed")
+
+
 class Client:
     """Entry point of the library
 
@@ -131,131 +549,41 @@ class Client:
         self._bus: EventBus = EventBus(self._clock, strict=self._strict)
         self._events: Events = Events(self._bus)
         self._holder: ConfigHolder = ConfigHolder(config, self._bus.publish, strict=self._strict)
-        self._starting: bool = False
-        self._startup: asyncio.Task[Exception | None] | None = None
-        self._stop_reason: StateReason | None = None
-        self._transfers: Transfers | None = None
-        """The transfers of the run that started last, they stay for the handles
-        to read after the client stopped
-        """
-        self._store_id: str = ''
-        self._owned_storage: FileSystemDownloadStorage | None = None
-        self._transfers_api: TransfersApi = TransfersApi(self._current_transfers, self._is_running)
-        self._users_api: UsersApi = UsersApi(
-            lambda: UsersParts(self._users, self._user_service, self._interests),
-            self._holder.mutate_config,
-            lambda: self._holder.current,
-            self._is_running,
-        )
-        self._chat_api: ChatApi = ChatApi(lambda: self._chat, self._is_running)
-        self._rooms_api: RoomsApi = RoomsApi(
-            lambda: self._rooms, self._holder.mutate_config, lambda: self._holder.current, self._is_running
-        )
-        self._interests_api: InterestsApi = InterestsApi(
-            lambda: self._interests, self._holder.mutate_config, self._is_running
-        )
+        self._run: _ClientRun = self._new_run(None)
+        access: RunAccess[_ClientRun] = RunAccess(lambda: self._run, self._is_running)
+        self._access: RunAccess[_ClientRun] = access
+        mutate = self._holder.mutate_config
+        self._transfers_api: TransfersApi = TransfersApi(access)
+        self._users_api: UsersApi = UsersApi(access, mutate, lambda: self._holder.current)
+        self._chat_api: ChatApi = ChatApi(access)
+        self._rooms_api: RoomsApi = RoomsApi(access, mutate, lambda: self._holder.current)
+        self._interests_api: InterestsApi = InterestsApi(access, mutate)
         # Progress of transfers is merged in the queues that coalesce, and
         # nothing about a transfer overtakes another event about transfers
         self._bus.set_subject(TransferEvent, lambda event: 'transfers')
         self._bus.set_coalescing(TransfersProgressed, merge_progress)
-        self._build()
 
     def _make_clock(self) -> Clock:
         """The clock of every timer, tests replace it"""
         return SystemClock()
 
-    def _build(self) -> None:
-        """Create the components that live for one run of the client"""
-        self._shutdown: Once = Once(self._close_everything, name='client/stop')
-        self._events_closed: Once = Once(self._close_events, name='client/stop/events')
-        self._steps: dict[str, Once] = {}
-        """The steps of the shutdown, by name, for the ones that overran"""
-        self._scope: TaskScope = TaskScope('client', strict=self._strict, clock=self._clock)
-        # Stopping because of a failure cannot be a task of the scope it closes
-        self._supervisor: TaskScope = TaskScope('client/supervisor', strict=self._strict, clock=self._clock)
-
-        effective = self._holder.effective
-        network = effective.select(lambda c: c.network)
-        credentials = effective.select(lambda c: c.credentials)
-
-        self._database: Database = Database(effective.select(_data_dir), on_failure=self._fail)
-        self._transfer_store: TransferStore = TransferStore(self._database)
-
-        self._requests: RequestRegistry = RequestRegistry(self._clock, strict=self._strict)
-        self._router: Router = Router(self._requests, strict=self._strict)
-        self._decoder: Decoder = Decoder()
-        self._limits: RateLimits = RateLimits(network.select(lambda n: n.limits), self._clock)
-        self._tickets: TicketGenerator = TicketGenerator()
-
-        self._link: ServerLink = ServerLink(
-            network, self._router, self._requests, self._decoder, self._scope.child('server'), self._clock
-        )
-        self._connector: PeerConnector = PeerConnector(
-            network,
-            credentials,
-            self._link,
-            self._requests,
-            self._limits,
-            self._tickets,
-            self._decoder,
-            self._scope.child('connector'),
+    def _new_run(self, opened: tuple[Transfers, str] | None) -> _ClientRun:
+        return _ClientRun(
+            self._bus,
+            self._holder,
             self._clock,
+            strict=self._strict,
+            destination_policy=self._destination_policy,
+            download_storage=self._download_storage,
+            opened=opened,
         )
-        self._listener: Listener = Listener(
-            network, self._connector, self._link, self._scope.child('listener'), self._clock
-        )
-        self._pool: PeerPool = PeerPool(self._connector, self._router, self._requests, self._scope.child('pool'))
-        users_config = effective.select(lambda c: c.users)
-        users_scope = self._scope.child('users')
-        self._tracker: Tracker = Tracker(self._link, self._requests, users_scope, self._clock)
-        self._users: UserRegistry = UserRegistry(self._tracker, users_config, self._bus.publish, self._clock)
-        self._user_service: UserService = UserService(
-            self._users, self._link, self._pool, self._requests, self._bus.publish, users_scope, self._clock
-        )
-        self._chat: Chat = Chat(self._link, users_config, self._bus.publish)
-        self._interests: Interests = Interests(self._link, effective.select(lambda c: c.interests), self._bus.publish)
-        self._rooms: Rooms = Rooms(
-            self._link,
-            self._requests,
-            self._users,
-            effective.select(lambda c: c.rooms),
-            users_config,
-            self._bus.publish,
-            self._scope.child('rooms'),
-            self._clock,
-        )
-        self._session: Session = Session(
-            self._link,
-            self._listener,
-            credentials,
-            network.select(lambda n: n.reconnect),
-            self._bus.publish,
-            self._scope.child('session'),
-            self._clock,
-            on_failure=self._fail,
-        )
-
-        self._connector.register_handlers(self._router)
-        self._session.register_handlers(self._router)
-        self._users.register_handlers(self._router)
-        self._user_service.register_handlers(self._router)
-        self._chat.register_handlers(self._router)
-        self._interests.register_handlers(self._router)
-        self._rooms.register_handlers(self._router)
-        # The order in which the services start their session, and the reverse
-        # order in which they end it
-        self._session.participants.extend([self._users, self._interests, self._rooms])
-        self._connector.set_acceptor(PeerKind.PEER, self._pool.adopt)
-        self._link.set_close_handler(self._session.on_server_closed)
-        self._holder.set_hooks([self._limits, self._users, self._interests])
-        self._users_api._replay_watches()  # the facade is part of the client
 
     # What the application can see
 
     @property
     def state(self) -> ClientState:
         """Where the client is, see ``ClientStateChanged``"""
-        return self._session.state
+        return self._run.state
 
     @property
     def config(self) -> Config:
@@ -295,9 +623,6 @@ class Client:
     def _is_running(self) -> bool:
         return self.state not in (ClientState.STOPPED, ClientState.STOPPING)
 
-    def _current_transfers(self) -> tuple[Transfers, str] | None:
-        return None if self._transfers is None else (self._transfers, self._store_id)
-
     async def update_config(self, config: Config) -> None:
         """Replace the configuration
 
@@ -331,103 +656,15 @@ class Client:
         """
         if self.state is ClientState.STOPPING:
             raise ClientStoppedError("the client is stopping")
-        if self.state is not ClientState.STOPPED or self._starting:
+        if self.state is not ClientState.STOPPED or self._run.starting:
             raise RuntimeError("the client has been started already")
-        if self._shutdown.started:
-            self._require_previous_run_finished()
-            self._build()
 
-        self._starting = True
-        try:
-            self._holder.capture()
-            # A task of its own, so that stop() can end it while this waits
-            task = self._supervisor.spawn(self._start(), name='client/start')
-            self._startup = task
-            try:
-                await asyncio.wait([task])
-            except BaseException:
-                task.cancel()
-                try:
-                    await asyncio.wait([task])
-                finally:
-                    await self._stop(None)
-                raise
+        if self._run.ended:
+            self._run.require_finished()
+            self._run = self._new_run(self._run.opened_transfers)
+            self._users_api._replay_watches()  # the facade is part of the client
 
-            if task.cancelled():
-                raise ClientStoppedError("the client was stopped while it was starting")
-
-            failure = task.result()
-            if failure is not None:
-                await self._stop(None)
-                if isinstance(failure, ConnectionLost):
-                    raise to_not_connected(failure) from failure
-
-                raise failure
-        finally:
-            self._startup = None
-            self._starting = False
-
-    async def _start(self) -> Exception | None:
-        """The steps of :meth:`start`, the failure is the result"""
-        try:
-            await self._database.open()
-            await self._open_transfers()
-            await self._listener.bind()
-            await self._session.connect()
-            await self._session.login()
-            self._listener.start_upnp()
-        except Exception as exc:
-            return exc
-
-        return None
-
-    async def _open_transfers(self) -> None:
-        """Build the transfers, wire them and bring them up to date with the
-        database, before anything can start a try
-
-        The transfers wire their own parts, what is left here is what they
-        share with the rest of the client. It runs after the database opened
-        because the files of the partial downloads carry the id of this
-        installation
-        """
-        storage = self._download_storage
-        if storage is None:
-            effective = self._holder.effective.select(lambda c: c.transfers.download)
-            self._owned_storage = default = FileSystemDownloadStorage(effective, self._database.install_id)
-            storage = default
-
-        transfers = Transfers(
-            self._transfer_store,
-            self._bus.publish,
-            self._clock,
-            self._scope.child('transfers'),
-            self._holder.effective.select(lambda c: c.transfers),
-            self._users,
-            self._pool,
-            self._requests,
-            storage,
-            self._destination_policy,
-        )
-        self._users.set_status_listener(transfers.controller.user_status_changed)
-        self._connector.set_acceptor(PeerKind.FILE, transfers.controller.attempts.accept_file_connection)
-        transfers.register_handlers(self._router)
-        self._session.participants.append(transfers.controller)
-
-        self._transfers = transfers
-        self._store_id = self._database.store_id
-        await transfers.start()
-
-    def _require_previous_run_finished(self) -> None:
-        """Refuse to start while anything of the previous run is busy: it
-        could still use what the new run opens
-        """
-        busy = [name for name, step in self._steps.items() if not step.done]
-        if self._scope.unfinished_owning:
-            busy.append('the tasks that own a resource')
-        if not self._events_closed.done:
-            busy.append('the event delivery')
-        if busy:
-            raise ClientStoppedError(f"the previous run has not finished stopping: {', '.join(busy)}")
+        await self._run.start()
 
     async def connect(self) -> None:
         """Connect to the server again after the client became
@@ -437,9 +674,9 @@ class Client:
         :raise RuntimeError: the client is not ``DISCONNECTED``
         :raise NotConnectedError: the server could not be reached
         """
-        self._require_running()
+        run = self._access.current()
         with not_connected():
-            await self._session.connect()
+            await run.session.connect()
 
     async def login(self) -> None:
         """Log in on the connection that :meth:`connect` opened
@@ -450,9 +687,9 @@ class Client:
         :raise NotConnectedError: the server closed the connection before it
             answered
         """
-        self._require_running()
+        run = self._access.current()
         with not_connected():
-            await self._session.login()
+            await run.session.login()
 
     async def stop(self) -> None:
         """Close every connection and stop every task
@@ -468,174 +705,7 @@ class Client:
 
         :raise ExceptionGroup: more than one component failed to close
         """
-        await self._stop(StateReason.REQUESTED)
-
-    def _require_running(self) -> None:
-        if self.state in (ClientState.STOPPED, ClientState.STOPPING):
-            raise ClientStoppedError("the client is not running")
-
-    async def _stop(self, reason: StateReason | None) -> None:
-        if not self._shutdown.started:
-            self._stop_reason = reason
-
-        failure: Exception | None = None
-        try:
-            await self._shutdown.run()
-        except Exception as exc:
-            failure = exc
-
-        # The callback that asked is what the delivery would wait for
-        if not self._bus.delivering():
-            await self._events_closed.run()
-
-        if failure is not None:
-            raise failure
-
-    def _fail(self, exc: BaseException | None) -> None:
-        """A task that the client cannot do without failed"""
-        logger.error("stopping the client because of an internal error", exc_info=exc)
-        try:
-            self._supervisor.spawn(self._stop(StateReason.INTERNAL_ERROR), name='stop')
-        except ScopeClosedError:
-            pass
-
-    async def _close_everything(self) -> None:
-        """Close the components, every one of them within its own time
-
-        A component that is not done in time is not waited for any more, but
-        it is not given up either: its step goes on, the client does not start
-        again before it is done, and the client stops with ``STOP_INCOMPLETE``.
-        What a step owns is closed by that step, never by the deadline
-        """
-        failures: list[Exception] = []
-
-        self._session.stopping(self._stop_reason)
-        try:
-            # The start first, or it opens what the next steps are closing
-            await self._step('the start', self._cancel_start, STARTUP_TIMEOUT, failures)
-            # The tries first: a connection that is closed under a try counts
-            # as a failure of it
-            await self._step('the transfers', self._stop_transfers, TRANSFERS_TIMEOUT, failures)
-            # Nothing new comes in, then what is there is closed, then what runs
-            await self._step('the listener', self._listener.close, LISTENER_TIMEOUT, failures)
-            await self._step('the peer pool', self._pool.close, POOL_TIMEOUT, failures)
-            # Nothing answers any more: whoever waits for a peer is told so now
-            # and not when the request times out
-            self._requests.fail_peers(ClientStoppedError("the client stopped"))
-            await self._step('the server link', lambda: self._link.close(CloseReason.REQUESTED), LINK_TIMEOUT, failures)
-            await self._step(
-                'the tasks', lambda: self._scope.close(TASKS_TIMEOUT), TASKS_TIMEOUT + TASKS_MARGIN, failures
-            )
-            await self._step('the decoder', self._decoder.close, DECODER_TIMEOUT, failures)
-            await self._step('the download storage', self._close_storage, FILES_TIMEOUT, failures)
-            # Last: nothing that uses the database is running any more, or the
-            # step waits for it, see _close_store
-            await self._step('the database', self._close_store, STORE_TIMEOUT, failures)
-
-            # A step that is not done keeps what it owns open
-            unfinished = [name for name, step in self._steps.items() if not step.done]
-            unfinished += [task.get_name() for task in self._scope.unfinished_owning]
-            incomplete = bool(unfinished)
-            if incomplete:
-                logger.warning("the client stopped, but not everything is closed yet : %s", ', '.join(unfinished))
-            self._holder.release()
-            self._session.stopped(StateReason.STOP_INCOMPLETE if incomplete else self._stop_reason)
-        finally:
-            self._events_closed.start()
-
-        if len(failures) == 1:
-            raise failures[0]
-        if failures:
-            raise ExceptionGroup("failed to stop the client", failures)
-
-    async def _step(
-        self,
-        name: str,
-        operation: Callable[[], Awaitable[object] | None],
-        deadline: float,
-        failures: list[Exception],
-    ) -> None:
-        """Run a step of the shutdown, and stop waiting for it after
-        ``deadline`` seconds
-        """
-
-        async def run() -> None:
-            try:
-                result = operation()
-                if inspect.isawaitable(result):
-                    await result
-            except Exception as exc:
-                logger.debug("closing %s failed : %r", name, exc)
-                failures.append(exc)
-
-        step = Once(run, name=f'client/stop/{name}')
-        self._steps[name] = step
-        try:
-            async with self._clock.timeout(deadline):
-                await step.run()
-        except TimeoutError:
-            logger.warning("closing %s is not done after %s seconds, going on without waiting for it", name, deadline)
-
-    async def _stop_transfers(self) -> None:
-        if self._transfers is not None:
-            await self._transfers.stop()
-
-    async def _close_storage(self) -> None:
-        """Close the storage that the client made, once the tasks that own a
-        file are done. A storage that was given is its owner's
-        """
-        owning = self._scope.unfinished_owning
-        if owning:
-            await asyncio.wait(owning)
-
-        storage, self._owned_storage = self._owned_storage, None
-        if storage is not None:
-            await storage.close()
-
-    async def _close_store(self) -> None:
-        """Write what is queued and close the database
-
-        A task that owns a resource may still be using the connection: this
-        waits for it, and the deadline of the step only ends the waiting of
-        the shutdown, not this. The database is closed also when what is
-        queued cannot be written, then the step fails with that error: the
-        changes are lost and the caller has to know
-        """
-        owning = self._scope.unfinished_owning
-        if owning:
-            await asyncio.wait(owning)
-
-        failures: list[Exception] = []
-        try:
-            if self._database.is_open:
-                await self._transfer_store.flush()
-        except Exception as exc:
-            logger.error("the transfer changes were not written, they are lost", exc_info=exc)
-            failures.append(exc)
-
-        try:
-            await self._database.close()
-        except Exception as exc:
-            failures.append(exc)
-
-        if len(failures) == 1:
-            raise failures[0]
-        if failures:
-            raise ExceptionGroup("failed to close the database", failures)
-
-    async def _cancel_start(self) -> None:
-        task = self._startup
-        if task is None or task.done() or task is asyncio.current_task():
-            return
-
-        task.cancel()
-        await asyncio.wait([task])
-
-    async def _close_events(self) -> None:
-        try:
-            await self._bus.close(EVENT_DELIVERY_TIMEOUT)
-        except Exception:
-            logger.exception("closing the event delivery failed")
+        await self._run.stop(StateReason.REQUESTED)
 
     async def __aenter__(self) -> Self:
         await self.start()

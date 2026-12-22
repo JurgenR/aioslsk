@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from typing import Protocol
 
-from .._model.errors import ClientStoppedError
+from .run import RunAccess
 
 __all__ = ['Chat']
 
@@ -15,22 +15,21 @@ class ChatComponent(Protocol):
     async def send_many(self, usernames: Sequence[str], text: str) -> None: ...
 
 
+class ChatRun(Protocol):
+    """What the facade needs of a run"""
+
+    @property
+    def chat(self) -> ChatComponent: ...
+
+
 class Chat:
     """Private messages, the ones that arrive are ``PrivateMessageReceived``
 
-    :param source: gives the chat of the run that is current
-    :param running: tells whether the client is running
+    :param access: gives the run that is current
     """
 
-    def __init__(self, source: Callable[[], ChatComponent], running: Callable[[], bool]) -> None:
-        self._source: Callable[[], ChatComponent] = source
-        self._running: Callable[[], bool] = running
-
-    def _chat(self) -> ChatComponent:
-        if not self._running():
-            raise ClientStoppedError("the client is not running")
-
-        return self._source()
+    def __init__(self, access: RunAccess[ChatRun]) -> None:
+        self._access: RunAccess[ChatRun] = access
 
     async def send(self, username: str, text: str) -> None:
         """Send a private message to a user
@@ -40,7 +39,7 @@ class Chat:
             it is lost while the message is written, the message may or may
             not have arrived
         """
-        await self._chat().send(username, text)
+        await self._access.current().chat.send(username, text)
 
     async def send_many(self, usernames: Sequence[str], text: str) -> None:
         """Send the same private message to several users
@@ -48,4 +47,4 @@ class Chat:
         :raise ClientStoppedError: the client is stopped
         :raise NotConnectedError: see :meth:`send`
         """
-        await self._chat().send_many(usernames, text)
+        await self._access.current().chat.send_many(usernames, text)

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
 
+from aioslsk._api.run import RunAccess
 from aioslsk._api.transfers import Transfers as TransfersApi
 from aioslsk._core.transfers.component import Transfers
 from aioslsk._model.config import DownloadConfig, TransferConfig
@@ -49,7 +51,11 @@ class Rig:
         )
         self.running = True
         self.store_id = 'store-1'
-        self.api = TransfersApi(lambda: (self.transfers, self.store_id), lambda: self.running)
+        self.api = TransfersApi(RunAccess(lambda: self, lambda: self.running))
+
+    @property
+    def opened_transfers(self) -> tuple[Transfers, str]:
+        return self.transfers, self.store_id
 
 
 @pytest_asyncio.fixture
@@ -209,7 +215,7 @@ class TestApi:
                 call()
 
     async def test_before_the_first_start(self):
-        api = TransfersApi(lambda: None, lambda: True)
+        api = TransfersApi(RunAccess(lambda: SimpleNamespace(opened_transfers=None), lambda: True))
 
         with pytest.raises(ClientStoppedError):
             await api.download('alice', FILE)
