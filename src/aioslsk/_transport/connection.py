@@ -240,7 +240,7 @@ class MessageConnection:
 
             await self._drain(self._write_timeout)
 
-    async def send_serialized(self, data: bytes) -> None:
+    async def send_serialized(self, data: bytes, *, valid: Callable[[], bool] = lambda: True) -> bool:
         """Send a message that is serialized already, such as a large reply
 
         A slow peer has the time that it needs, as long as it takes something
@@ -250,10 +250,17 @@ class MessageConnection:
         a write was sent, only that all of it was, so with everything in one
         write a slow peer looks like one that takes nothing
 
+        :param valid: asked when it is the turn of this message, right before
+            its first byte. A message that is not valid any more is not sent.
+            Once it has begun it is sent to its end
+        :return: whether it was sent
         :raise ConnectionLost: as for :meth:`send`
         """
         async with self._large:
             self._require_open()
+            if not valid():
+                return False
+
             if self.obfuscated:
                 data = obfuscation.encode(data)
 
@@ -281,6 +288,7 @@ class MessageConnection:
                         self._put(held)
 
             self._touch()
+            return True
 
     async def _drain(self, timeout: float) -> None:
         """Wait until the buffer is as good as empty, for as long as the peer

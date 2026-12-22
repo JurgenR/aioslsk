@@ -10,11 +10,16 @@ import pytest
 import pytest_asyncio
 
 from aioslsk._core.session import SessionInfo
+from aioslsk._core.shares import service
+from aioslsk._core.shares.exclude import Exclusions
+from aioslsk._core.shares.layout import local_path
+from aioslsk._core.shares.scanner import excluded_files
 from aioslsk._core.shares.service import Shares, VisibleShares
 from aioslsk._model.config import (
     Config,
     Credentials,
     DownloadConfig,
+    ExcludeRules,
     SharedDirectoryConfig,
     SharesConfig,
     TransferConfig,
@@ -23,7 +28,8 @@ from aioslsk._model.config import (
 from aioslsk._model.enums import BlockFlag, ShareAccess
 from aioslsk._model.errors import ShareError
 from aioslsk._store.db import Database
-from aioslsk._store.shares_index import ScannedFile, ShareCounts, SharesIndex
+from aioslsk._store.search_query import SearchQuery
+from aioslsk._store.shares_index import ScannedFile, ShareCounts, SharesIndex, StoredFile
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
 from aioslsk._util.tasks import TaskScope
@@ -387,6 +393,134 @@ class TestRescanning:
         await h.settle()
 
         assert asked == [{await h.id_of('/a')}]
+
+
+class TestNewRules:
+    """What is excluded is gone before any scan"""
+
+    @pytest.mark.parametrize('kind', ['directory', 'names', 'incomplete'])
+    async def test_what_is_excluded_is_gone(self, h: Harness, kind: str):
+        await h.open(shared('/a'), shared('/b'))
+        await h.add('/a', 'song', 'x\\1', 'x\\y\\2')
+        await h.add('/b', 'x\\3')
+
+        match kind:
+            case 'directory':
+                h.change(shared('/a', exclude=('/a/x',)), shared('/b'))
+
+            case 'names':
+                h.change(shared('/a'), shared('/b'), exclude=ExcludeRules(names=('x',)))
+
+            case _:
+                h.apply(replace(h.config, transfers=TransferConfig(DownloadConfig(incomplete_directory='/a/x'))))
+
+        await h.shares.updated()
+
+        assert h.finds('a\\song')
+        assert not h.finds('a\\x\\1') and not h.finds('a\\x\\y\\2')
+        assert h.finds('b\\x\\3') is (kind != 'names')
+        assert h.shares.counts().files == (1 if kind == 'names' else 2)
+
+    @pytest.mark.parametrize(
+        'rules',
+        [
+            ExcludeRules(),
+            ExcludeRules(names=('x', '*.nfo')),
+            ExcludeRules(paths=('x/y', '**/deep/*.mp3')),
+            ExcludeRules(hidden=False),
+        ],
+    )
+    def test_the_same_as_for_each_file_by_itself(self, rules: ExcludeRules):
+        directory = absolute('/a')
+        folders = ['', 'x', 'x\\y', 'X\\y\\z', 'ok\\deep', '.git\\a', 'gone\\b', 'one\\file']
+        names = ['1.mp3', '2.nfo', '.dot', 'x', 'Thumbs.db']
+        files = [StoredFile(0, 1, folder, None, name, None, 1, 1, None) for folder in folders for name in names]
+        # Names on disk that are not the ones that others see
+        files.append(StoredFile(0, 1, 'x', 'local', '1.mp3', 'x', 1, 1, None))
+        files.append(StoredFile(0, 1, 'ok', 'x', '1.mp3', None, 1, 1, None))
+        files = [replace(file, id=number) for number, file in enumerate(files)]
+        settings = SharedDirectoryConfig(directory, exclude=(directory / 'gone', directory / 'one' / 'file' / '1.mp3'))
+        exclusions = Exclusions(rules, settings)
+
+        def is_excluded(file: StoredFile) -> bool:
+            return exclusions.why(local_path(directory, file).relative_to(directory).parts) is not None
+
+        expected = [file.id for file in files if is_excluded(file)]
+        assert excluded_files(exclusions, directory, files) == expected
+        assert 0 < len(expected) < len(files)
+
+    async def test_rules_that_changed_while_stopped(self, h: Harness):
+        await h.open(shared('/a'))
+        await h.add('/a', 'song', 'x\\1')
+        share_id = await h.id_of('/a')
+        await h.index.set_scanned(share_id, 1, h.shares.scan_targets()[share_id].fingerprint)
+
+        h.shares = h.make()
+        await h.open(shared('/a', exclude=('/a/x',)))
+
+        assert h.finds('a\\song') and not h.finds('a\\x\\1')
+
+    async def test_another_change_meanwhile(self, h: Harness, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(service, 'CHECK_FILES', 1)
+        await h.open(shared('/a'), shared('/b'))
+        await h.add('/a', 'song', 'x\\1', 'x\\2')
+        read, changed = h.index.files, False
+
+        async def change(*args, **kwargs):
+            nonlocal changed
+            files = await read(*args, **kwargs)
+            if not changed:
+                changed = True
+                h.change(shared('/a', exclude=('/a/x',)), shared('/b', alias='c'))
+
+            return files
+
+        monkeypatch.setattr(h.index, 'files', change)
+        h.change(shared('/a', exclude=('/a/x',)), shared('/b'))
+        await h.shares.updated()
+
+        assert names(h.shares) == ['a', 'c']
+        assert h.finds('a\\song') and not h.finds('a\\x\\1') and not h.finds('a\\x\\2')
+
+    async def test_a_reply_from_before_they_were_gone(self, h: Harness, monkeypatch: pytest.MonkeyPatch):
+        await h.open(shared('/a'))
+        await h.add('/a', 'song', 'x\\1')
+        remove, started, go_on = h.index.remove_files, asyncio.Event(), asyncio.Event()
+
+        async def slow(*args):
+            started.set()
+            await go_on.wait()
+            return await remove(*args)
+
+        monkeypatch.setattr(h.index, 'remove_files', slow)
+        h.change(shared('/a', exclude=('/a/x',)))
+        await started.wait()
+        browse = await h.shares.shares_reply(STRANGER)
+        found = await h.shares.find_files(SearchQuery.parse('1'), h.shares.visible(STRANGER), 10)
+        assert browse is not None and browse.is_current() and h.shares.is_current(found)
+
+        go_on.set()
+        await h.shares.updated()
+
+        assert not browse.is_current()
+        assert not h.shares.is_current(found)
+
+    async def test_nothing_is_checked_for_another_directory(self, h: Harness, monkeypatch: pytest.MonkeyPatch):
+        await h.open(shared('/a'))
+        await h.add('/a', 'song')
+        asked: list[int] = []
+        read = h.index.files
+
+        async def files(share_id: int, **kwargs):
+            asked.append(share_id)
+            return await read(share_id, **kwargs)
+
+        monkeypatch.setattr(h.index, 'files', files)
+        # A link could lead to it, so all of them are scanned again
+        h.change(shared('/a'), shared('/b'))
+        await h.shares.updated()
+
+        assert asked == [await h.id_of('/b')]
 
 
 class TestNested:

@@ -17,7 +17,7 @@ example, refuses what was found before and is read again
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Coroutine, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -25,7 +25,7 @@ import json
 import logging
 from pathlib import Path
 import threading
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from ..._model.config import ExcludeRules, SharedDirectoryConfig
 from ..._model.enums import ShareStatus
@@ -33,15 +33,15 @@ from ..._model.events import Event, ScanFinished, ScanProgressed, ScanStarted
 from ..._model.hooks import AttributeExtractor
 from ..._model.shares import ScanIssue, ScanResult, ShareScanResult
 from ..._model.types import ShareId
-from ..._store.shares_index import FileAttributes, SharesIndex, StoredFile, StoredShare
+from ..._store.shares_index import FileAttributes, ScannedFile, SharesIndex, StoredFile, StoredShare
 from ..._util.clock import Clock, epoch_to_datetime
-from ..._util.tasks import TaskScope, run_uninterruptible
+from ..._util.tasks import TaskScope, run_to_completion, run_uninterruptible
 from .exclude import Exclusions
 from .layout import SEPARATOR, local_path, remote_name
 from .metadata import encode_attributes
 from .walk import WalkedFolder, name_key, walk
 
-__all__ = ['ScanTarget', 'Scanner']
+__all__ = ['CHECK_FILES', 'STORE_FILES', 'ScanTarget', 'Scanner', 'excluded_files']
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +100,11 @@ class ScanTarget:
                 None if self.incomplete is None else str(self.incomplete),
             ]
         )
+
+    @property
+    def excludes(self) -> tuple[object, ...]:
+        """The rules that only need the path of a file"""
+        return self.exclude, self.rules, self.incomplete
 
     def exclusions(self) -> Exclusions:
         """The rules, made in a thread because it looks at the disk"""
@@ -185,8 +190,8 @@ class Scanner:
 
     :param targets: gives what there is to scan at this moment
     :param extractor: reads the attributes of a file, in a thread
-    :param changed: called when the files of a share changed, or what is known
-        about them
+    :param files_changed: called when the files of a share changed
+    :param attributes_changed: called when only more is known about them
     """
 
     def __init__(
@@ -194,7 +199,8 @@ class Scanner:
         index: SharesIndex,
         targets: Callable[[], dict[int, ScanTarget]],
         extractor: AttributeExtractor,
-        changed: Callable[[], Awaitable[None]],
+        files_changed: Callable[[], Coroutine[Any, Any, None]],
+        attributes_changed: Callable[[], None],
         publish: Callable[[Event], None],
         scope: TaskScope,
         clock: Clock,
@@ -202,7 +208,8 @@ class Scanner:
         self._index: SharesIndex = index
         self._targets: Callable[[], dict[int, ScanTarget]] = targets
         self._extractor: AttributeExtractor = extractor
-        self._changed: Callable[[], Awaitable[None]] = changed
+        self._files_changed: Callable[[], Coroutine[Any, Any, None]] = files_changed
+        self._attributes_changed: Callable[[], None] = attributes_changed
         self._publish: Callable[[Event], None] = publish
         self._scope: TaskScope = scope
         self._clock: Clock = clock
@@ -310,7 +317,7 @@ class Scanner:
 
     def _start(self) -> None:
         if self._worker is None and self._waiting is not None:
-            self._worker = self._scope.spawn(self._work(), name='scan the shares')
+            self._worker = self._scope.spawn(self._work(), name='scan the shares', owning=True)
 
     async def _work(self) -> None:
         try:
@@ -350,8 +357,8 @@ class Scanner:
         self._publish(ScanStarted(tuple(ShareId(share_id) for share_id in wanted)))
         try:
             version = getattr(self._extractor, 'version', None)
-            if isinstance(version, str):
-                await self._index.use_extractor(version)
+            if isinstance(version, str) and await self._index.use_extractor(version):
+                self._attributes_changed()
 
             for share_id in wanted:
                 tally = _Tally(targets[share_id], request.only(share_id))
@@ -359,7 +366,11 @@ class Scanner:
                 if tally.only is None:
                     self._set_scanning(share_id, True)
                     if request.full is None or share_id in request.full:
-                        await self._index.forget_attributes(share_id)
+                        try:
+                            await self._index.forget_attributes(share_id)
+
+                        finally:
+                            self._attributes_changed()
 
                 await self._walk_share(tally)
                 if tally.generation is None:
@@ -465,7 +476,7 @@ class Scanner:
 
         finally:
             if tally.added + tally.updated + tally.removed != before:
-                await self._changed()
+                await run_to_completion(self._files_changed())
 
     async def _read_share(self, tally: _Tally) -> None:
         """The second stage for one share, with the first one again when the
@@ -473,7 +484,7 @@ class Scanner:
         """
         share_id = tally.target.share_id
         while tally.generation is not None:
-            read = tally.read
+            read = tally.read + tally.failed
             try:
                 await self._read_new(tally, tally.generation, tally.only)
 
@@ -484,8 +495,8 @@ class Scanner:
                 continue
 
             finally:
-                if tally.read != read:
-                    await self._changed()
+                if tally.read + tally.failed != read:
+                    self._attributes_changed()
 
             if tally.only is not None:
                 # Nothing is known about the rest of it
@@ -514,7 +525,7 @@ class Scanner:
         """Take out what new rules exclude, which is faster than the walk"""
         after = 0
         while files := await self._index.files(tally.target.share_id, after=after, limit=CHECK_FILES):
-            excluded = await self._in_thread(_excluded, exclusions, tally.target.path, files)
+            excluded = await self._in_thread(excluded_files, exclusions, tally.target.path, files)
             await self._remove(tally, generation, excluded)
             after = files[-1].id
 
@@ -543,16 +554,7 @@ class Scanner:
 
             files = [file for folder in readable for file in folder.files]
             for start in range(0, len(files), STORE_FILES):
-                stored = await self._index.store_files(target.share_id, generation, files[start : start + STORE_FILES])
-                if stored is None:
-                    raise _ChangedError
-
-                tally.added += stored.added
-                tally.updated += stored.updated
-                tally.unchanged += stored.unchanged
-                tally.pending += len(stored.to_read)
-                if only is not None:
-                    tally.to_read.extend(stored.to_read)
+                await run_to_completion(self._store_files(tally, generation, files[start : start + STORE_FILES]))
 
             await self._remove_gone(tally, generation, readable, unknown)
             tally.folders += len(batch)
@@ -585,6 +587,35 @@ class Scanner:
             ]
             await self._remove_gone(tally, generation, missed, unknown)
 
+    # What is stored is stored, also when the scan is cancelled meanwhile. These
+    # run to their end, so that what they did is always counted
+
+    async def _store_files(self, tally: _Tally, generation: int, files: list[ScannedFile]) -> None:
+        stored = await self._index.store_files(tally.target.share_id, generation, files)
+        if stored is None:
+            raise _ChangedError
+
+        tally.added += stored.added
+        tally.updated += stored.updated
+        tally.unchanged += stored.unchanged
+        tally.pending += len(stored.to_read)
+        if tally.only is not None:
+            tally.to_read.extend(stored.to_read)
+
+    async def _remove_files(self, tally: _Tally, generation: int, file_ids: list[int]) -> None:
+        removed = await self._index.remove_files(tally.target.share_id, generation, file_ids)
+        if removed is None:
+            raise _ChangedError
+
+        tally.removed += removed
+
+    async def _store_attributes(self, tally: _Tally, generation: int, read: list[FileAttributes], failed: int) -> None:
+        if await self._index.store_attributes(tally.target.share_id, generation, read) is None:
+            raise _ChangedError
+
+        tally.read += len(read) - failed
+        tally.failed += failed
+
     async def _remove_gone(
         self, tally: _Tally, generation: int, folders: Collection[WalkedFolder], unknown: Collection[str]
     ) -> None:
@@ -605,31 +636,21 @@ class Scanner:
 
     async def _remove(self, tally: _Tally, generation: int, file_ids: list[int]) -> None:
         for start in range(0, len(file_ids), STORE_FILES):
-            chunk = file_ids[start : start + STORE_FILES]
-            removed = await self._index.remove_files(tally.target.share_id, generation, chunk)
-            if removed is None:
-                raise _ChangedError
-
-            tally.removed += removed
+            await run_to_completion(self._remove_files(tally, generation, file_ids[start : start + STORE_FILES]))
 
     # The attributes
 
     async def _read_attributes(self, tally: _Tally, generation: int) -> None:
         target = tally.target
-        after = 0
-        while files := await self._index.files(target.share_id, after=after, limit=READ_ATTRIBUTES, unread=True):
-            after = files[-1].id
+        after: StoredFile | None = None
+        while files := await self._index.unread_files(target.share_id, after=after, limit=READ_ATTRIBUTES):
+            after = files[-1]
             await self._read_files(tally, generation, files)
 
     async def _read_files(self, tally: _Tally, generation: int, files: list[StoredFile]) -> None:
         target = tally.target
         read, failed = await self._in_thread(_extract, self._extractor, target.path, files, self._stop)
-        stored = await self._index.store_attributes(target.share_id, generation, read)
-        if stored is None:
-            raise _ChangedError
-
-        tally.read += len(read) - failed
-        tally.failed += failed
+        await run_to_completion(self._store_attributes(tally, generation, read, failed))
         tally.pending = max(tally.pending - len(files), 0)
         self._tell(tally)
 
@@ -693,9 +714,26 @@ def _next_folders(folders: Iterator[WalkedFolder]) -> list[WalkedFolder]:
     return batch
 
 
-def _excluded(exclusions: Exclusions, directory: Path, files: list[StoredFile]) -> list[int]:
-    paths = ((file.id, local_path(directory, file).relative_to(directory)) for file in files)
-    return [file_id for file_id, path in paths if exclusions.why(path.parts) is not None]
+def excluded_files(exclusions: Exclusions, directory: Path, files: Collection[StoredFile]) -> list[int]:
+    """The ids of the files that the rules exclude, by where they are
+
+    :param directory: the shared directory that they are in
+    """
+    excluded: list[int] = []
+    # Files of the same folder come together, the folder is looked at once
+    folders: dict[tuple[str, str | None], tuple[str, ...] | None] = {}
+    for file in files:
+        path = local_path(directory, file)
+        key = file.folder, file.local_folder
+        if key not in folders:
+            folder = path.parent.relative_to(directory).parts
+            folders[key] = folder if exclusions.why(folder) is None else None
+
+        parts = folders[key]
+        if parts is None or exclusions.why_entry((*parts, path.name), path) is not None:
+            excluded.append(file.id)
+
+    return excluded
 
 
 def _extract(

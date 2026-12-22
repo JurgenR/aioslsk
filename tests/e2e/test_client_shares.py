@@ -531,3 +531,36 @@ class TestAnswering:
 
         finally:
             await bob.stop()
+
+
+async def test_a_scan_that_does_not_end_keeps_the_database_open(make, clock: ManualClock, tmp_path: Path):
+    alice = make(SharedDirectoryConfig(tmp_path / 'music'))
+    (tmp_path / 'music').mkdir()
+    await alice.client.start()
+    await alice.idle()
+    run = alice.client._run
+    index = run.shares.scanner._index
+    store, reached, release = index.store_files, asyncio.Event(), asyncio.Event()
+
+    async def held(*args):
+        reached.set()
+        await release.wait()
+        return await store(*args)
+
+    index.store_files = held
+    alice.write('music/a')
+    scan = asyncio.ensure_future(alice.client.shares.scan())
+    await reached.wait()
+    stopping = asyncio.ensure_future(alice.client.stop())
+    while not stopping.done():
+        await let_the_loop_run()
+        await clock.advance(5)
+
+    await stopping
+    assert run.database.is_open
+
+    # What the scan still stores is stored
+    release.set()
+    result = await scan
+    assert (result.cancelled, result.shares[0].added) == (True, 1)
+    await eventually(lambda: not run.database.is_open)

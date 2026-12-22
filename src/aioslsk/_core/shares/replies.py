@@ -8,7 +8,7 @@ take seconds of the event loop and a lot of memory
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import struct
 import zlib
@@ -21,6 +21,8 @@ from .layout import SEPARATOR, extension_of
 
 __all__ = [
     'FoundFile',
+    'FoundFiles',
+    'Reply',
     'ReplyCache',
     'UploadLoad',
     'encode_directory_reply',
@@ -50,6 +52,30 @@ class FoundFile:
 
     prefix: str
     file: StoredFile
+
+
+@dataclass(frozen=True, slots=True)
+class FoundFiles:
+    """What a search found
+
+    :param rules: what the configuration of the shares was then, see
+        :meth:`.Shares.is_current`
+    """
+
+    files: tuple[FoundFile, ...]
+    rules: int
+
+
+@dataclass(frozen=True, slots=True)
+class Reply:
+    """A message for a peer, and whether the peer may still have it
+
+    :param is_current: to ask right before the first byte is sent: who may see
+        what can change while the message waits for its turn
+    """
+
+    data: bytes
+    is_current: Callable[[], bool]
 
 
 @dataclass(frozen=True, slots=True)

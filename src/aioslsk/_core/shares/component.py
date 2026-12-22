@@ -85,7 +85,14 @@ class SharedDirectories:
 
         self.service: Shares = Shares(index, link, config, users, downloads, search, scope)
         self.scanner: Scanner = Scanner(
-            index, self.service.scan_targets, extractor, self.service.refresh_counts, publish, scope, clock
+            index,
+            self.service.scan_targets,
+            extractor,
+            self.service.refresh_counts,
+            self.service.attributes_changed,
+            publish,
+            scope,
+            clock,
         )
         self.service.set_rescan_listener(self._scan_changed)
         self.service.set_update_listener(self._tell)

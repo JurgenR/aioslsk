@@ -27,13 +27,13 @@ def data(name: str, extension: str = '', attributes: list[Attribute] | None = No
 async def browse(h: Harness, username: str) -> m.PeerSharesReply.Request:
     reply = await h.shares.shares_reply(username)
     assert reply is not None
-    return m.PeerSharesReply.Request.deserialize(0, reply)
+    return m.PeerSharesReply.Request.deserialize(0, reply.data)
 
 
 async def folder(h: Harness, username: str, directory: str) -> m.PeerDirectoryContentsReply.Request:
     reply = await h.shares.directory_reply(username, 7, directory)
     assert reply is not None
-    return m.PeerDirectoryContentsReply.Request.deserialize(0, reply)
+    return m.PeerDirectoryContentsReply.Request.deserialize(0, reply.data)
 
 
 class TestShares:
@@ -105,8 +105,10 @@ class TestShares:
         await h.add('/Music', 'a')
 
         together = await asyncio.gather(*[h.shares.shares_reply(name) for name in ('x', 'y', 'z')])
-        assert together[0] is together[1] is together[2]
-        assert await h.shares.shares_reply(STRANGER) is together[0]
+        first, second, third = [reply.data for reply in together if reply is not None]
+        assert first is second is third
+        again = await h.shares.shares_reply(STRANGER)
+        assert again is not None and again.data is first
 
         await h.add('/Music', 'b')
         assert len((await browse(h, STRANGER)).directories[0].files) == 2
@@ -133,7 +135,7 @@ class TestShares:
 
         else:
             assert reply is not None
-            assert m.PeerSharesReply.Request.deserialize(0, reply).directories == []
+            assert m.PeerSharesReply.Request.deserialize(0, reply.data).directories == []
 
 
 class TestDirectories:
