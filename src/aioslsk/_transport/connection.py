@@ -24,6 +24,7 @@ from .constants import (
     CHUNK_SIZE,
     DISCONNECT_TIMEOUT,
     PEER_READ_TIMEOUT,
+    PIECE_SIZE,
     TRANSFER_TIMEOUT,
     WRITE_HIGH_WATER,
     WRITE_TIMEOUT,
@@ -138,6 +139,12 @@ class MessageConnection:
         self._reserved: int = 0
         self._admitting: bool = False
         self._written: int = 0
+        self._unsent: int = 0
+        """Bytes of the large message that the transport does not have yet"""
+        self._held: list[bytes] = []
+        """What was written while a large message is sent, it goes after it"""
+        self._large: asyncio.Lock = asyncio.Lock()
+        """Held while a large message is sent"""
         self._sent_before: int = 0
         """What was sent when the connection was last looked at for being idle"""
         self._last_activity: float = self._clock.monotonic()
@@ -160,7 +167,7 @@ class MessageConnection:
     @property
     def buffered(self) -> int:
         """Bytes that are written but not yet sent"""
-        return self._writer.transport.get_write_buffer_size()
+        return self._writer.transport.get_write_buffer_size() + self._unsent + sum(map(len, self._held))
 
     @property
     def _sent(self) -> int:
@@ -226,18 +233,54 @@ class MessageConnection:
             peer took nothing for the write timeout
         """
         self._write(self._encode(messages))
-        await self._drain(self._write_timeout)
+        waits = self._large.locked()
+        async with self._large:
+            if waits:
+                self._require_open()
+
+            await self._drain(self._write_timeout)
 
     async def send_serialized(self, data: bytes) -> None:
         """Send a message that is serialized already, such as a large reply
 
         A slow peer has the time that it needs, as long as it takes something
-        within the read timeout
+        within the read timeout. What others send meanwhile waits for it
+
+        It goes in pieces. On Windows the transport does not tell how much of
+        a write was sent, only that all of it was, so with everything in one
+        write a slow peer looks like one that takes nothing
 
         :raise ConnectionLost: as for :meth:`send`
         """
-        self._write(obfuscation.encode(data) if self.obfuscated else data)
-        await self._drain(self._read_timeout)
+        async with self._large:
+            self._require_open()
+            if self.obfuscated:
+                data = obfuscation.encode(data)
+
+            self._unsent = len(data)
+            self._written += len(data)
+            self._touch()
+            try:
+                for start in range(0, len(data), PIECE_SIZE):
+                    piece = data[start : start + PIECE_SIZE]
+                    self._put(piece)
+                    self._unsent -= len(piece)
+                    await self._drain(self._read_timeout)
+
+            finally:
+                if self._unsent:
+                    # Nothing can come after half a message
+                    self._unsent = 0
+                    self._held.clear()
+                    self._abort(CloseReason.REQUESTED)
+
+                elif self._held:
+                    held = b''.join(self._held)
+                    self._held.clear()
+                    if not self.closed.done():
+                        self._put(held)
+
+            self._touch()
 
     async def _drain(self, timeout: float) -> None:
         """Wait until the buffer is as good as empty, for as long as the peer
@@ -284,18 +327,29 @@ class MessageConnection:
 
         return b''.join(message.serialize() for message in messages)
 
-    def _write(self, data: bytes) -> None:
+    def _require_open(self) -> None:
         if self.closed.done():
             raise ConnectionLost(self.closed.result())
 
+    def _write(self, data: bytes) -> None:
+        self._require_open()
+        if self._unsent or self._held:
+            self._held.append(data)
+
+        else:
+            self._put(data)
+
+        self._written += len(data)
+        self._touch()
+
+    def _put(self, data: bytes) -> None:
+        """Give data to the transport"""
+        self._require_open()
         try:
             self._writer.write(data)
         except OSError as exc:
             self._abort(CloseReason.WRITE_ERROR)
             raise ConnectionLost(CloseReason.WRITE_ERROR, str(exc)) from exc
-
-        self._written += len(data)
-        self._touch()
 
     async def _read_frame(self) -> bytes | None:
         try:
