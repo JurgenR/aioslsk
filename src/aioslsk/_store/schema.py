@@ -81,7 +81,50 @@ def _initial(connection: sqlite3.Connection) -> None:
     )
 
 
-MIGRATIONS: tuple[Migration, ...] = (_initial,)
+def _shared_files(connection: sqlite3.Connection) -> None:
+    """The shares, their folders and their files
+
+    The tables of the search terms are not here: which ones there are depends
+    on what SQLite can do, so the index makes them when it opens. An id of a
+    share or a file is never used again, somebody may still hold the old one
+    """
+    connection.execute(
+        """
+        CREATE TABLE shares (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            path TEXT NOT NULL UNIQUE,
+            generation INTEGER NOT NULL DEFAULT 1
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE folders (
+            id INTEGER PRIMARY KEY,
+            share_id INTEGER NOT NULL REFERENCES shares (id),
+            remote_path TEXT NOT NULL,
+            local_path TEXT,
+            UNIQUE (share_id, remote_path)
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            folder_id INTEGER NOT NULL REFERENCES folders (id),
+            name TEXT NOT NULL,
+            local_name TEXT,
+            size INTEGER NOT NULL,
+            modified INTEGER NOT NULL,
+            attributes BLOB,
+            UNIQUE (folder_id, name)
+        )
+        """
+    )
+
+
+MIGRATIONS: tuple[Migration, ...] = (_initial, _shared_files)
 """Every migration, the first one creates the database"""
 
 
