@@ -335,7 +335,8 @@ class ExcludeRules:
             if not isinstance(raw, str) or not raw:
                 raise ValueError(f"paths has an invalid path {value!r}")
 
-            absolute = raw.startswith(('/', '~')) or os.path.isabs(raw)
+            # On Windows a path without a drive starts with a backslash
+            absolute = raw.startswith(('/', '~', os.sep)) or os.path.isabs(raw)
             paths.append(to_path(raw, absolute=True) if absolute else raw)
 
         object.__setattr__(self, 'names', names)

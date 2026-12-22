@@ -94,7 +94,8 @@ class Harness:
         file = self.root / path
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text)
-        os.utime(file, ns=(modified, modified))
+        # In seconds: a file system does not keep every nanosecond
+        os.utime(file, (modified, modified))
         return file
 
     async def files(self, share_id: int) -> dict[str, int | None]:
@@ -283,10 +284,10 @@ class TestParts:
         assert set(await h.files(music)) == {'ab\\1'}
 
     async def test_the_rules_count(self, h: Harness, music: int):
-        h.write('music/.hidden/1')
+        h.write('music/Thumbs.db/1')
         h.write('music/a/Thumbs.db')
 
-        await self.refresh(h, music, '.hidden/1', 'a/Thumbs.db')
+        await self.refresh(h, music, 'Thumbs.db/1', 'a/Thumbs.db')
 
         assert len(await h.files(music)) == 5
 
