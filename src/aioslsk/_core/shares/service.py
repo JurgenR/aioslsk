@@ -15,13 +15,19 @@ the outer one: its access would be used for files that have another one
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 import logging
-import os
 from pathlib import Path
 
-from ..._model.config import Config, SharedDirectoryConfig, SharesConfig, UsersConfig
+from ..._model.config import (
+    Config,
+    DownloadConfig,
+    SharedDirectoryConfig,
+    SharesConfig,
+    UsersConfig,
+    incomplete_directory,
+)
 from ..._model.enums import BlockFlag, ShareAccess
 from ..._store.shares_index import ShareCounts, SharesIndex, StoredFile
 from ..._util.config_view import ConfigView
@@ -29,7 +35,8 @@ from ..._util.tasks import TaskScope
 from ...protocol import messages as m
 from ..ask import ServerSender, send_if_connected
 from ..session import SessionInfo
-from .layout import SEPARATOR, SharedRoot, login_name, plan_layout
+from .scanner import ScanTarget
+from .layout import SharedRoot, local_path, login_name, plan_layout
 
 __all__ = ['LocatedFile', 'Shares', 'VisibleShares']
 
@@ -60,6 +67,8 @@ class Shares:
 
     :param config: the part of the configuration with the shares
     :param users: the part with the friends and the blocked users
+    :param downloads: the part with the directory of the unfinished downloads,
+        which is never shared
     :param login: the name of the user of this computer, for the tests
     """
 
@@ -69,6 +78,7 @@ class Shares:
         link: ServerSender,
         config: ConfigView[SharesConfig],
         users: ConfigView[UsersConfig],
+        downloads: ConfigView[DownloadConfig],
         scope: TaskScope,
         *,
         login: str | None = None,
@@ -77,6 +87,7 @@ class Shares:
         self._link: ServerSender = link
         self._config: ConfigView[SharesConfig] = config
         self._users: ConfigView[UsersConfig] = users
+        self._downloads: ConfigView[DownloadConfig] = downloads
         self._scope: TaskScope = scope
         self._login: str | None = login_name() if login is None else login
 
@@ -90,6 +101,9 @@ class Shares:
         for the outer one any more
         """
         self._counts: dict[int, ShareCounts] = {}
+        self._targets: dict[int, ScanTarget] = {}
+        """How the shares were to be scanned when they were last told"""
+        self._on_rescan: Callable[[frozenset[int]], None] = lambda share_ids: None
 
         self._open: bool = False
         self._online: bool = False
@@ -113,6 +127,42 @@ class Shares:
         """
         return self._revision
 
+    def set_rescan_listener(self, listener: Callable[[frozenset[int]], None]) -> None:
+        """Set what is told that shares have to be scanned, because they are new
+        or because other files of them are shared than before. It is not told
+        about the shares that are there when this opens
+        """
+        self._on_rescan = listener
+
+    def scan_targets(self) -> dict[int, ScanTarget]:
+        """What a scan has to read, by the id of the share"""
+        config = self._config()
+        incomplete = incomplete_directory(self._downloads())
+        paths = {root.path for root in self._layout}
+        targets = {}
+        for root in self._layout:
+            share_id = self._ids.get(root.path)
+            if share_id is None:
+                continue
+
+            # A link can lead to any of the others
+            others = {
+                path
+                for path in paths
+                if path != root.path and (config.follow_symlinks or path.is_relative_to(root.path))
+            }
+            targets[share_id] = ScanTarget(
+                share_id,
+                root.path,
+                tuple(Path(path) for path in root.directory.exclude),
+                config.exclude,
+                config.follow_symlinks,
+                frozenset(others),
+                incomplete,
+            )
+
+        return targets
+
     async def open(self) -> None:
         """Bring the index up to date with the configuration, before anything
         else is asked. What was removed from the configuration is not visible
@@ -132,6 +182,7 @@ class Shares:
         async with self._updating:
             await self._bring_up()
 
+        self._targets = self.scan_targets()
         self._update()
         if not complete:
             self._scope.spawn(self._index.rebuild(), name='rebuild the search terms')
@@ -158,11 +209,12 @@ class Shares:
         if not self._open or self._scope.closing:
             return
 
-        if old.shares == new.shares and old.users == new.users:
+        moved = incomplete_directory(old.transfers.download) != incomplete_directory(new.transfers.download)
+        if old.shares == new.shares and old.users == new.users and not moved:
             return
 
         self._revision += 1
-        if old.shares.directories != new.shares.directories:
+        if old.shares != new.shares or moved:
             self._plan(new.shares.directories)
             self._update()
 
@@ -191,6 +243,7 @@ class Shares:
                 self._stale = False
                 async with self._updating:
                     await self._bring_up()
+                    await self._tell_what_to_scan()
                     await self._clean_up()
 
         finally:
@@ -225,6 +278,17 @@ class Shares:
                 self._separated.add((outer, inner))
 
         await self.refresh_counts()
+
+    async def _tell_what_to_scan(self) -> None:
+        targets = self.scan_targets()
+        changed = frozenset(share_id for share_id, target in targets.items() if self._targets.get(share_id) != target)
+        for share_id in changed:
+            # What a scan that is running found before the change is dropped
+            await self._index.next_generation(share_id)
+
+        self._targets = targets
+        if changed:
+            self._on_rescan(changed)
 
     async def _clean_up(self) -> None:
         """Take the directories out of the index that are not shared any more"""
@@ -290,7 +354,7 @@ class Shares:
             return None
 
         file = self._index.find(share_id, remote_path[len(root.prefix) :])
-        return None if file is None else LocatedFile(file, remote_path, _local_path(root.path, file))
+        return None if file is None else LocatedFile(file, remote_path, local_path(root.path, file))
 
     # What the server is told
 
@@ -318,10 +382,3 @@ class Shares:
 def _nested(layout: Collection[SharedRoot]) -> set[tuple[Path, Path]]:
     """The directories that are in another one, each with the one around it"""
     return {(root.parent, root.path) for root in layout if root.parent is not None}
-
-
-def _local_path(directory: Path, file: StoredFile) -> Path:
-    # The local one is a path of this system, where a backslash can be a part of
-    # a name
-    folder = file.folder.replace(SEPARATOR, os.sep) if file.local_folder is None else file.local_folder
-    return directory.joinpath(folder, file.name if file.local_name is None else file.local_name)

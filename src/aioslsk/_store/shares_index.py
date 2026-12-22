@@ -125,6 +125,8 @@ class StoredShare:
     path: str
     default_name: str | None
     """The name that was chosen for it, which stays the same"""
+    scanned_at: float | None = None
+    """When the last scan got to the end of it"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,9 +274,18 @@ class SharesIndex:
     async def shares(self) -> tuple[StoredShare, ...]:
         return await self._read(
             lambda connection: tuple(
-                StoredShare(*row) for row in connection.execute("SELECT id, path, default_name FROM shares ORDER BY id")
+                StoredShare(*row)
+                for row in connection.execute("SELECT id, path, default_name, scanned_at FROM shares ORDER BY id")
             )
         )
+
+    async def set_scanned(self, share_id: int, moment: float) -> None:
+        """Remember when a scan got to the end of a share"""
+
+        def store(connection: sqlite3.Connection) -> None:
+            connection.execute("UPDATE shares SET scanned_at = ? WHERE id = ?", (moment, share_id))
+
+        await self._write(store)
 
     async def set_default_names(self, names: Mapping[int, str]) -> None:
         """Remember the names that were chosen, by the id of the share"""
@@ -579,6 +590,55 @@ class SharesIndex:
             (share_id, folder, name),
         ).fetchone()
         return None if row is None else StoredFile(*row)
+
+    async def folders(self, share_id: int) -> list[str]:
+        """The folders of a share that have files"""
+
+        def read(connection: sqlite3.Connection) -> list[str]:
+            rows = connection.execute("SELECT remote_path FROM folders WHERE share_id = ?", (share_id,))
+            return [str(row[0]) for row in rows]
+
+        return await self._read(read)
+
+    async def files_in(self, share_id: int, folders: Sequence[str]) -> dict[str, dict[str, int]]:
+        """The ids of the files directly in each folder, by name"""
+
+        def read(connection: sqlite3.Connection) -> dict[str, dict[str, int]]:
+            return {
+                folder: {
+                    str(name): int(file_id)
+                    for name, file_id in connection.execute(
+                        """
+                        SELECT f.name, f.id FROM folders d CROSS JOIN files f ON f.folder_id = d.id
+                        WHERE d.share_id = ? AND d.remote_path = ?
+                        """,
+                        (share_id, folder),
+                    )
+                }
+                for folder in folders
+            }
+
+        return await self._read(read)
+
+    async def files(self, share_id: int, *, after: int, limit: int, unread: bool = False) -> list[StoredFile]:
+        """A page of the files of a share, in the order of their ids
+
+        :param after: the last id of the page before it, 0 for the first page
+        :param unread: only the ones whose attributes were not read
+        """
+        condition = "AND f.attributes IS NULL" if unread else ""
+
+        def read(connection: sqlite3.Connection) -> list[StoredFile]:
+            rows = connection.execute(
+                f"""
+                SELECT {FILE_COLUMNS} FROM files f CROSS JOIN folders d ON d.id = f.folder_id
+                WHERE f.id > ? AND d.share_id = ? {condition} ORDER BY f.id LIMIT ?
+                """,
+                (after, share_id, limit),
+            )
+            return [StoredFile(*row) for row in rows]
+
+        return await self._read(read)
 
     async def list_folder(self, share_id: int, folder: str) -> tuple[StoredFile, ...] | None:
         """The files in a folder of a share, by name

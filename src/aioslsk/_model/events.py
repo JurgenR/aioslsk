@@ -14,8 +14,9 @@ from .config import Config
 from .enums import ClientState, RoomLeftReason, StateReason, TransferState, UserStatus
 from .interests import Recommendations, SimilarUser
 from .rooms import RoomList
+from .shares import ScanResult
 from .transfers import TransferSnapshot
-from .types import TransferId
+from .types import ShareId, TransferId
 from .users import UserInfo, UserInterests
 
 __all__ = [
@@ -42,6 +43,10 @@ __all__ = [
     'RoomTickerChanged',
     'RoomUserJoined',
     'RoomUserLeft',
+    'ScanFinished',
+    'ScanProgressed',
+    'ScanStarted',
+    'ShareEvent',
     'SimilarUsersReceived',
     'TransferAdded',
     'TransferEvent',
@@ -362,3 +367,33 @@ class SimilarUsersReceived(InterestEvent):
     users: tuple[SimilarUser, ...]
     item: str | None = None
     """The item that was asked about, when it was a request for an item"""
+
+
+@dataclass(frozen=True, slots=True)
+class ShareEvent(Event):
+    """Events about the shared directories"""
+
+
+@dataclass(frozen=True, slots=True)
+class ScanStarted(ShareEvent):
+    """The shared directories are being read"""
+
+    share_ids: tuple[ShareId, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ScanProgressed(ShareEvent):
+    """How far the scan is in a shared directory, published now and then"""
+
+    share_id: ShareId
+    folders_seen: int
+    files_seen: int
+    metadata_pending: int
+    """Files found by this scan whose attributes are still to be read"""
+
+
+@dataclass(frozen=True, slots=True)
+class ScanFinished(ShareEvent):
+    """A scan ended, also when it was cancelled"""
+
+    result: ScanResult

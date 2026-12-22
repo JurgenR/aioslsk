@@ -445,7 +445,8 @@ def _is_unicode(text: str) -> bool:
     return True
 
 
-def _incomplete_directory(config: DownloadConfig) -> Path | None:
+def incomplete_directory(config: DownloadConfig) -> Path | None:
+    """Where the unfinished downloads are, ``None`` without a download directory"""
     if config.incomplete_directory is not None:
         return Path(config.incomplete_directory)
 
@@ -486,7 +487,7 @@ class Config:
         if self.data_dir is not None:
             object.__setattr__(self, 'data_dir', to_path(self.data_dir, absolute=True))
 
-        incomplete = _incomplete_directory(self.transfers.download)
+        incomplete = incomplete_directory(self.transfers.download)
         if incomplete is None:
             return
 

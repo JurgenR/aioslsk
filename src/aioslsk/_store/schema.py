@@ -129,7 +129,13 @@ def _default_names(connection: sqlite3.Connection) -> None:
     connection.execute("ALTER TABLE shares ADD COLUMN default_name TEXT")
 
 
-MIGRATIONS: tuple[Migration, ...] = (_initial, _shared_files, _default_names)
+def _scans(connection: sqlite3.Connection) -> None:
+    """When a share was scanned, and finding the files that are not read yet"""
+    connection.execute("ALTER TABLE shares ADD COLUMN scanned_at REAL")
+    connection.execute("CREATE INDEX files_unread ON files (id) WHERE attributes IS NULL")
+
+
+MIGRATIONS: tuple[Migration, ...] = (_initial, _shared_files, _default_names, _scans)
 """Every migration, the first one creates the database"""
 
 

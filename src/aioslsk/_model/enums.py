@@ -40,6 +40,17 @@ class ShareAccess(enum.StrEnum):
     """Only the users that are listed with the directory"""
 
 
+class ShareStatus(enum.Enum):
+    """How far the files of a shared directory are known"""
+
+    PENDING_SCAN = 'pending_scan'
+    """It was never scanned to the end"""
+    SCANNING = 'scanning'
+    READY = 'ready'
+    UNAVAILABLE = 'unavailable'
+    """The directory could not be read. What was found before stays shared"""
+
+
 class UploadPermission(enum.Enum):
     """Who may upload to a user, as a peer describes it"""
 

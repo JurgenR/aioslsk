@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from .paths import StrPath
+from .shares import AudioAttributes
 
 __all__ = [
+    'AttributeExtractor',
     'Destination',
     'DestinationPolicy',
     'DestinationRequest',
@@ -43,3 +46,11 @@ class Destination:
 
 DestinationPolicy = Callable[[DestinationRequest], Destination]
 """Called once when a download is queued. It does no I/O"""
+
+AttributeExtractor = Callable[[Path], AudioAttributes | None]
+"""Reads the attributes of a shared file, ``None`` when it is not audio. It is
+called in a thread
+
+When it raises the file is shared without attributes. It can have a ``version``,
+a ``str``: when that is another than the last time, all files are read again
+"""

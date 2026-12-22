@@ -11,7 +11,15 @@ import pytest_asyncio
 
 from aioslsk._core.session import SessionInfo
 from aioslsk._core.shares.service import Shares, VisibleShares
-from aioslsk._model.config import Config, Credentials, SharedDirectoryConfig, SharesConfig, UsersConfig
+from aioslsk._model.config import (
+    Config,
+    Credentials,
+    DownloadConfig,
+    SharedDirectoryConfig,
+    SharesConfig,
+    TransferConfig,
+    UsersConfig,
+)
 from aioslsk._model.enums import BlockFlag, ShareAccess
 from aioslsk._model.errors import ShareError
 from aioslsk._store.db import Database
@@ -50,6 +58,7 @@ class Harness:
             self.link,
             ConfigView(lambda: self.config.shares),
             ConfigView(lambda: self.config.users),
+            ConfigView(lambda: self.config.transfers.download),
             self.scope,
             login='me',
         )
@@ -72,13 +81,16 @@ class Harness:
     async def id_of(self, path: str) -> int:
         return next(share.id for share in await self.index.shares() if Path(share.path) == absolute(path))
 
-    async def add(self, share: str, *paths: str, generation: int = 1) -> None:
+    async def add(self, share: str, *paths: str) -> None:
         files = []
         for path in paths:
             folder, _, name = path.rpartition('\\')
             files.append(ScannedFile(folder, name, 10, 1))
 
-        assert await self.index.store_files(await self.id_of(share), generation, files) is not None
+        share_id = await self.id_of(share)
+        generation = await self.index.next_generation(share_id)
+        assert generation is not None
+        assert await self.index.store_files(share_id, generation, files) is not None
         await self.shares.refresh_counts()
 
     def finds(self, remote_path: str, username: str = STRANGER) -> bool:
@@ -304,6 +316,63 @@ class TestResolving:
         assert local('Other\\song') is None
 
 
+class TestRescanning:
+    @pytest.fixture
+    def asked(self, h: Harness) -> list[frozenset[int]]:
+        asked: list[frozenset[int]] = []
+        h.shares.set_rescan_listener(asked.append)
+        return asked
+
+    async def test_not_for_what_was_there(self, h: Harness, asked: list[frozenset[int]]):
+        await h.open(shared('/a'))
+
+        assert asked == []
+
+    async def test_what_does_not_change_the_files(self, h: Harness, asked: list[frozenset[int]]):
+        await h.open(shared('/a'))
+
+        h.change(shared('/a', alias='x', access=ShareAccess.FRIENDS), reveal_locked=True)
+        await h.settle()
+
+        assert asked == []
+
+    async def test_a_new_directory(self, h: Harness, asked: list[frozenset[int]]):
+        await h.open(shared('/a'), follow_symlinks=False)
+
+        h.change(shared('/a'), shared('/b'), follow_symlinks=False)
+        await h.settle()
+
+        assert asked == [{await h.id_of('/b')}]
+
+    async def test_the_others_when_a_link_can_lead_to_the_new_one(self, h: Harness, asked: list[frozenset[int]]):
+        await h.open(shared('/a'))
+
+        h.change(shared('/a'), shared('/b'))
+        await h.settle()
+
+        assert asked == [{await h.id_of('/a'), await h.id_of('/b')}]
+
+    async def test_other_rules_refuse_what_a_scan_found(self, h: Harness, asked: list[frozenset[int]]):
+        await h.open(shared('/a'))
+        share_id = await h.id_of('/a')
+        generation = await h.index.next_generation(share_id)
+        assert generation is not None
+
+        h.change(shared('/a', exclude=('/a/x',)))
+        await h.settle()
+
+        assert asked == [{share_id}]
+        assert await h.index.store_files(share_id, generation, [ScannedFile('x', 'y', 1, 1)]) is None
+
+    async def test_another_directory_for_the_unfinished_downloads(self, h: Harness, asked: list[frozenset[int]]):
+        await h.open(shared('/a'))
+
+        h.apply(replace(h.config, transfers=TransferConfig(DownloadConfig('/a'))))
+        await h.settle()
+
+        assert asked == [{await h.id_of('/a')}]
+
+
 class TestNested:
     """A directory for friends inside one for everyone"""
 
@@ -349,7 +418,7 @@ class TestNested:
         await h.open(self.OUTER, self.INNER)
         h.change(self.OUTER)
         await h.settle()
-        await h.add('/Music', 'Private\\secret', generation=2)
+        await h.add('/Music', 'Private\\secret')
 
         h.change(self.OUTER, self.INNER)
         assert h.shares.visible(STRANGER).open == set()

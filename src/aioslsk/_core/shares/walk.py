@@ -43,6 +43,8 @@ class WalkedFolder:
     folder: str
     readable: bool = True
     files: list[ScannedFile] = field(default_factory=list)
+    unknown: list[str] = field(default_factory=list)
+    """Paths inside the share of what is there and could not be looked at"""
     excluded: int = 0
     """Files and folders that a rule excludes"""
     issues: list[ScanIssue] = field(default_factory=list)
@@ -149,6 +151,9 @@ class _Walker:
 
             except OSError as exc:
                 result.issues.append(_issue(path, exc))
+                if not isinstance(exc, FileNotFoundError):
+                    name = remote_name(entry.name)
+                    result.unknown.append(f'{folder.remote}{SEPARATOR}{name}' if folder.parts else name)
 
         # Taken from the end
         pending.extend(reversed(folders))

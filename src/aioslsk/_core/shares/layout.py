@@ -14,12 +14,14 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 import getpass
+import os
 from pathlib import Path
 
 from ..._model.config import SharedDirectoryConfig
 from ..._model.errors import ShareError
+from ..._store.shares_index import StoredFile
 
-__all__ = ['SharedRoot', 'login_name', 'plan_layout', 'remote_name']
+__all__ = ['SharedRoot', 'local_path', 'login_name', 'plan_layout', 'remote_name']
 
 SEPARATOR: str = '\\'
 REPLACEMENT: str = '_'
@@ -104,6 +106,14 @@ def plan_layout(
         roots[path] = SharedRoot(directory, path, name, names.get(path), parent, folder)
 
     return tuple(roots[path] for path in by_path)
+
+
+def local_path(directory: Path, file: StoredFile) -> Path:
+    """Where a file of a shared directory is on disk"""
+    # The local one is a path of this system, where a backslash can be a part of
+    # a name
+    folder = file.folder.replace(SEPARATOR, os.sep) if file.local_folder is None else file.local_folder
+    return directory.joinpath(folder, file.name if file.local_name is None else file.local_name)
 
 
 def login_name() -> str | None:
