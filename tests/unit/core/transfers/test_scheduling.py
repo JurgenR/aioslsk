@@ -1,6 +1,7 @@
 """What a queued download does: asking the peer, waiting, trying again"""
 
 import asyncio
+from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -12,11 +13,19 @@ from aioslsk._core.transfers.attempts import AttemptOutcome
 from aioslsk._core.transfers.record import TransferRecord
 from aioslsk._core.transfers.controller import SWEEP_INTERVAL, _Phase
 from aioslsk._core.transfers.destination import DestinationPlanner
-from aioslsk._core.transfers.service import TransferService
+from aioslsk._core.transfers.service import TransferService, to_stored
 from aioslsk._model.config import DownloadConfig, RetryPolicy, TransferConfig
-from aioslsk._model.enums import QueueLocation, QueueWait, TransferFailure, TransferState, UserStatus
+from aioslsk._model.enums import (
+    QueueLocation,
+    QueueWait,
+    TransferDirection,
+    TransferFailure,
+    TransferState,
+    UserStatus,
+)
 from aioslsk._model.errors import PeerError
 from aioslsk._model.events import Event, TransferStateChanged
+from aioslsk._model.transfers import QueueInfo
 from aioslsk._transport.requests import RequestRegistry
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
@@ -31,6 +40,7 @@ from tests.unit.core.transfers.helpers import (
     MemoryStore,
     lost,
     make_controller,
+    make_record,
 )
 from tests.unit.transport.helpers import FakeConnection
 from tests.waiting import let_the_loop_run
@@ -48,7 +58,8 @@ class Harness:
         self.policy = RetryPolicy()
         self.users = FakeUsers()
         self.events: list[Event] = []
-        self.service = TransferService(MemoryStore(), self.events.append, clock, scope, self.users)  # type: ignore[arg-type]
+        self.store = MemoryStore()
+        self.service = TransferService(self.store, self.events.append, clock, scope, self.users)  # type: ignore[arg-type]
         self.peers = FakePeers()
         self.requests = RequestRegistry(clock, strict=True)
         self.controller = make_controller(
@@ -71,6 +82,15 @@ class Harness:
 
     async def download(self, username: str = 'alice', filename: str = FILE) -> TransferRecord:
         return await self.controller.download(username, filename)
+
+    async def upload(self, state: TransferState = S.QUEUED) -> TransferRecord:
+        """An upload to alice that was stored, as it is after a start"""
+        data = make_record(remote_path=FILE).data
+        row = await self.store.insert(replace(to_stored(data), direction=TransferDirection.UPLOAD, state=state))
+        await self.service.load()
+        record = self.service.get(row.id)
+        assert record is not None
+        return record
 
     async def settle(self) -> None:
         await let_the_loop_run()
@@ -922,3 +942,58 @@ class TestAdmissionThatFails:
 
         assert record.state is S.QUEUED
         assert len(h.controller.attempts) == 0
+
+
+class TestUploads:
+    """The peer asks for an upload, so there is nothing that we ask the peer"""
+
+    async def test_a_peer_that_comes_online_is_not_asked(self, h: Harness):
+        record = await h.upload()
+
+        h.online('alice', UserStatus.OFFLINE)
+        h.online()
+        await h.settle()
+
+        assert h.peers.sent == []
+        assert h.controller.in_flight() == 0
+        assert record.state is S.QUEUED
+
+    async def test_a_peer_that_goes_away_leaves_the_place_in_our_queue(self, h: Harness):
+        record = await h.upload()
+        place = QueueInfo(QueueLocation.LOCAL, position=3)
+        h.service.set_queue(record, place)
+
+        h.online()
+        h.online('alice', UserStatus.OFFLINE)
+        await h.settle()
+
+        assert record.activity.queue == place
+
+    async def test_a_resumed_upload_does_not_ask(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        record = await h.upload(S.PAUSED)
+
+        await h.controller.resume(record)
+        await h.settle()
+
+        assert record.state is S.QUEUED
+        assert h.peers.sent == []
+
+    async def test_an_upload_that_is_queued_again_does_not_ask(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        record = await h.upload()
+
+        h.controller._move(record, S.CONNECTING)
+        h.controller._move(record, S.QUEUED)
+        await h.settle()
+
+        assert h.peers.sent == []
+
+    async def test_the_download_of_the_same_user_is_still_asked(self, h: Harness):
+        await h.upload()
+        await h.download(filename='other')
+
+        h.online()
+        await h.settle()
+
+        assert h.peers.sent == [('alice', m.PeerTransferQueue.Request('other'))]

@@ -777,20 +777,26 @@ class TransferController:
             self._lose_place(record)
 
     def user_status_changed(self, username: str, status: UserStatus | None, previous: UserStatus | None) -> None:
-        """``users.status_changed``: online asks, offline waits"""
+        """The status of a followed user changed: the downloads of a user who
+        is online are asked for, the ones of a user who is offline wait. An
+        upload waits in our own queue, which this says nothing about
+        """
         if self._stopped:
             return
 
+        downloads = [
+            record for record in self._service.unfinished(username) if record.direction is TransferDirection.DOWNLOAD
+        ]
         if status is UserStatus.OFFLINE or previous is UserStatus.OFFLINE:
             # A peer drops what it holds for a user who goes away, also for
             # the transfers that are paused: they ask again when they resume
-            for record in self._service.unfinished(username):
+            for record in downloads:
                 self._forget_request(record)
                 self._lose_place(record)
 
         # The failures from before are no reason to wait for a peer that is back
         back = previous is UserStatus.OFFLINE and status is not None and status is not UserStatus.OFFLINE
-        for record in self._service.unfinished(username):
+        for record in downloads:
             if record.state is TransferState.QUEUED:
                 self._enqueue(record, clear_delay=back)
 
@@ -857,9 +863,13 @@ class TransferController:
     # Deciding what a queued transfer does
 
     def _schedule(self, record: TransferRecord) -> None:
-        """Decide what a queued transfer does now: ask, wait for a time, or
-        wait for the peer
+        """Decide what a queued download does now: ask, wait for a time, or
+        wait for the peer. The peer asks for an upload, so there is nothing to
+        ask for one
         """
+        if record.direction is not TransferDirection.DOWNLOAD:
+            return
+
         if self._stopped or record.removed or record.state is not TransferState.QUEUED:
             return
 

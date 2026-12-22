@@ -149,10 +149,29 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
     try:
         return (yield)  # all fixtures are finalised, the loop is closed
     finally:
-        check_threads_and_files(item)
+        last_of_file = nextitem is None or nextitem.path != item.path
+        check_threads_and_files(item, last_of_file=last_of_file)
 
 
-def check_threads_and_files(item: pytest.Item) -> None:
+def _collect(*, everything: bool) -> None:
+    """Collect what the test dropped, which closes the files in it
+
+    A collection looks at every object there is: the modules, the tests and what
+    pytest remembers of them, which is more with every test that is added. So
+    what is left after one is set aside, and the next one only looks at what was
+    made since
+
+    :param everything: also look at what was set aside, for what an earlier test
+        made and a later one dropped
+    """
+    if everything:
+        gc.unfreeze()
+
+    gc.collect()
+    gc.freeze()
+
+
+def check_threads_and_files(item: pytest.Item, *, last_of_file: bool) -> None:
     if BASELINE not in item.stash:
         return
 
@@ -168,13 +187,13 @@ def check_threads_and_files(item: pytest.Item) -> None:
         loop.close()  # so it does not show up again in the tests that follow
     assert not leaked_loops, f"event loops left open : {len(leaked_loops)}"
 
-    # A full collection costs more than most tests, so only do it when something is open.
+    # Only when something is open, or at the end of a file.
     # Closing what was dropped without being closed raises the ResourceWarning now, inside
     # this test, where the warning filters turn it into an error. Without a way to list
     # descriptors (Windows) it always runs
     fds_after = _open_fds()
-    if fds_before is None or fds_after != fds_before:
-        gc.collect()
+    if last_of_file or fds_before is None or fds_after != fds_before:
+        _collect(everything=last_of_file)
         fds_after = _open_fds()
 
     if fds_before is not None and fds_after is not None:

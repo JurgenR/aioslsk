@@ -165,5 +165,65 @@ class TestLeakChecks:
         assert self.failed(inner, 'test_coroutine_never_awaited'), inner.stdout.str()
 
 
+CYCLE_TESTS = '''
+class Holder:
+    """Refers to itself, so only a collection closes its file"""
+
+    def __init__(self):
+        self.me = self
+        self.file = open(__file__)
+
+
+KEPT = []
+
+
+def test_clean_before():
+    pass
+
+
+def test_dropped_at_once():
+    Holder()
+
+
+def test_after_dropped_at_once():
+    pass
+
+
+def test_kept():
+    KEPT.append(Holder())
+
+
+def test_clean_after_kept():
+    pass
+
+
+def test_dropped_later():
+    KEPT.clear()
+
+
+def test_last_of_the_file():
+    pass
+'''
+
+
+def test_files_in_a_cycle_are_reported_without_an_fd_listing(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+):
+    """What a test made and dropped is found right after it, and what it dropped
+    of an earlier test at the end of the file. The error is of the next test,
+    that is where pytest looks for them
+    """
+    monkeypatch.setenv('PYTHONPATH', os.pathsep.join([str(ROOT), str(ROOT / 'src')]))
+    pytester.makeconftest(INNER_CONFTEST + NO_FD_LISTING)
+    pytester.makeini(INNER_INI)
+    pytester.makepyfile(test_first=CYCLE_TESTS, test_second="def test_first_of_the_next_file():\n    pass\n")
+
+    result = pytester.runpytest_subprocess('-v', '-p', 'no:cacheprovider')
+
+    lines = [line for line in result.outlines if line.startswith(('ERROR ', 'FAILED '))]
+    reported = {line.split('::')[1].split(' ')[0] for line in lines}
+    assert reported == {'test_after_dropped_at_once', 'test_first_of_the_next_file'}
+
+
 async def test_asyncio_debug_mode_is_on():
     assert asyncio.get_running_loop().get_debug()
