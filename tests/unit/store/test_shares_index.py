@@ -39,10 +39,13 @@ async def database(tmp_path: Path) -> AsyncIterator[Database]:
 
 
 @pytest_asyncio.fixture
-async def index(database: Database, layout: Postings) -> SharesIndex:
+async def index(database: Database, layout: Postings) -> AsyncIterator[SharesIndex]:
     index = SharesIndex(database, layout=layout)
     assert await index.open()
-    return index
+    yield index
+    if database.is_open:
+        # Whatever a test did, the totals are the ones of the files
+        assert await index.counts() == await counted(database)
 
 
 @pytest_asyncio.fixture
@@ -66,6 +69,20 @@ async def search(
 ) -> list[str]:
     found = await index.search(SearchQuery.parse(query), shares=shares, limit=limit, budget=budget)
     return sorted(file.path for file in found)
+
+
+async def counted(database: Database) -> dict[int, ShareCounts]:
+    """What there is in each share, by looking at every file"""
+
+    def read(connection: sqlite3.Connection) -> dict[int, ShareCounts]:
+        assert connection.execute("SELECT count(*) FROM shares WHERE files = 0 AND (folders OR size)").fetchone() == (0,)
+        rows = connection.execute(
+            "SELECT share_id, count(DISTINCT d.id), count(f.id), sum(f.size) "
+            "FROM folders d LEFT JOIN files f ON f.folder_id = d.id GROUP BY share_id"
+        )
+        return {row[0]: ShareCounts(*row[1:]) for row in rows}
+
+    return await database.read_listing(read)
 
 
 async def terms_of(database: Database, layout: Postings, term: str) -> set[int]:
@@ -130,6 +147,37 @@ class TestShares:
         await index.store_files(share, 1, [scanned('a\\x', size=1), scanned('a\\y', size=2), scanned('z', size=4)])
 
         assert await index.counts() == {share: ShareCounts(folders=2, files=3, size=7)}
+
+    async def test_counts_after_changes(self, index: SharesIndex, share: int):
+        other = await index.add_share('/video')
+        await store(index, other, 'a\\x')
+        ids = await store(index, share, 'a\\x', 'a\\y', 'a\\b\\z', 'c')
+
+        await index.store_files(share, 1, [scanned('a\\x', size=3), scanned('a\\y'), scanned('new\\x', size=0)])
+        assert (await index.counts())[share] == ShareCounts(folders=4, files=5, size=33)
+
+        # Some are gone already, or are asked for twice
+        await index.remove_files(share, 1, [ids['a\\x'], ids['a\\x'], ids['c']])
+        await index.remove_files(share, 1, [ids['a\\x']])
+        assert (await index.counts())[share] == ShareCounts(folders=3, files=3, size=20)
+
+        await index.remove_folder(share, 'a')
+        assert await index.counts() == {share: ShareCounts(1, 1, 0), other: ShareCounts(1, 1, 10)}
+
+    async def test_counts_of_a_chunk_that_failed(
+        self, index: SharesIndex, share: int, layout: Postings, monkeypatch: pytest.MonkeyPatch
+    ):
+        await store(index, share, 'a')
+
+        def fail(*args: object) -> None:
+            raise sqlite3.OperationalError("disk full")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(layout, 'add', fail)
+            with pytest.raises(StoreError):
+                await index.store_files(share, 1, [scanned('b'), scanned('c')])
+
+        assert (await index.counts())[share].files == 1
 
 
 class TestStoring:
@@ -583,10 +631,9 @@ class TestUnreadFiles:
 class TestSharesOfASearch:
     """Which files are looked at depends on the shares"""
 
-    @pytest.mark.parametrize('counted', [True, False])
     @pytest.mark.parametrize('query', ['song', 'song x', 'song -y', '*g', '*g x', 'song *y'])
     async def test_every_choice_of_shares(
-        self, index: SharesIndex, monkeypatch: pytest.MonkeyPatch, query: str, counted: bool
+        self, index: SharesIndex, monkeypatch: pytest.MonkeyPatch, query: str
     ):
         # The wildcards stand for too many words, or not
         monkeypatch.setattr(postings, 'MAX_EXPANSION', 2)
@@ -594,9 +641,6 @@ class TestSharesOfASearch:
         for share, files in zip(shares, (1, 3, 9), strict=True):
             names = [f'{share}\\{n} song {letter} {n}g' for n in range(files) for letter in 'xy']
             await store(index, share, *names)
-
-        if counted:
-            await index.counts()
 
         everything = await search(index, query, shares)
         assert everything
@@ -615,7 +659,6 @@ class TestSharesOfASearch:
         for share, files in sorted([(small, 5), (large, 5000)]):
             await store(index, share, *(f'{n // 100}\\{n}x song.mp3' for n in range(files)))
 
-        await index.counts()
         # One of the wildcards stands for too many words
         monkeypatch.setattr(postings, 'MAX_EXPANSION', 3)
         # Far too few to look at each of the files

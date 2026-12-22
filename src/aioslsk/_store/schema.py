@@ -96,6 +96,9 @@ def _create_shares(connection: sqlite3.Connection) -> None:
     The tables of the search terms are not here: which ones there are depends
     on what SQLite can do, so the index makes them when it opens. An id of a
     share or a file is never used again, somebody may still hold the old one
+
+    A share has the totals of what is in it: counting looks at every file. They
+    change in the transaction that changes the files
     """
     connection.execute(
         """
@@ -105,7 +108,10 @@ def _create_shares(connection: sqlite3.Connection) -> None:
             generation INTEGER NOT NULL DEFAULT 1,
             default_name TEXT,
             scanned_at REAL,
-            scanned_with TEXT
+            scanned_with TEXT,
+            folders INTEGER NOT NULL DEFAULT 0,
+            files INTEGER NOT NULL DEFAULT 0,
+            size INTEGER NOT NULL DEFAULT 0
         )
         """
     )
