@@ -4,10 +4,11 @@ One scan runs at a time. What is asked while it runs is done by one scan after
 it, together: a file that was there when somebody asked is always found. The
 scan goes on when whoever waits for it is cancelled
 
-Each share is read in two stages. The walk stores the files, a part at a time,
-and takes out what is gone from every folder that it read. Then the attributes
-are read of all files that have none yet, also the ones that an earlier scan did
-not get to. Everything that is stored stays when the scan is stopped
+A scan has two stages. The walk stores the files of all shares, a part at a
+time, and takes out what is gone from every folder that it read. Then the
+attributes are read of all files that have none yet, also the ones that an
+earlier scan did not get to. That takes by far the longest, and by then others
+can find every file. Everything that is stored stays when the scan is stopped
 
 A share that changes while it is scanned, because it has other rules for
 example, refuses what was found before and is read again
@@ -137,6 +138,10 @@ class _Tally:
     """What the scan of one share found until now"""
 
     target: ScanTarget
+    only: frozenset[Parts] | None
+    """The part of the share to look at, ``None`` is all of it"""
+    generation: int | None = None
+    """Of the share when its files were stored, ``None`` when they were not"""
     status: ShareStatus = ShareStatus.PENDING_SCAN
     added: int = 0
     updated: int = 0
@@ -207,7 +212,7 @@ class Scanner:
         self._stop: threading.Event = threading.Event()
         """Tells the thread of the scan that is running to stop"""
         self._executor: ThreadPoolExecutor | None = None
-        self._scanning: int | None = None
+        self._scanning: set[int] = set()
         self._errors: dict[int, str] = {}
         """Why a share could not be read the last time"""
         self._scanned: dict[int, tuple[float, str]] = {}
@@ -220,9 +225,9 @@ class Scanner:
         return self._worker is not None
 
     @property
-    def scanning(self) -> int | None:
-        """The share that is being read"""
-        return self._scanning
+    def scanning(self) -> frozenset[int]:
+        """The shares that the scan is not done with"""
+        return frozenset(self._scanning)
 
     def set_status_listener(self, listener: Callable[[], None]) -> None:
         """Set what is told that a share is being scanned, or not any more"""
@@ -349,28 +354,31 @@ class Scanner:
                 await self._index.use_extractor(version)
 
             for share_id in wanted:
-                tally = _Tally(targets[share_id])
+                tally = _Tally(targets[share_id], request.only(share_id))
                 tallies.append(tally)
-                only = request.only(share_id)
-                if only is not None:
-                    await self._scan_share(tally, full=False, only=only)
-                    self._on_status()
-                    continue
+                if tally.only is None:
+                    self._set_scanning(share_id, True)
+                    if request.full is None or share_id in request.full:
+                        await self._index.forget_attributes(share_id)
 
-                self._set_scanning(share_id)
-                try:
-                    await self._scan_share(tally, full=request.full is None or share_id in request.full, only=None)
+                await self._walk_share(tally)
+                if tally.generation is None:
+                    self._set_scanning(share_id, False)
 
-                finally:
-                    self._set_scanning(None)
+            for tally in tallies:
+                if tally.generation is not None:
+                    await self._read_share(tally)
+                    self._set_scanning(tally.target.share_id, False)
 
             await self._index.tidy()
 
         except asyncio.CancelledError:
+            self._stop_scanning()
             self._finish(request, self._result(tallies, started, cancelled=True))
             raise
 
         except Exception as exc:
+            self._stop_scanning()
             logger.warning("the scan of the shares failed", exc_info=exc)
             self._publish(ScanFinished(self._result(tallies, started, cancelled=True)))
             request.done.set_exception(exc)
@@ -378,8 +386,18 @@ class Scanner:
         else:
             self._finish(request, self._result(tallies, started, cancelled=False))
 
-    def _set_scanning(self, share_id: int | None) -> None:
-        self._scanning = share_id
+    def _stop_scanning(self) -> None:
+        if self._scanning:
+            self._scanning.clear()
+            self._on_status()
+
+    def _set_scanning(self, share_id: int, scanning: bool) -> None:
+        if scanning:
+            self._scanning.add(share_id)
+
+        else:
+            self._scanning.discard(share_id)
+
         self._on_status()
 
     def _finish(self, request: _Request, result: ScanResult) -> None:
@@ -401,12 +419,13 @@ class Scanner:
             cancelled=cancelled,
         )
 
-    async def _scan_share(self, tally: _Tally, *, full: bool, only: frozenset[Parts] | None) -> None:
+    async def _walk_share(self, tally: _Tally) -> None:
+        """The first stage for one share. ``tally.generation`` is ``None`` after
+        it when there is nothing to go on with
+        """
         share_id = tally.target.share_id
-        if full:
-            await self._index.forget_attributes(share_id)
-
         while True:
+            tally.generation = None
             generation = await self._index.next_generation(share_id)
             target = self._targets().get(share_id)
             if generation is None or target is None:
@@ -415,7 +434,7 @@ class Scanner:
 
             tally.target = target
             try:
-                await self._scan_target(tally, generation, only)
+                await self._store_share(tally, generation)
 
             except _ChangedError:
                 logger.debug("%s changed during its scan, reading it again", target.path)
@@ -427,44 +446,58 @@ class Scanner:
                 self._errors[share_id] = str(exc)
                 tally.status = ShareStatus.UNAVAILABLE
                 tally.add_issues([ScanIssue(target.path, str(exc))])
+                return
 
-            else:
-                self._errors.pop(share_id, None)
-                if only is not None:
-                    # Nothing is known about the rest of it
-                    known = share_id in self._scanned
-                    tally.status = ShareStatus.READY if known else ShareStatus.PENDING_SCAN
-                    return
-
-                moment, rules = self._clock.time(), target.fingerprint
-                await self._index.set_scanned(share_id, moment, rules)
-                self._scanned[share_id] = (moment, rules)
-                tally.status = ShareStatus.READY
-
+            self._errors.pop(share_id, None)
+            tally.generation = generation
             return
 
-    async def _scan_target(self, tally: _Tally, generation: int, only: frozenset[Parts] | None) -> None:
+    async def _store_share(self, tally: _Tally, generation: int) -> None:
         target = tally.target
         exclusions = await self._in_thread(target.exclusions)
         before = tally.added + tally.updated + tally.removed
         try:
             _, rules = self._scanned.get(target.share_id, (None, None))
-            if only is None and rules != target.fingerprint:
+            if tally.only is None and rules != target.fingerprint:
                 await self._apply_rules(tally, generation, exclusions)
 
-            await self._store_walk(tally, generation, exclusions, only)
+            await self._store_walk(tally, generation, exclusions, tally.only)
 
         finally:
             if tally.added + tally.updated + tally.removed != before:
                 await self._changed()
 
-        read = tally.read
-        try:
-            await self._read_new(tally, generation, only)
+    async def _read_share(self, tally: _Tally) -> None:
+        """The second stage for one share, with the first one again when the
+        share changed since
+        """
+        share_id = tally.target.share_id
+        while tally.generation is not None:
+            read = tally.read
+            try:
+                await self._read_new(tally, tally.generation, tally.only)
 
-        finally:
-            if tally.read != read:
-                await self._changed()
+            except _ChangedError:
+                logger.debug("%s changed during its scan, reading it again", tally.target.path)
+                tally.restart()
+                await self._walk_share(tally)
+                continue
+
+            finally:
+                if tally.read != read:
+                    await self._changed()
+
+            if tally.only is not None:
+                # Nothing is known about the rest of it
+                known = share_id in self._scanned
+                tally.status = ShareStatus.READY if known else ShareStatus.PENDING_SCAN
+                return
+
+            moment, rules = self._clock.time(), tally.target.fingerprint
+            await self._index.set_scanned(share_id, moment, rules)
+            self._scanned[share_id] = (moment, rules)
+            tally.status = ShareStatus.READY
+            return
 
     async def _read_new(self, tally: _Tally, generation: int, only: frozenset[Parts] | None) -> None:
         if only is None:

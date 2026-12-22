@@ -269,7 +269,7 @@ class SharedDirectories:
         counts = self.service.counts_of(share_id)
         error = self.scanner.error(share_id)
         scanned_at = self.scanner.scanned_at(share_id)
-        if self.scanner.scanning == share_id:
+        if share_id in self.scanner.scanning:
             status = ShareStatus.SCANNING
 
         elif error is not None:

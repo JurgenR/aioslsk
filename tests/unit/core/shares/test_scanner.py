@@ -514,6 +514,86 @@ class TestCancelling:
         await scanner.close()
 
 
+class TestStages:
+    """The files of all shares are known before any attribute is read"""
+
+    async def test_the_last_share_does_not_wait_for_the_attributes_of_the_first(self, h: Harness, music: int):
+        photos = await h.share('photos')
+        h.write('music/a')
+        h.write('photos/b')
+        gate = Gate()
+        h.extractor.before = gate
+        statuses: list[frozenset[int]] = []
+        h.scanner.set_status_listener(lambda: statuses.append(h.scanner.scanning))
+
+        running = asyncio.ensure_future(h.scanner.scan())
+        await eventually(gate.reached.is_set)
+
+        assert await h.files(photos) == {'b': None}
+        assert h.changes == 2
+        assert h.scanner.scanning == {music, photos}
+        h.extractor.before = lambda path: None
+        gate.release.set()
+        result = await running
+
+        assert [share.status for share in result.shares] == [ShareStatus.READY] * 2
+        assert result.metadata_read == 2
+        assert await h.files(photos) == {'b': 1}
+        assert statuses[-2:] == [{photos}, frozenset()]
+
+    async def test_one_that_is_not_there_is_done_at_once(self, h: Harness, music: int):
+        photos = await h.share('photos')
+        (h.root / 'photos').rmdir()
+        h.write('music/a')
+        gate = Gate()
+        h.extractor.before = gate
+
+        running = asyncio.ensure_future(h.scanner.scan())
+        await eventually(gate.reached.is_set)
+        assert h.scanner.scanning == {music}
+        assert h.scanner.error(photos) is not None
+        gate.release.set()
+
+        assert [share.status for share in (await running).shares] == [ShareStatus.READY, ShareStatus.UNAVAILABLE]
+
+    async def test_stopping_between_the_stages(self, h: Harness, music: int):
+        photos = await h.share('photos')
+        h.write('music/a')
+        h.write('photos/b')
+        gate = Gate()
+        h.extractor.before = gate
+        running = asyncio.ensure_future(h.scanner.scan())
+        await eventually(gate.reached.is_set)
+        cancelling = asyncio.ensure_future(h.scanner.cancel())
+        await let_the_loop_run()
+        h.extractor.before = lambda path: None
+        gate.release.set()
+        await cancelling
+
+        assert (await running).cancelled
+        assert h.scanner.scanning == frozenset()
+        assert (await h.scanner.scan()).metadata_read >= 1
+        assert (await h.files(music), await h.files(photos)) == ({'a': 1}, {'b': 1})
+
+    async def test_a_share_that_changes_while_it_waits_for_the_second(self, h: Harness, music: int):
+        photos = await h.share('photos')
+        h.write('music/a')
+        h.write('photos/b')
+        h.write('photos/secret/c')
+        gate = Gate()
+        h.extractor.before = gate
+        running = asyncio.ensure_future(h.scanner.scan())
+        await eventually(gate.reached.is_set)
+
+        h.targets[photos] = replace(h.targets[photos], exclude=(h.root / 'photos' / 'secret',))
+        await h.index.next_generation(photos)
+        h.extractor.before = lambda path: None
+        gate.release.set()
+
+        assert [share.status for share in (await running).shares] == [ShareStatus.READY] * 2
+        assert await h.files(photos) == {'b': 1}
+
+
 class TestChanges:
     async def test_new_rules_while_it_scans(self, h: Harness, music: int):
         h.write('music/a')
