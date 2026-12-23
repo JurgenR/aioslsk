@@ -27,6 +27,7 @@ from ._api.transfers import Transfers as TransfersApi
 from ._api.users import Users as UsersApi
 from ._core.ask import not_connected, to_not_connected
 from ._core.chat import Chat
+from ._core.distributed import Distributed
 from ._core.interests import Interests
 from ._core.peer_info import PeerInfo
 from ._core.rooms import Rooms
@@ -230,6 +231,10 @@ class _ClientRun:
             clock,
             load=self._upload_load,
         )
+        self.distributed: Distributed = Distributed(
+            self.link, self.connector, self.search_responder, self.router, self.scope.child('distributed'), clock
+        )
+        self.users.set_speed_listener(self.distributed.speed_changed)
         self.chat: Chat = Chat(self.link, users_config, publish)
         self.interests: Interests = Interests(self.link, effective.select(lambda c: c.interests), publish)
         self.rooms: Rooms = Rooms(
@@ -261,6 +266,7 @@ class _ClientRun:
             self.peer_info,
             self.searches,
             self.search_responder,
+            self.distributed,
             self.chat,
             self.interests,
             self.rooms,
@@ -270,9 +276,18 @@ class _ClientRun:
         # The order in which the services start their session, and the reverse
         # order in which they end it
         self.session.participants.extend(
-            [self.users, self.shares.service, self.interests, self.rooms, self.searches, self.search_responder]
+            [
+                self.users,
+                self.shares.service,
+                self.distributed,
+                self.interests,
+                self.rooms,
+                self.searches,
+                self.search_responder,
+            ]
         )
         self.connector.set_acceptor(PeerKind.PEER, self.pool.adopt)
+        self.connector.set_acceptor(PeerKind.DISTRIBUTED, self.distributed.accept)
         self.link.set_close_handler(self.session.on_server_closed)
         holder.set_validator(self.shares.check_config)
         self._hooks: list[ConfigHook] = [self.limits, self.users, self.interests, self.shares]
@@ -471,6 +486,7 @@ class _ClientRun:
             # Nothing new comes in, then what is there is closed, then what runs
             await self._step('the listener', self.listener.close, LISTENER_TIMEOUT, failures)
             await self._step('the peer pool', self.pool.close, POOL_TIMEOUT, failures)
+            await self._step('the distributed network', self.distributed.close, POOL_TIMEOUT, failures)
             # Nothing answers any more: whoever waits for a peer is told so now
             # and not when the request times out
             self.requests.fail_peers(ClientStoppedError("the client stopped"))
