@@ -15,7 +15,15 @@ from aioslsk._store import postings, shares_index
 from aioslsk._store.db import Database
 from aioslsk._store.postings import LAYOUTS, Postings
 from aioslsk._store.search_query import SearchQuery
-from aioslsk._store.shares_index import ChunkResult, FileAttributes, ScannedFile, ShareCounts, SharesIndex, StoredShare
+from aioslsk._store.shares_index import (
+    ChunkResult,
+    FileAttributes,
+    ListedFile,
+    ScannedFile,
+    ShareCounts,
+    SharesIndex,
+    StoredShare,
+)
 from aioslsk._util.config_view import ConfigView
 
 PLAIN = LAYOUTS[-1]
@@ -75,7 +83,9 @@ async def counted(database: Database) -> dict[int, ShareCounts]:
     """What there is in each share, by looking at every file"""
 
     def read(connection: sqlite3.Connection) -> dict[int, ShareCounts]:
-        assert connection.execute("SELECT count(*) FROM shares WHERE files = 0 AND (folders OR size)").fetchone() == (0,)
+        assert connection.execute("SELECT count(*) FROM shares WHERE files = 0 AND (folders OR size)").fetchone() == (
+            0,
+        )
         rows = connection.execute(
             "SELECT share_id, count(DISTINCT d.id), count(f.id), sum(f.size) "
             "FROM folders d LEFT JOIN files f ON f.folder_id = d.id GROUP BY share_id"
@@ -110,9 +120,7 @@ class TestShares:
 
         assert await index.shares() == (StoredShare(share, '/music', 'Music'),)
 
-    async def test_a_folder_that_is_removed(
-        self, index: SharesIndex, share: int, monkeypatch: pytest.MonkeyPatch
-    ):
+    async def test_a_folder_that_is_removed(self, index: SharesIndex, share: int, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(shares_index, 'CHUNK_FILES', 2)
         await store(index, share, 'a\\1', 'a\\2', 'a\\b\\3', 'a\\b\\4', 'a\\b\\5', 'ab\\6', 'A\\7', '8')
 
@@ -382,6 +390,80 @@ class TestFolders:
         assert await index.list_folder(share, 'a\\b\\c') is None
 
 
+class TestListing:
+    """Folders and their files as they go in a list of all shares"""
+
+    async def test_the_files_of_many_folders(self, index: SharesIndex, share: int):
+        other = await index.add_share('/other')
+        ids = await store(index, share, 'b\\2', 'b\\10', 'b\\1', 'a\\é, "x" | 1', 'root')
+        await store(index, other, 'b\\other')
+        await index.store_attributes(share, 1, [FileAttributes(ids['b\\2'], 10, 1, b'\x00/\xff')])
+
+        listed = await index.encode_folders(
+            [(share, 'b'), (share, 'gone'), (other, 'b'), (share, ''), (share, 'a')], list
+        )
+
+        assert listed == [
+            [ListedFile('1', 10, b''), ListedFile('10', 10, b''), ListedFile('2', 10, b'\x00/\xff')],
+            [],
+            [ListedFile('other', 10, b'')],
+            [ListedFile('root', 10, b'')],
+            [ListedFile('é, "x" | 1', 10, b'')],
+        ]
+        assert await index.encode_folders([], list) == []
+
+    async def test_the_folders(self, index: SharesIndex, share: int):
+        assert await index.folders(share) == []
+
+        await store(index, share, 'root')
+        assert await index.folders(share) == ['']
+
+        await store(index, share, 'b\\2', 'a\\b\\3', 'a\\1')
+        assert await index.folders(share) == ['', 'a', 'a\\b', 'b']
+
+    @pytest.mark.parametrize('per_row', [1, 2, 4, 5])
+    async def test_the_folders_are_read_in_parts(
+        self, index: SharesIndex, share: int, monkeypatch: pytest.MonkeyPatch, per_row: int
+    ):
+        monkeypatch.setattr(shares_index, 'FOLDERS_PER_ROW', per_row)
+        other = await index.add_share('/other')
+        await store(index, share, 'root', 'b\\2', 'a\\b\\3', 'a\\1')
+        await store(index, other, 'c\\1')
+
+        assert await index.folders(share) == ['', 'a', 'a\\b', 'b']
+
+    async def test_it_is_not_read_by_row(self, index: SharesIndex, share: int, monkeypatch: pytest.MonkeyPatch):
+        """Every row can take milliseconds while other threads are busy"""
+        await store(index, share, *[f'{folder}\\{name}' for folder in range(20) for name in range(20)])
+        rows = 0
+
+        def count(cursor: sqlite3.Cursor, row: tuple) -> tuple:
+            nonlocal rows
+            rows += 1
+            return row
+
+        read = index._read
+
+        async def counted_read(job):
+            def run(connection: sqlite3.Connection):
+                connection.row_factory = count
+                try:
+                    return job(connection)
+
+                finally:
+                    connection.row_factory = None
+
+            return await read(run)
+
+        monkeypatch.setattr(index, '_read', counted_read)
+        folders = [(share, folder) for folder in await index.folders(share)]
+        listed = await index.encode_folders(folders, list)
+
+        assert [len(files) for files in listed] == [20] * 20
+        # One more to see that there are no more folders
+        assert rows == 3
+
+
 class TestSearch:
     async def test_only_the_shares_that_are_asked_for(self, index: SharesIndex, share: int):
         other = await index.add_share('/video')
@@ -472,9 +554,7 @@ class TestSearch:
 
         assert len({file.id for file in found}) == len(found) == 2
 
-    async def test_a_wildcard_for_too_many_words(
-        self, index: SharesIndex, share: int, monkeypatch: pytest.MonkeyPatch
-    ):
+    async def test_a_wildcard_for_too_many_words(self, index: SharesIndex, share: int, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(postings, 'MAX_EXPANSION', 3)
         await store(index, share, *(f'{n}a' for n in range(10)), 'b')
 
@@ -632,9 +712,7 @@ class TestSharesOfASearch:
     """Which files are looked at depends on the shares"""
 
     @pytest.mark.parametrize('query', ['song', 'song x', 'song -y', '*g', '*g x', 'song *y'])
-    async def test_every_choice_of_shares(
-        self, index: SharesIndex, monkeypatch: pytest.MonkeyPatch, query: str
-    ):
+    async def test_every_choice_of_shares(self, index: SharesIndex, monkeypatch: pytest.MonkeyPatch, query: str):
         # The wildcards stand for too many words, or not
         monkeypatch.setattr(postings, 'MAX_EXPANSION', 2)
         shares = [await index.add_share(f'/{n}') for n in range(3)]

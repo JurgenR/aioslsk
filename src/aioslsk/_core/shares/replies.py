@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import struct
 import zlib
 
-from ..._store.shares_index import SharesIndex, StoredFile
+from ..._store.shares_index import ListedFile, SharesIndex, StoredFile
 from ..._util.tasks import run_uninterruptible
 from ...protocol import messages as m
 from ...protocol.primitives import MessageDataclass
@@ -184,7 +184,8 @@ async def encode_shares_reply(
     await _add_directories(index, payload, await _directories(index, prefixes, visible))
     payload.add(_NOTHING)  # a field that nobody knows the meaning of
     await _add_directories(index, payload, await _directories(index, prefixes, locked))
-    return payload.message(m.PeerSharesReply.Request)
+    # It can be tens of MB, which takes too long for the event loop
+    return await run_uninterruptible(None, payload.message, m.PeerSharesReply.Request)
 
 
 def encode_directory_reply(ticket: int, directory: str, files: Sequence[StoredFile] | None) -> bytes:
@@ -226,8 +227,8 @@ class _Payload:
 
     def message(self, message: type[MessageDataclass]) -> bytes:
         """The whole message, nothing can be added after this"""
-        contents = b''.join([message.MESSAGE_ID.serialize(), *self._parts, self._compressor.flush()])
-        return _UINT32.pack(len(contents)) + contents
+        contents = [message.MESSAGE_ID.serialize(), *self._parts, self._compressor.flush()]
+        return b''.join([_UINT32.pack(sum(map(len, contents))), *contents])
 
 
 async def _directories(index: SharesIndex, prefixes: Mapping[int, str], shares: Collection[int]) -> dict[str, Folder]:
@@ -271,13 +272,13 @@ async def _add_directories(index: SharesIndex, payload: _Payload, directories: d
     for start in range(0, len(paths), FOLDERS_PER_READ):
         batch = paths[start : start + FOLDERS_PER_READ]
 
-        def add(contents: Sequence[tuple[StoredFile, ...]], batch: list[str] = batch) -> None:
+        def add(contents: Sequence[Sequence[ListedFile]], batch: list[str] = batch) -> None:
             payload.add(b''.join(map(_directory, batch, contents)))
 
         await index.encode_folders([directories[path] for path in batch], add)
 
 
-def _directory(path: str, files: Iterable[StoredFile]) -> bytes:
+def _directory(path: str, files: Iterable[StoredFile | ListedFile]) -> bytes:
     encoded = [_file(file.name, file) for file in files]
     return b''.join([_string(path), _UINT32.pack(len(encoded)), *encoded])
 
@@ -287,7 +288,7 @@ def _found(files: Sequence[FoundFile]) -> bytes:
     return b''.join([_UINT32.pack(len(encoded)), *encoded])
 
 
-def _file(name: str, file: StoredFile) -> bytes:
+def _file(name: str, file: StoredFile | ListedFile) -> bytes:
     return b''.join(
         [
             b'\x01',

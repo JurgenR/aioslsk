@@ -21,7 +21,7 @@ class TestDefaultLimits:
     def test_default_values(self):
         assert DEFAULT_LIMITS.server_frame == 8 * 1024 * 1024
         assert DEFAULT_LIMITS.distributed_frame == 1024 * 1024
-        assert DEFAULT_LIMITS.peer_frame == 64 * 1024 * 1024
+        assert DEFAULT_LIMITS.peer_frame == 512 * 1024 * 1024
         assert DEFAULT_LIMITS.max_decompressed == 512 * 1024 * 1024
 
     @pytest.mark.parametrize('channel', list(Channel))
