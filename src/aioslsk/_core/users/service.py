@@ -76,7 +76,7 @@ class UserService:
         self._publish: Callable[[Event], None] = publish
         self._clock: Clock = clock
         self._infos: Coalescer[str, UserInfo] = Coalescer(scope)
-        self._share_lists: ShareLists = ShareLists(pool, requests)
+        self._share_lists: ShareLists = ShareLists(pool, requests, clock)
         self._shares: Coalescer[tuple[str, float], SharesListing] = Coalescer(scope, cancel_unused=True)
         self._directories: Coalescer[tuple[str, str], DirectoryListing] = Coalescer(scope)
 

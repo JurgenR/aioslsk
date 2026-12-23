@@ -211,6 +211,11 @@ class RequestRegistry:
         if msg_type is None or msg_type not in IN_PIECES or connection.username is None:
             return None
 
+        if connection.closed.done():
+            # What was read before it was closed. Who closed it does not want
+            # to hear from it
+            return Skip()
+
         expectation = self._bodies.get((connection.username, msg_type))
         if expectation is not None:
             return expectation.begin(connection)

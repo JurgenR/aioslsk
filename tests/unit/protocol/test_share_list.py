@@ -11,7 +11,7 @@ from aioslsk.protocol import share_list
 from aioslsk.protocol.errors import DecompressedTooLargeError, LimitExceededError, MalformedMessageError, ProtocolError
 from aioslsk.protocol.messages import PeerSharesReply
 from aioslsk.protocol.primitives import Attribute, DirectoryData, FileData
-from aioslsk.protocol.share_list import DirectoryPart, ShareListReader
+from aioslsk.protocol.share_list import MAX_PART, STEP, DirectoryPart, ShareListReader
 
 HEADER = 8
 """The length and the message code, which are not part of the payload"""
@@ -39,7 +39,8 @@ def read(data: bytes, size: int | None = None, reader: ShareListReader | None = 
     parts: list[DirectoryPart] = []
     size = size or len(data) or 1
     for start in range(0, len(data), size):
-        parts.extend(reader.feed(data[start : start + size]))
+        for found in reader.feed(data[start : start + size]):
+            parts.extend(found)
 
     reader.end()
     return parts
@@ -108,7 +109,7 @@ class TestReading:
         data = number(2) + DirectoryData('a', [file('1')]).serialize()
         reader = ShareListReader()
 
-        [part] = reader.feed(deflater.compress(data) + deflater.flush(zlib.Z_SYNC_FLUSH))
+        [[part]] = reader.feed(deflater.compress(data) + deflater.flush(zlib.Z_SYNC_FLUSH))
 
         assert (part.path, part.last, part.file_count) == ('a', True, 1)
         with pytest.raises(MalformedMessageError):
@@ -220,8 +221,8 @@ class TestLimits:
         reader = ShareListReader(max_part=999)
 
         with pytest.raises(LimitExceededError):
-            for part in reader.feed(packed(start + bytes(2500))):
-                assert part.file_count == files_before
+            for found in reader.feed(packed(start + bytes(2500))):
+                assert [part.file_count for part in found] == [files_before]
 
     def test_little_that_becomes_a_lot_takes_no_memory(self):
         """Files without a name: 21 MB from 20 KB"""
@@ -237,8 +238,8 @@ class TestLimits:
             found = 0
             reader = ShareListReader()
             for start in range(0, len(data), 1000):
-                for part in reader.feed(data[start : start + 1000]):
-                    found += part.file_count
+                for parts in reader.feed(data[start : start + 1000]):
+                    found += sum(part.file_count for part in parts)
 
             peak = tracemalloc.get_traced_memory()[1]
 
@@ -247,3 +248,13 @@ class TestLimits:
 
         assert found == count
         assert peak < 8 * 1024 * 1024
+
+    def test_it_can_be_stopped_inside_a_piece_that_unpacks_to_a_lot(self):
+        count = 1_000_000
+        data = packed(number(1) + number(1) + b'a' + number(count) + bytes(21) * count + number(0))
+
+        steps = [sum(part.file_count for part in parts) for parts in ShareListReader().feed(data)]
+
+        assert sum(steps) == count
+        assert len(steps) >= 21 * count // STEP
+        assert max(steps) * 21 <= MAX_PART + STEP

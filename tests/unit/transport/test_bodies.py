@@ -42,6 +42,7 @@ class Receiver:
         self.open.set()
         self.waiting = False
         self.completed = 0
+        self.stopped = False
         self.error: Exception | None = None
 
     @property
@@ -55,6 +56,9 @@ class Receiver:
         self.waiting = False
         if self.error is not None:
             raise self.error
+
+    def stop(self) -> None:
+        self.stopped = True
 
     def complete(self) -> None:
         self.completed += 1
@@ -302,6 +306,74 @@ class TestWaiting:
             await eventually(lambda: peers.messages)
 
             assert (len(receiver.data), receiver.completed) == (before, 0)
+            await peers.pool.close()
+
+    @pytest.mark.parametrize('end', ['timeout', 'cancelled', 'cancelled again', 'stopped'])
+    async def test_the_receiver_is_not_used_after_it(
+        self, peers: Peers, receiver: Receiver, clock: ManualClock, scope: TaskScope, end: str
+    ):
+        """What it writes to can be closed when the block was left"""
+        receiver.open.clear()
+        left = False
+
+        async def ask() -> None:
+            nonlocal left
+            try:
+                async with peers.expect(receiver) as expectation:
+                    await expectation.wait(10)
+
+            except (TimeoutError, RuntimeError):
+                pass
+
+            finally:
+                assert not receiver.waiting
+                left = True
+
+        async with socket_pair() as (ours, theirs):
+            peers.add(ours)
+            asking = scope.spawn(ask(), name='ask')
+            await let_the_loop_run()
+            theirs.writer.write(frame(bytes(1000))[:500])
+            await eventually(lambda: receiver.waiting)
+
+            if end == 'timeout':
+                await clock.advance(10)
+
+            elif end == 'stopped':
+                peers.requests.fail_peers(RuntimeError("stopped"))
+
+            else:
+                asking.cancel()
+
+            await eventually(lambda: receiver.stopped)
+            if end == 'cancelled again':
+                asking.cancel()
+
+            await let_the_loop_run()
+            assert not left
+
+            receiver.open.set()
+            await asyncio.wait([asking])
+            assert left
+            assert asking.cancelled() == end.startswith('cancelled')
+            pieces = len(receiver.pieces)
+            theirs.writer.write(bytes(508) + OTHER)
+            await eventually(lambda: peers.messages)
+            assert len(receiver.pieces) == pieces
+            await peers.pool.close()
+
+    async def test_a_closed_connection_brings_no_reply(self, peers: Peers, receiver: Receiver):
+        async with socket_pair() as (ours, _):
+            connection = peers.add(ours)
+            async with peers.expect(receiver) as expectation:
+                connection.abort()
+                sink = peers.requests.body_sink(connection, int(SHARES.MESSAGE_ID))
+                assert sink is not None
+                await sink.write(b'late')
+
+                assert expectation.connection is None
+                assert receiver.pieces == []
+
             await peers.pool.close()
 
     async def test_a_user_is_asked_one_thing_at_a_time(self, peers: Peers, receiver: Receiver):

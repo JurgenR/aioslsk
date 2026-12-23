@@ -33,6 +33,11 @@ class BodyReceiver(Protocol):
         that is how a peer is kept from sending faster than we can take
         """
 
+    def stop(self) -> None:
+        """The reply is not wanted any more. Nothing is given after this, and
+        :meth:`receive` returns as soon as it can when it is running
+        """
+
     def complete(self) -> None:
         """All of the body came in
 
@@ -82,6 +87,11 @@ class BodyExpectation:
         self._clock: Clock = clock
         self._receiver: BodyReceiver = receiver
         self._done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self.begun: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        """Done when the reply begins to come in, or cannot come any more"""
+        self._settled: asyncio.Event = asyncio.Event()
+        """The receiver is not busy with a piece"""
+        self._settled.set()
 
     async def __aenter__(self) -> Self:
         self._registry._add_body(self)
@@ -93,6 +103,9 @@ class BodyExpectation:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
+        """When this returns the receiver is not used any more, whatever the
+        block ended with: what belongs to it can be closed
+        """
         self._registry._remove_body(self)
         if not self._done.done():
             self._done.cancel()
@@ -100,7 +113,21 @@ class BodyExpectation:
         elif not self._done.cancelled():
             self._done.exception()  # retrieved, also when nobody waited for it
 
-    async def wait(self, timeout: float) -> None:
+        self._receiver.stop()
+        cancelled = False
+        while not self._settled.is_set():
+            # The reader of the connection is in the receiver. Closing the
+            # connection does not end that
+            try:
+                await self._settled.wait()
+
+            except asyncio.CancelledError:
+                cancelled = True
+
+        if cancelled:
+            raise asyncio.CancelledError
+
+    async def wait(self, timeout: float | None = None) -> None:
         """Wait until all of the reply came in
 
         :raise TimeoutError: that took more than ``timeout`` seconds
@@ -116,6 +143,7 @@ class BodyExpectation:
             return Skip()
 
         self.connection = connection
+        self.begun.set_result(None)
         return self
 
     async def write(self, data: bytes) -> None:
@@ -126,6 +154,7 @@ class BodyExpectation:
             # The rest of a body is skipped
             return
 
+        self._settled.clear()
         try:
             await self._receiver.receive(data)
 
@@ -135,6 +164,9 @@ class BodyExpectation:
 
         except Exception as exc:
             self.fail(exc)
+
+        finally:
+            self._settled.set()
 
     def finish(self) -> None:
         if self._done.done():
@@ -152,3 +184,5 @@ class BodyExpectation:
     def fail(self, exc: BaseException) -> None:
         if not self._done.done():
             self._done.set_exception(exc)
+            if not self.begun.done():
+                self.begun.set_result(None)

@@ -107,9 +107,13 @@ class ShareListReader:
         self._part_is_full: bool = False
         self._number: int = 0
 
-    def feed(self, data: bytes) -> Iterator[DirectoryPart]:
+    def feed(self, data: bytes) -> Iterator[list[DirectoryPart]]:
         """Take the next piece of the payload. What it gives has to be used up
         before the next piece
+
+        A small piece can unpack to a lot. So this gives what was found, which
+        can be nothing, after every :data:`STEP` bytes that were unpacked. The
+        caller can stop there or do something else first
 
         :raise LimitExceededError: the list or something in it is too large
         :raise MalformedMessageError: this is not a list of shares
@@ -127,7 +131,7 @@ class ShareListReader:
             if self._unpacked > self._max_unpacked:
                 raise DecompressedTooLargeError(self._max_unpacked)
 
-            yield from self._parse(output)
+            yield list(self._parse(output))
             if not data and len(output) < STEP:
                 return
 
