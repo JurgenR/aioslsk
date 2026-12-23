@@ -7,7 +7,7 @@ import pytest
 
 from aioslsk._core.users.registry import FollowReason
 from aioslsk._core.users.service import UserService
-from aioslsk._core.users.share_lists import REPLY_GRACE, ListingReceiver
+from aioslsk._core.users.share_lists import ListingReceiver
 from aioslsk._model.config import Credentials, LimitsConfig, NetworkConfig
 from aioslsk._model.enums import UploadPermission, UserStatus
 from aioslsk._model.errors import PeerError, RequestTimeoutError
@@ -547,30 +547,31 @@ class TestBrowsing:
         await s.shares_from(s.pool.connected[-1], m.PeerSharesReply.Request([DirectoryData('after', [])]))
         assert [found.directory for found in (await task).directories] == ['after']
 
-    async def test_the_connection_is_lost_before_an_answer(self, s: Service, scope: TaskScope, clock: ManualClock):
-        task = scope.spawn(outcome(s.service.browse('alice', 300)), name='ask')
-        await let_the_loop_run()
-        s.pool.connected[0].abort(CloseReason.EOF)
-        await let_the_loop_run()
-        assert not task.done()
-
-        await clock.advance(REPLY_GRACE)
-        assert type(await task) is PeerError
-
-    @pytest.mark.parametrize(
-        ('reason', 'after'), [(CloseReason.EOF, REPLY_GRACE - 1), (CloseReason.TIMEOUT, REPLY_GRACE * 3)]
-    )
+    @pytest.mark.parametrize('reason', [CloseReason.EOF, CloseReason.TIMEOUT])
     async def test_the_answer_comes_over_a_new_connection(
-        self, s: Service, scope: TaskScope, clock: ManualClock, reason: CloseReason, after: float
+        self, s: Service, scope: TaskScope, clock: ManualClock, reason: CloseReason
     ):
+        """A user that needs long to make the list, it does not matter which
+        side closed the connection in the meantime
+        """
         task = scope.spawn(s.service.browse('alice', 300), name='ask')
         await let_the_loop_run()
         s.pool.connected[0].abort(reason)
-        await let_the_loop_run()
-        await clock.advance(after)
+        await clock.advance(299)
+        assert not task.done()
 
         await s.shares_from(PoolConnection(s.pool, 'alice'), m.PeerSharesReply.Request([DirectoryData('a', [])]))
         assert [found.directory for found in (await task).directories] == ['a']
+
+    async def test_no_answer_comes_after_the_connection_was_lost(
+        self, s: Service, scope: TaskScope, clock: ManualClock
+    ):
+        task = scope.spawn(outcome(s.service.browse('alice', 300)), name='ask')
+        await let_the_loop_run()
+        s.pool.connected[0].abort(CloseReason.EOF)
+        await clock.advance(300)
+
+        assert isinstance(await task, RequestTimeoutError)
 
     async def test_a_receiver_stops_inside_a_piece(self, monkeypatch: pytest.MonkeyPatch):
         """One piece can unpack to a lot"""

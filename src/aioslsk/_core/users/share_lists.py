@@ -16,9 +16,7 @@ from ..._model.shares import DirectoryListing, RemoteFile, SharesListing
 from ..._transport.bodies import BodyExpectation, BodyReceiver
 from ..._transport.connection import MessageConnection
 from ..._transport.errors import ConnectionLost
-from ..._transport.types import CloseReason
 from ..._transport.requests import RequestRegistry
-from ..._util.clock import Clock
 from ..._util.tasks import run_uninterruptible
 from ...protocol import messages as m
 from ...protocol.errors import ProtocolError
@@ -32,10 +30,6 @@ logger = logging.getLogger(__name__)
 BATCH: int = 4
 """Steps of the reader that are done in a thread at once, each is at most 256 KB
 of the unpacked list
-"""
-REPLY_GRACE: float = 30
-"""Seconds that a reply has to begin after the connection that the question was
-sent on was lost. A client can answer over a new connection
 """
 
 
@@ -120,10 +114,9 @@ class ShareLists:
     be told from one that answers the next question
     """
 
-    def __init__(self, pool: PeerConnections, requests: RequestRegistry, clock: Clock) -> None:
+    def __init__(self, pool: PeerConnections, requests: RequestRegistry) -> None:
         self._pool: PeerConnections = pool
         self._requests: RequestRegistry = requests
-        self._clock: Clock = clock
         self._turns: dict[str, _Turn] = {}
 
     async def browse(self, username: str, timeout: float) -> SharesListing:
@@ -166,29 +159,13 @@ class ShareLists:
                 with self._pool.busy(connection):
                     await connection.send(m.PeerSharesRequest.Request())
 
-                async with self._clock.timeout(timeout):
-                    await self._wait_begun(expectation, connection)
-                    await expectation.wait()
+                # Also when the connection is closed by now: a user that needs
+                # long to make the list can answer over a new one
+                await expectation.wait(timeout)
 
             except BaseException:
                 self._close(username, connection, expectation)
                 raise
-
-    async def _wait_begun(self, expectation: BodyExpectation, connection: MessageConnection) -> None:
-        begun = expectation.begun
-        await asyncio.wait([begun, connection.closed], return_when=asyncio.FIRST_COMPLETED)
-        if begun.done() or connection.close_reason is CloseReason.TIMEOUT:
-            # Closed because nothing was said for a while. A user that needs
-            # long to make the list can still answer
-            await begun
-            return
-
-        try:
-            async with self._clock.timeout(REPLY_GRACE):
-                await asyncio.wait([begun])
-
-        except TimeoutError as exc:
-            raise PeerError("the connection was closed before an answer came") from exc
 
     def _close(self, username: str, asked: MessageConnection, expectation: BodyExpectation) -> None:
         """Close what the rest of the reply, or all of it, can come in on"""

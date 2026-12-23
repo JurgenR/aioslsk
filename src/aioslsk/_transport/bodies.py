@@ -87,8 +87,6 @@ class BodyExpectation:
         self._clock: Clock = clock
         self._receiver: BodyReceiver = receiver
         self._done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        self.begun: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        """Done when the reply begins to come in, or cannot come any more"""
         self._settled: asyncio.Event = asyncio.Event()
         """The receiver is not busy with a piece"""
         self._settled.set()
@@ -127,7 +125,7 @@ class BodyExpectation:
         if cancelled:
             raise asyncio.CancelledError
 
-    async def wait(self, timeout: float | None = None) -> None:
+    async def wait(self, timeout: float) -> None:
         """Wait until all of the reply came in
 
         :raise TimeoutError: that took more than ``timeout`` seconds
@@ -143,7 +141,6 @@ class BodyExpectation:
             return Skip()
 
         self.connection = connection
-        self.begun.set_result(None)
         return self
 
     async def write(self, data: bytes) -> None:
@@ -184,5 +181,3 @@ class BodyExpectation:
     def fail(self, exc: BaseException) -> None:
         if not self._done.done():
             self._done.set_exception(exc)
-            if not self.begun.done():
-                self.begun.set_result(None)
