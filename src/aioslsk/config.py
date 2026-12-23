@@ -15,6 +15,7 @@ from ._model.config import (
     SharedDirectoryConfig,
     SharesConfig,
     TransferConfig,
+    UserInfoConfig,
     UsersConfig,
     WishlistEntry,
 )
@@ -40,6 +41,7 @@ __all__ = [
     'SharedDirectoryConfig',
     'SharesConfig',
     'TransferConfig',
+    'UserInfoConfig',
     'UsersConfig',
     'WishlistEntry',
 ]

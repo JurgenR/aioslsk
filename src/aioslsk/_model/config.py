@@ -33,6 +33,7 @@ __all__ = [
     'SharedDirectoryConfig',
     'SharesConfig',
     'TransferConfig',
+    'UserInfoConfig',
     'UsersConfig',
     'WishlistEntry',
 ]
@@ -50,6 +51,7 @@ DEFAULT_INITIAL_BACKOFF: timedelta = timedelta(seconds=10)
 DEFAULT_MAX_BACKOFF: timedelta = timedelta(minutes=10)
 DEFAULT_MIN_FREE_SPACE: int = 256 * 2**20
 DEFAULT_PROGRESS_INTERVAL: float = 1.0
+DEFAULT_UPLOAD_SLOTS: int = 2
 INCOMPLETE_DIRECTORY: str = '.incomplete'
 DEFAULT_EXCLUDED_NAMES: tuple[str, ...] = ('Thumbs.db', 'desktop.ini')
 LAYOUT_FIELDS: frozenset[str] = frozenset({'username', 'parent', 'path'})
@@ -220,11 +222,47 @@ class TransferConfig:
     :param progress_interval: seconds between two ``TransfersProgressed``
         events, which hold the transfers that moved bytes since the last one.
         ``0`` or less turns the event off
+    :param upload_slots: files that are sent at the same time, each to another
+        user. ``0`` sends nothing
+    :param max_queued_files_per_user: files that one user can have waiting to
+        be sent, ``None`` for no limit. More are refused
+    :param max_queued_bytes_per_user: the same, for the size of the files
+        together
     """
 
     download: DownloadConfig = field(default_factory=DownloadConfig)
     retry: RetryPolicy = field(default_factory=RetryPolicy)
     progress_interval: float = DEFAULT_PROGRESS_INTERVAL
+    upload_slots: int = DEFAULT_UPLOAD_SLOTS
+    max_queued_files_per_user: int | None = None
+    max_queued_bytes_per_user: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.upload_slots < 0:
+            raise ValueError(f"upload_slots cannot be negative, got {self.upload_slots}")
+
+        for name in ('max_queued_files_per_user', 'max_queued_bytes_per_user'):
+            value = getattr(self, name)
+            if value is not None and value < 0:
+                raise ValueError(f"{name} cannot be negative, got {value}")
+
+
+@dataclass(frozen=True, slots=True)
+class UserInfoConfig:
+    """What others see when they look at us
+
+    :param picture: the bytes of an image file
+    """
+
+    description: str = ''
+    picture: bytes | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.description, str):
+            raise ValueError(f"description is not a text : {self.description!r}")
+
+        if self.picture is not None and not isinstance(self.picture, bytes):
+            raise ValueError("picture has to be the bytes of an image")
 
 
 @dataclass(frozen=True, slots=True)
@@ -541,6 +579,7 @@ class Config:
     network: NetworkConfig = field(default_factory=NetworkConfig)
     data_dir: StrPath | None = None
     transfers: TransferConfig = field(default_factory=TransferConfig)
+    info: UserInfoConfig = field(default_factory=UserInfoConfig)
     users: UsersConfig = field(default_factory=UsersConfig)
     rooms: RoomsConfig = field(default_factory=RoomsConfig)
     interests: InterestsConfig = field(default_factory=InterestsConfig)

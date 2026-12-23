@@ -293,12 +293,20 @@ def _issue(path: Path, exc: OSError) -> ScanIssue:
 
 
 def _is_link(entry: os.DirEntry[str]) -> bool:
+    # Only Windows gives this without asking the disk
+    return is_link(entry.stat(follow_symlinks=False)) if sys.platform == 'win32' else entry.is_symlink()
+
+
+def is_link(info: os.stat_result) -> bool:
+    """Whether something leads somewhere else
+
+    :param info: of the thing itself, not of what it leads to
+    """
     if sys.platform == 'win32':
         # A junction leads somewhere else too, but it is not a symbolic link
-        tag = entry.stat(follow_symlinks=False).st_reparse_tag
-        return tag in (stat.IO_REPARSE_TAG_SYMLINK, stat.IO_REPARSE_TAG_MOUNT_POINT)
+        return info.st_reparse_tag in (stat.IO_REPARSE_TAG_SYMLINK, stat.IO_REPARSE_TAG_MOUNT_POINT)
 
-    return entry.is_symlink()
+    return stat.S_ISLNK(info.st_mode)
 
 
 def is_hidden(info: os.stat_result) -> bool:

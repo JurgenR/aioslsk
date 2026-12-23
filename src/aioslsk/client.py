@@ -17,7 +17,7 @@ from typing import ClassVar, Self
 
 from ._api.bus import EventBus, Events
 from ._api.chat import Chat as ChatApi
-from ._api.config_holder import ConfigHolder
+from ._api.config_holder import ConfigHolder, ConfigHook
 from ._api.interests import Interests as InterestsApi
 from ._api.rooms import Rooms as RoomsApi
 from ._api.run import RunAccess
@@ -35,8 +35,11 @@ from ._core.search.service import SearchService
 from ._core.session import Session
 from ._core.shares.component import SharedDirectories
 from ._core.shares.metadata import mutagen_extractor
+from ._core.shares.replies import UploadLoad
 from ._core.transfers.component import Transfers
+from ._core.transfers.controller import UploadPorts
 from ._core.transfers.progress import merge_progress
+from ._core.transfers.upload_rules import DefaultUploadPolicy
 from ._core.storage.filesystem import FileSystemDownloadStorage
 from ._core.users.registry import UserRegistry
 from ._core.users.service import UserService
@@ -45,9 +48,10 @@ from ._model.config import Config
 from ._model.enums import ClientState, StateReason
 from ._model.errors import ClientStoppedError
 from ._model.events import ScanProgressed, ShareEvent, TransferEvent, TransfersProgressed
-from ._model.hooks import AttributeExtractor, DestinationPolicy
+from ._model.hooks import AttributeExtractor, DestinationPolicy, UploadPolicy
 from ._model.storage import DownloadStorage
 from ._store.db import Database
+from ._model.transfers import TransferStats
 from ._store.shares_index import SharesIndex
 from ._store.transfer_store import TransferStore
 from ._transport.connector import PeerConnector
@@ -131,6 +135,7 @@ class _ClientRun:
         *,
         strict: bool,
         destination_policy: DestinationPolicy | None,
+        upload_policy: UploadPolicy,
         download_storage: DownloadStorage | None,
         attribute_extractor: AttributeExtractor,
         opened: tuple[Transfers, str] | None,
@@ -139,6 +144,7 @@ class _ClientRun:
         self._holder: ConfigHolder = holder
         self._clock: Clock = clock
         self._destination_policy: DestinationPolicy | None = destination_policy
+        self._upload_policy: UploadPolicy = upload_policy
         self._download_storage: DownloadStorage | None = download_storage
         self._owned_storage: FileSystemDownloadStorage | None = None
         self._startup: asyncio.Task[Exception | None] | None = None
@@ -200,7 +206,13 @@ class _ClientRun:
             self.scope.child('shares'),
             clock,
         )
-        self.peer_info: PeerInfo = PeerInfo(self.shares.service, self.pool, self.scope.child('peer_info'))
+        self.peer_info: PeerInfo = PeerInfo(
+            self.shares.service,
+            effective.select(lambda c: c.info),
+            self._transfer_stats,
+            self.pool,
+            self.scope.child('peer_info'),
+        )
         self.searches: SearchService = SearchService(
             self.link,
             self.pool,
@@ -216,6 +228,7 @@ class _ClientRun:
             publish,
             self.scope.child('search_responder'),
             clock,
+            load=self._upload_load,
         )
         self.chat: Chat = Chat(self.link, users_config, publish)
         self.interests: Interests = Interests(self.link, effective.select(lambda c: c.interests), publish)
@@ -262,7 +275,8 @@ class _ClientRun:
         self.connector.set_acceptor(PeerKind.PEER, self.pool.adopt)
         self.link.set_close_handler(self.session.on_server_closed)
         holder.set_validator(self.shares.check_config)
-        holder.set_hooks([self.limits, self.users, self.interests, self.shares])
+        self._hooks: list[ConfigHook] = [self.limits, self.users, self.interests, self.shares]
+        holder.set_hooks(self._hooks)
 
         self.transfers: Transfers | None = None
         """The transfers of this run, once the database is open"""
@@ -377,6 +391,7 @@ class _ClientRun:
             self.users,
             self.pool,
             self.requests,
+            UploadPorts(self.shares.service, self._upload_policy, self.connector, self.link, self.tickets),
             storage,
             self._destination_policy,
         )
@@ -385,10 +400,24 @@ class _ClientRun:
         transfers.controller.set_finished_listener(self.shares.file_added)
         transfers.register_handlers(self.router)
         self.session.participants.append(transfers.controller)
+        self.shares.set_change_listener(transfers.controller.shares_changed)
+        # After the shares: the uploads that wait are checked against them
+        self._holder.set_hooks([*self._hooks, transfers.controller])
 
         self.transfers = transfers
         self.opened_transfers = (transfers, self.database.store_id)
         await transfers.start()
+
+    def _transfer_stats(self) -> TransferStats:
+        if self.transfers is not None:
+            return self.transfers.controller.stats()
+
+        slots = self._holder.effective().transfers.upload_slots
+        return TransferStats(0.0, 0.0, 0.0, slots, slots, 0)
+
+    def _upload_load(self) -> UploadLoad:
+        stats = self._transfer_stats()
+        return UploadLoad(stats.free_upload_slots > 0, int(stats.average_upload_speed), stats.queued_uploads)
 
     # Stopping
 
@@ -581,6 +610,8 @@ class Client:
     :param config: the configuration, change it with :meth:`update_config`
     :param destination_policy: decides where a download goes, in place of the
         layout of the settings. Hooks are code, so they are not in ``Config``
+    :param upload_policy: decides who can have our files and who goes first,
+        the default is :class:`.hooks.DefaultUploadPolicy`
     :param download_storage: where the bytes of downloads go, the default
         keeps files. The client does not close a storage that it was given
     :param attribute_extractor: reads the attributes of the shared audio files,
@@ -595,11 +626,13 @@ class Client:
         config: Config,
         *,
         destination_policy: DestinationPolicy | None = None,
+        upload_policy: UploadPolicy | None = None,
         download_storage: DownloadStorage | None = None,
         attribute_extractor: AttributeExtractor | None = None,
     ) -> None:
         self._destination_policy: DestinationPolicy | None = destination_policy
         self._download_storage: DownloadStorage | None = download_storage
+        self._upload_policy: UploadPolicy = upload_policy or DefaultUploadPolicy()
         self._attribute_extractor: AttributeExtractor = attribute_extractor or mutagen_extractor
         self._clock: Clock = self._make_clock()
         self._bus: EventBus = EventBus(self._clock, strict=self._strict)
@@ -634,6 +667,7 @@ class Client:
             self._clock,
             strict=self._strict,
             destination_policy=self._destination_policy,
+            upload_policy=self._upload_policy,
             download_storage=self._download_storage,
             attribute_extractor=self._attribute_extractor,
             opened=opened,
@@ -658,7 +692,7 @@ class Client:
 
     @property
     def transfers(self) -> TransfersApi:
-        """Downloads, and the transfers that exist"""
+        """Downloads, uploads and how busy they are"""
         return self._transfers_api
 
     @property

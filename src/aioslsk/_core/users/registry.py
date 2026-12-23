@@ -143,6 +143,13 @@ class UserRegistry:
         if entry is None or not self._online:
             return None
 
+        return self.describe(username)
+
+    def describe(self, username: str) -> UserSnapshot:
+        """What is known about any user. Of one that is not followed the server
+        does not tell the status and the statistics
+        """
+        entry = self._entries.get(username) or _Entry()
         config = self._config()
         return UserSnapshot(
             username,

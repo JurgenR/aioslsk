@@ -25,8 +25,8 @@ from aioslsk._transport.requests import RequestRegistry
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
 from aioslsk._util.tasks import TaskScope
-from tests.unit.core.transfers.helpers import MemoryStore
-from tests.unit.core.transfers.test_component import INSTALL, FakePeers, FakeUsers
+from tests.unit.core.transfers.helpers import FakeUsers, MemoryStore, make_ports
+from tests.unit.core.transfers.test_component import INSTALL, FakePeers
 
 S = TransferState
 FILE = '@@m\\Artist\\track.flac'
@@ -47,6 +47,7 @@ class Rig:
             FakeUsers(),
             FakePeers(),
             RequestRegistry(strict=True),
+            make_ports(),
             self.storage,
         )
         self.running = True

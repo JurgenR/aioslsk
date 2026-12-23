@@ -8,21 +8,26 @@ import random
 from dataclasses import replace
 from pathlib import Path
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, BinaryIO
 
 from aioslsk._util.fileops import FileOps
-from aioslsk._core.transfers.controller import TransferController
+from aioslsk._core.shares.service import LocatedFile
+from aioslsk._core.transfers.controller import TransferController, UploadPorts
 from aioslsk._core.transfers.progress import ProgressReporter
 from aioslsk._core.transfers.record import TransferData, TransferRecord
 from aioslsk._core.transfers.service import TransferService
-from aioslsk._model.enums import AttemptStep, TransferDirection, TransferState, UserStatus
+from aioslsk._core.transfers.upload_rules import DefaultUploadPolicy
+from aioslsk._model.enums import AttemptStep, BlockFlag, TransferDirection, TransferState, UserStatus
 from aioslsk._model.storage import PartialWriter
 from aioslsk._model.transfers import TransferSnapshot
 from aioslsk._model.types import TransferId
+from aioslsk._model.users import UserSnapshot
+from aioslsk._store.shares_index import StoredFile
 from aioslsk._store.transfer_store import StoredTransfer, TransferStore
 from aioslsk._transport.errors import ConnectionLost
 from aioslsk._transport.requests import RequestRegistry
 from aioslsk._util.config_view import ConfigView
+from aioslsk._util.tickets import TicketGenerator
 from aioslsk._transport.types import CloseReason
 from aioslsk.protocol import messages as m
 
@@ -270,6 +275,22 @@ class FakeUsers:
     def __init__(self) -> None:
         self.statuses: dict[str, UserStatus | None] = {}
         self.followed: dict[str, int] = {}
+        self.privileged: set[str] = set()
+        self.friends: set[str] = set()
+        self.blocked: dict[str, BlockFlag] = {}
+        self.username: str | None = 'me'
+
+    def describe(self, username: str) -> UserSnapshot:
+        return UserSnapshot(
+            username,
+            self.status(username),
+            None,
+            username in self.privileged,
+            None,
+            username in self.friends,
+            self.blocked.get(username, BlockFlag.NONE),
+            False,
+        )
 
     def status(self, username: str) -> UserStatus | None:
         return self.statuses.get(username)
@@ -304,6 +325,48 @@ class FakePeers:
         return sum(
             1 for user, message in self.sent if user == username and isinstance(message, m.PeerTransferQueue.Request)
         )
+
+
+class FakeShares:
+    """The files that are shared, with everybody or with some users"""
+
+    def __init__(self) -> None:
+        self.files: dict[str, tuple[Path, int]] = {}
+        self.only_for: dict[str, set[str]] = {}
+
+    def add(self, remote_path: str, local_path: Path, size: int, only_for: set[str] | None = None) -> None:
+        self.files[remote_path] = (local_path, size)
+        if only_for is not None:
+            self.only_for[remote_path] = only_for
+
+    def resolve(self, remote_path: str, username: str) -> LocatedFile | None:
+        found = self.files.get(remote_path)
+        if found is None or username not in self.only_for.get(remote_path, {username}):
+            return None
+
+        path, size = found
+        return LocatedFile(StoredFile(1, 1, '', None, path.name, None, size, 0, None), remote_path, path)
+
+
+    async def open_file(self, located: LocatedFile) -> BinaryIO:
+        return open(located.local_path, 'rb')
+
+
+class NoConnector:
+    async def connect(self, username: str, kind: object) -> Any:
+        raise AssertionError("nothing is sent in this test")
+
+
+def make_ports(**ports: Any) -> UploadPorts:
+    """What the uploads need, for tests that do not look at them"""
+    defaults: dict[str, Any] = {
+        'shares': FakeShares(),
+        'policy': DefaultUploadPolicy(),
+        'connector': NoConnector(),
+        'server': FakePeerConnection(),
+        'tickets': TicketGenerator(),
+    }
+    return UploadPorts(**{**defaults, **ports})
 
 
 class NoJitter(random.Random):
@@ -365,6 +428,7 @@ def make_controller(
     users: Any = None,
     peers: Any = None,
     requests: Any = None,
+    uploads: UploadPorts | None = None,
     **limits: Any,
 ) -> RecordingController:
     """A controller around parts that a test brings, with the rest at hand"""
@@ -377,6 +441,7 @@ def make_controller(
         FakeUsers() if users is None else users,
         FakePeers() if peers is None else peers,
         RequestRegistry(clock, strict=True) if requests is None else requests,
+        make_ports() if uploads is None else uploads,
         progress,
         scope,
         clock,

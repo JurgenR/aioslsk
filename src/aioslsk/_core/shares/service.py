@@ -12,8 +12,10 @@ outer one has of it are taken out of the index. Until that is done nobody sees
 the outer one: its access would be used for files that have another one
 
 What new rules exclude is taken out of the index right away, a scan can be busy
-for hours with other shares. Only the scan knows where links lead, so what is
-excluded because of that stays until then
+for hours with other shares. Nobody sees a share in a search or a list until
+that is done, and a file that is asked for is looked at by itself. Only the scan
+knows where links lead, so the name of what is excluded because of that is seen
+until then. Its contents are not: a file is looked at again when it is opened
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from dataclasses import dataclass
 from functools import partial
 import logging
 from pathlib import Path
+from typing import BinaryIO
 
 from ..._model.config import (
     Config,
@@ -59,8 +62,10 @@ from .replies import (
     encode_shares_reply,
 )
 from .scanner import CHECK_FILES, STORE_FILES, ScanTarget, excluded_files
+from .exclude import Exclusions
 from .layout import SEPARATOR, SharedRoot, local_path, login_name, plan_layout
 from .metadata import decode_attributes
+from .source import NotSharedError, open_shared
 
 __all__ = ['LocatedFile', 'Shares', 'VisibleShares']
 
@@ -135,7 +140,11 @@ class Shares:
         self._targets: dict[int, ScanTarget] = {}
         """How the shares were to be scanned when they were last told"""
         self._unchecked: set[int] = set()
-        """The shares that can have files that the rules exclude"""
+        """The shares that can have files that the rules exclude. Others do not
+        see them until they are checked
+        """
+        self._exclusions: dict[int, Exclusions] = {}
+        """The rules by the paths of files, as they are in the configuration"""
         self._on_rescan: Callable[[frozenset[int]], None] = lambda share_ids: None
         self._on_update: Callable[[], None] = lambda: None
 
@@ -310,6 +319,13 @@ class Shares:
         self._names.update({root.path: root.default_name for root in self._layout if root.default_name is not None})
         self._ids = {path: share_id for path, share_id in self._ids.items() if path in paths}
         self._separated.intersection_update(_nested(self._layout))
+        self._exclusions.clear()
+        # Before anything else runs: the index has the files of before
+        self._unchecked.update(
+            share_id
+            for share_id, target in self.scan_targets().items()
+            if (known := self._targets.get(share_id)) is not None and target.is_stricter(known)
+        )
 
     # The index
 
@@ -372,7 +388,7 @@ class Shares:
         self._unchecked.update(
             share_id
             for share_id in changed
-            if (known := self._targets.get(share_id)) is None or known.excludes != targets[share_id].excludes
+            if (known := self._targets.get(share_id)) is None or targets[share_id].is_stricter(known)
         )
         self._targets = targets
         if changed:
@@ -384,7 +400,8 @@ class Shares:
             if share_id in self._unchecked and not await self._apply_rules_to(share_id, target):
                 return
 
-        self._unchecked.clear()
+        self._unchecked.intersection_update(self._targets)
+        self._announce()
 
     async def _apply_rules_to(self, share_id: int, target: ScanTarget) -> bool:
         """:return: whether it got to the end, and the configuration did not
@@ -392,7 +409,11 @@ class Shares:
         """
         exclusions = await run_uninterruptible(None, target.exclusions)
         after = 0
-        removed = 0
+        removed: list[int] = []
+
+        async def remove(chunk: list[int]) -> None:
+            removed.append(await self._index.remove_files(share_id, None, chunk) or 0)
+
         try:
             while files := await self._index.files(share_id, after=after, limit=CHECK_FILES):
                 after = files[-1].id
@@ -401,14 +422,18 @@ class Shares:
                     return False
 
                 for start in range(0, len(excluded), STORE_FILES):
-                    chunk = excluded[start : start + STORE_FILES]
-                    removed += await self._index.remove_files(share_id, None, chunk) or 0
+                    # Also counted when this is cancelled meanwhile
+                    await run_to_completion(remove(excluded[start : start + STORE_FILES]))
 
         finally:
-            if removed:
+            if any(removed):
                 # What was read before this can have them
                 self._rules += 1
                 await run_to_completion(self.refresh_counts())
+
+        if self._stale:
+            # It was checked with the rules of before
+            return False
 
         self._unchecked.discard(share_id)
         return True
@@ -452,7 +477,7 @@ class Shares:
         locked: set[int] = set()
         for root in self._layout:
             share_id = self._ids.get(root.path)
-            if share_id is None or root.path in incomplete:
+            if share_id is None or root.path in incomplete or share_id in self._unchecked:
                 continue
 
             if self._has_access(root, username):
@@ -482,9 +507,44 @@ class Shares:
         """The file that a user asks for, ``None`` when it is not shared with
         them. Whether they may download is not looked at. This is a read on the
         event loop
+
+        The index can be behind the configuration, so the file has to be shared
+        by the configuration as well
         """
         root = self._root_of(remote_path)
-        return None if root is None or not self._has_access(root, username) else self._find(root, remote_path)
+        if root is None or not self._has_access(root, username) or self._is_of_another(root, remote_path):
+            return None
+
+        found = self._find(root, remote_path)
+        return None if found is None or self._is_excluded(root, found.local_path) else found
+
+    async def open_file(self, located: LocatedFile) -> BinaryIO:
+        """Open a shared file, to send what is there now
+
+        :raise NotSharedError: something else is there, or it is not shared
+            any more
+        :raise OSError: it is not there, or cannot be read
+        """
+        target = self.scan_targets().get(located.file.share_id)
+        if target is None or not located.local_path.is_relative_to(target.path):
+            raise NotSharedError(f"{located.local_path} is not in a shared directory")
+
+        return await run_uninterruptible(None, open_shared, target, located.local_path)
+
+    def _is_of_another(self, root: SharedRoot, remote_path: str) -> bool:
+        """Whether a path is in a shared directory inside this one, that has
+        another name for others
+        """
+        inside = remote_path[len(root.prefix) :]
+        return any(other.parent == root.path and inside.startswith(other.folder + SEPARATOR) for other in self._layout)
+
+    def _is_excluded(self, root: SharedRoot, path: Path) -> bool:
+        share_id = self._ids[root.path]
+        exclusions = self._exclusions.get(share_id)
+        if exclusions is None:
+            exclusions = self._exclusions[share_id] = self.scan_targets()[share_id].exclusions(follow=False)
+
+        return exclusions.why(path.relative_to(root.path).parts) is not None
 
     def locate(self, remote_path: str) -> LocatedFile | None:
         """A file by the path that others see, whoever may see it"""

@@ -231,7 +231,12 @@ class MessageConnection:
 
         :raise ConnectionLost: the connection is closed, writing failed, or the
             peer took nothing for the write timeout
+        :raise ConnectionOverloaded: too much waits for a large message to end
         """
+        held = sum(map(len, self._held))
+        if held > self._high_water:
+            raise ConnectionOverloaded(held, self._high_water)
+
         self._write(self._encode(messages))
         waits = self._large.locked()
         async with self._large:
@@ -571,10 +576,33 @@ class FileConnection:
             remaining -= sent
             on_progress(sent)
 
+    async def finish_sending(self, timeout: float) -> None:
+        """Wait until all that was sent is taken, and then for the peer to
+        close the connection. It does that when it has the file, and closing
+        before it can lose the end
+
+        :param timeout: seconds that the peer has to close it, after which
+            nothing is wrong
+        :raise ConnectionLost: the connection went before all was taken
+        """
+        self._writer.transport.set_write_buffer_limits(high=0)
+        await self._drain()
+        try:
+            async with self._clock.timeout(timeout):
+                while await self._reader.read(CHUNK_SIZE):
+                    pass
+
+        except (TimeoutError, OSError) as exc:
+            logger.debug("%r : not closed by the peer : %r", self, exc)
+
     def abort(self) -> None:
         """Close the connection without waiting for it to finish"""
         if not self._writer.is_closing():
             self._writer.close()
+
+    def drop(self) -> None:
+        """Close the connection at once, what is buffered is not sent"""
+        self._writer.transport.abort()
 
     async def close(self, reason: CloseReason = CloseReason.REQUESTED) -> None:
         self.abort()

@@ -14,7 +14,7 @@ from .._core.transfers.record import FINISHED, InvalidTransition, TransferRecord
 from .._core.transfers.service import StaleTransferError, TransferService
 from .._model.enums import TransferDirection, TransferState
 from .._model.errors import InvalidTransferOperation, TransferFailedError, TransferRemovedError
-from .._model.transfers import TransferSnapshot
+from .._model.transfers import TransferSnapshot, TransferStats
 from .._model.paths import StrPath
 from .._model.types import TransferId
 
@@ -32,6 +32,7 @@ class TransferOperations(Protocol):
     async def remove(self, record: TransferRecord) -> None: ...
     async def wait(self, record: TransferRecord) -> TransferSnapshot: ...
     async def request_place_in_queue(self, record: TransferRecord) -> int: ...
+    def stats(self) -> TransferStats: ...
 
 
 class TransferComponent(Protocol):
@@ -62,7 +63,7 @@ class _Source(Protocol):
 
 
 class Transfer:
-    """A download that the client holds
+    """A download or an upload that the client holds
 
     Handles are hashable and equal when they are for the same transfer. Reading
     ``state`` and ``snapshot()`` works while the client is stopped, the other
@@ -139,7 +140,8 @@ class Transfer:
     # Doing
 
     async def pause(self) -> None:
-        """Stop and keep what was received, ``resume()`` goes on from there
+        """Stop and keep what was received, ``resume()`` goes on from there. An
+        upload does not go on: whoever wants the file is refused
 
         :raise InvalidTransferOperation: the transfer is over
         :raise ClientStoppedError: the client is stopped
@@ -149,13 +151,14 @@ class Transfer:
         await self._do(transfers, transfers.controller.pause)
 
     async def resume(self) -> None:
-        """Queue a paused or failed transfer again, from what was received
+        """Queue a paused or failed download again, from what was received
 
         A transfer whose file was being put in place when it stopped is
         settled first: when the file is there, the transfer is complete
 
         :raise InvalidTransferOperation: the transfer is complete or aborted,
-            or its file could not be settled and the transfer failed
+            its file could not be settled and the transfer failed, or it is an
+            upload: those start when the user asks
         :raise ClientStoppedError: the client is stopped
         :raise TransferRemovedError: the transfer was removed
         """
@@ -164,7 +167,9 @@ class Transfer:
 
     async def abort(self) -> None:
         """Stop for good and delete what was received. A download that is
-        ``COMPLETE`` cannot be aborted: its file is yours
+        ``COMPLETE`` cannot be aborted: its file is yours. Aborting an upload
+        does not touch the file, and the user cannot ask for it again until the
+        upload is removed
 
         :raise InvalidTransferOperation: the transfer is ``COMPLETE``
         :raise ClientStoppedError: the client is stopped

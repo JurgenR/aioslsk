@@ -49,6 +49,8 @@ class Peer:
             previous = client._run.connector._acceptors.get(kind)
             client._run.connector.set_acceptor(kind, self._acceptor(kind, previous))
 
+        # It counts the requests in place of the client, which would answer
+        del client._run.router._handlers[PeerUserInfoRequest.Request]
         client._run.router.register(
             PeerUserInfoRequest.Request,
             lambda message, connection: self.user_info_requests.append((message, connection.username)),

@@ -1,4 +1,4 @@
-"""``client.transfers``: downloads and the transfers that exist"""
+"""``client.transfers``: downloads, uploads and the transfers that exist"""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from typing import Protocol
 from .._model.enums import TransferDirection, TransferState
 from .._model.errors import ClientStoppedError, TransferRemovedError
 from .._model.paths import StrPath
+from .._model.transfers import TransferStats
 from .._model.types import TransferId
 from .._core.transfers.record import TransferRecord
 from .handles import Transfer, TransferComponent
@@ -29,6 +30,9 @@ class TransfersRun(Protocol):
 
 class Transfers:
     """Downloads, and finding the transfers that exist
+
+    An upload starts when a user asks for a file that is shared with them, what
+    a client does about it is up to its settings and its upload policy
 
     :param access: gives the run that is current
     """
@@ -127,6 +131,14 @@ class Transfers:
             and (states is None or record.state in states)
             and (username is None or record.username == username)
         ]
+
+    def stats(self) -> TransferStats:
+        """The speeds of all transfers together, and how busy the uploads are
+
+        :raise ClientStoppedError: the client is stopped
+        """
+        transfers, _ = self._current()
+        return transfers.controller.stats()
 
     async def clear(self, states: Collection[TransferState] = (TransferState.COMPLETE,)) -> None:
         """Remove the transfers in ``states``, files that were completed stay
