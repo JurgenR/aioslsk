@@ -485,6 +485,9 @@ class _ClientRun:
             await self._step('the searches', self.searches.stop, TASKS_TIMEOUT, failures)
             # Nothing new comes in, then what is there is closed, then what runs
             await self._step('the listener', self.listener.close, LISTENER_TIMEOUT, failures)
+            # Who waits for a peer hears that the client stops, and not that the
+            # connection was lost
+            self.requests.fail_peers(ClientStoppedError("the client stopped"))
             await self._step('the peer pool', self.pool.close, POOL_TIMEOUT, failures)
             await self._step('the distributed network', self.distributed.close, POOL_TIMEOUT, failures)
             # Nothing answers any more: whoever waits for a peer is told so now

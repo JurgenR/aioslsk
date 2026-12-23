@@ -53,3 +53,4 @@ class FakeConnection:
         self.kind = kind if kind is not None else Channel.SERVER
         self.username = username
         self.generation = generation
+        self.closed: asyncio.Future[object] = asyncio.Future()

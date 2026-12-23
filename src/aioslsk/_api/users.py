@@ -171,8 +171,9 @@ class Users:
         :param timeout: seconds to wait for all of it, from the moment that the
             user was asked
         :raise ValueError: the timeout is not more than 0
-        :raise PeerError: the user could not be reached
-        :raise RequestTimeoutError: the user did not answer in time
+        :raise PeerError: the user could not be reached, or what it sent is
+            not a complete list
+        :raise RequestTimeoutError: the list was not there in time
         """
         if not timeout > 0:
             raise ValueError("timeout must be more than 0")

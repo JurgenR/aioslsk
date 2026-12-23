@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import Callable, Coroutine, Hashable
 from dataclasses import dataclass
 import logging
@@ -36,10 +37,16 @@ class Coalescer(Generic[K, T]):
     An exception of the request is raised in every caller that joined it. It
     does not count as a failure of the task, so a strict scope does not
     report an expected error such as a timeout
+
+    :param cancel_unused: stop a request when every caller of :meth:`run` left,
+        for one that holds up others or that brings in a lot. Otherwise it goes
+        on until it is done
     """
 
-    def __init__(self, scope: TaskScope) -> None:
+    def __init__(self, scope: TaskScope, *, cancel_unused: bool = False) -> None:
         self._scope: TaskScope = scope
+        self._cancel_unused: bool = cancel_unused
+        self._callers: Counter[asyncio.Task[T | _Failed]] = Counter()
         self._in_flight: dict[K, asyncio.Task[T | _Failed]] = {}
 
     def __len__(self) -> int:
@@ -71,7 +78,20 @@ class Coalescer(Generic[K, T]):
 
         :param make: creates the request, called only when none is in flight
         """
-        outcome = await asyncio.shield(self.start(key, make))
+        task = self.start(key, make)
+        self._callers[task] += 1
+        try:
+            outcome = await asyncio.shield(task)
+
+        finally:
+            self._callers[task] -= 1
+            if not self._callers[task]:
+                del self._callers[task]
+                if self._cancel_unused and not task.done():
+                    # The next caller does not join what is being stopped
+                    self._forget(key, task)
+                    task.cancel()
+
         if isinstance(outcome, _Failed):
             raise outcome.error
 

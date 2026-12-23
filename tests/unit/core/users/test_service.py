@@ -1,23 +1,31 @@
 """Asking about users"""
 
+import asyncio
+from contextlib import AbstractContextManager, nullcontext
+
 import pytest
 
 from aioslsk._core.users.registry import FollowReason
 from aioslsk._core.users.service import UserService
+from aioslsk._core.users.share_lists import ListingReceiver
 from aioslsk._model.config import Credentials, LimitsConfig, NetworkConfig
 from aioslsk._model.enums import UploadPermission, UserStatus
 from aioslsk._model.errors import PeerError, RequestTimeoutError
 from aioslsk._model.events import UserInfoReceived
 from aioslsk._model.shares import AudioAttributes, DirectoryListing, RemoteFile, SharesListing
 from aioslsk._model.users import PeerAddress, UserInfo
+from aioslsk._transport.bodies import BodySink
 from aioslsk._transport.connector import PeerConnector
 from aioslsk._transport.decoder import Decoder
+from aioslsk._transport.errors import ConnectionLost
 from aioslsk._transport.limits import RateLimits
+from aioslsk._transport.types import CloseReason
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
 from aioslsk._util.tickets import TicketGenerator
 from aioslsk._util.tasks import TaskScope
 from aioslsk.protocol import messages as m
+from aioslsk.protocol import share_list
 from aioslsk.protocol.codec import Channel
 from aioslsk.protocol.primitives import Attribute, DirectoryData, FileData, UserStats
 from tests.unit.core.users.helpers import INFO, Harness
@@ -31,12 +39,51 @@ class Pool:
     def __init__(self) -> None:
         self.sent: list[tuple[str, object]] = []
         self.fail: bool = False
+        self.connected: list[PoolConnection] = []
+        self.reachable: asyncio.Event = asyncio.Event()
+        self.reachable.set()
 
     async def send(self, username: str, *messages: object) -> None:
         if self.fail:
             raise PeerError("cannot reach")
 
         self.sent.extend((username, message) for message in messages)
+
+    async def get(self, username: str) -> 'PoolConnection':
+        await self.reachable.wait()
+        if self.fail:
+            raise PeerError("cannot reach")
+
+        connection = PoolConnection(self, username)
+        return connection
+
+    def connections(self, username: str) -> list['PoolConnection']:
+        return [found for found in self.connected if found.username == username and not found.closed.done()]
+
+    def busy(self, connection: object) -> AbstractContextManager[None]:
+        return nullcontext()
+
+
+class PoolConnection(FakeConnection):
+    def __init__(self, pool: Pool, username: str) -> None:
+        super().__init__(kind=Channel.PEER, username=username)
+        self.pool = pool
+        pool.connected.append(self)
+
+    async def send(self, *messages: object) -> None:
+        await self.pool.send(self.username or '', *messages)
+
+    def abort(self, reason: CloseReason = CloseReason.REQUESTED) -> None:
+        if not self.closed.done():
+            self.closed.set_result(reason)
+
+    @property
+    def close_reason(self) -> CloseReason | None:
+        return self.closed.result() if self.closed.done() else None
+
+    @property
+    def aborted(self) -> bool:
+        return self.closed.done()
 
 
 class Service:
@@ -59,6 +106,17 @@ class Service:
     async def from_peer(self, username: str, message: object) -> None:
         connection = FakeConnection(kind=Channel.PEER, username=username)
         await self.h.router.dispatch(message, connection)  # type: ignore[arg-type]
+
+    async def shares_from(self, connection: FakeConnection, message: m.PeerSharesReply.Request) -> None:
+        """The list comes in the way that a connection gives it"""
+        sink = self.begin(connection)
+        await sink.write(message.serialize()[8:])
+        sink.finish()
+
+    def begin(self, connection: FakeConnection) -> BodySink:
+        sink = self.h.requests.body_sink(connection, int(m.PeerSharesReply.Request.MESSAGE_ID))  # type: ignore[arg-type]
+        assert sink is not None
+        return sink
 
 
 @pytest.fixture
@@ -366,8 +424,8 @@ class TestBrowsing:
             [DirectoryData('Music', []), DirectoryData('Music\\a.b\\', [data('1.MP3', Attribute(0, 320)), data('no')])],
             locked_directories=[DirectoryData('Private', [data('2.flac')])],
         )
-        await s.from_peer('bob', m.PeerSharesReply.Request([]))
-        await s.from_peer('alice', reply)
+        await s.shares_from(PoolConnection(s.pool, 'bob'), m.PeerSharesReply.Request([]))
+        await s.shares_from(s.pool.connected[0], reply)
 
         assert await task == SharesListing(
             'alice',
@@ -383,14 +441,14 @@ class TestBrowsing:
     async def test_no_locked_directories(self, s: Service, scope: TaskScope):
         task = scope.spawn(s.service.browse('alice', 300), name='ask')
         await let_the_loop_run()
-        await s.from_peer('alice', m.PeerSharesReply.Request([], locked_directories=None))
+        await s.shares_from(s.pool.connected[0], m.PeerSharesReply.Request([], locked_directories=None))
 
         assert await task == SharesListing('alice', (), ())
 
     async def test_the_user_is_asked_once(self, s: Service, scope: TaskScope):
         tasks = [scope.spawn(s.service.browse('alice', 300), name='ask') for _ in range(2)]
         await let_the_loop_run()
-        await s.from_peer('alice', m.PeerSharesReply.Request([]))
+        await s.shares_from(s.pool.connected[0], m.PeerSharesReply.Request([]))
 
         assert await tasks[0] is await tasks[1]
         assert len(s.pool.sent) == 1
@@ -405,6 +463,154 @@ class TestBrowsing:
 
         error = await task
         assert isinstance(error, RequestTimeoutError) and 'PeerSharesRequest' in str(error)
+        assert s.pool.connected[0].aborted
+
+    async def test_a_directory_with_many_files(self, s: Service, scope: TaskScope, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(share_list, 'STEP', 100)
+        files = [data(f'{index}') for index in range(200_000 // 100)]
+        reply = m.PeerSharesReply.Request([DirectoryData('a', files), DirectoryData('b', files[:1])])
+        receiver = ListingReceiver('alice')
+        receiver._reader = share_list.ShareListReader(max_part=1000)
+
+        await receiver.receive(reply.serialize()[8:])
+        receiver.complete()
+
+        many, one = receiver.listing.directories
+        assert [found.remote_path for found in many.files] == [f'a\\{index}' for index in range(2000)]
+        assert one == DirectoryListing('b', (file('b\\0', ''),))
+
+    async def test_a_second_question_waits_for_the_first(self, s: Service, scope: TaskScope, clock: ManualClock):
+        """The reply does not say which of the two it answers"""
+        first = scope.spawn(outcome(s.service.browse('alice', 10)), name='first')
+        second = scope.spawn(s.service.browse('alice', 300), name='second')
+        other = scope.spawn(s.service.browse('bob', 300), name='other')
+        await let_the_loop_run()
+        assert [username for username, _ in s.pool.sent] == ['alice', 'bob']
+
+        # The time of the second begins when the user is asked again
+        await clock.advance(10)
+        await let_the_loop_run()
+        assert isinstance(await first, RequestTimeoutError)
+        assert [username for username, _ in s.pool.sent] == ['alice', 'bob', 'alice']
+        await clock.advance(280)
+
+        asked, _, again = s.pool.connected
+        assert asked.aborted and not again.aborted
+        await s.shares_from(again, m.PeerSharesReply.Request([DirectoryData('a', [])]))
+        assert [found.directory for found in (await second).directories] == ['a']
+        other.cancel()
+        await asyncio.wait([other])
+        await let_the_loop_run()
+        assert s.service._share_lists._turns == {}
+
+    async def test_who_gives_up_closes_the_connection_that_it_comes_in_on(self, s: Service, scope: TaskScope):
+        """The user answered over another one than it was asked on"""
+        task = scope.spawn(s.service.browse('alice', 300), name='ask')
+        await let_the_loop_run()
+        answers = PoolConnection(s.pool, 'alice')
+        await s.begin(answers).write(m.PeerSharesReply.Request([]).serialize()[8:-1])
+
+        task.cancel()
+        await asyncio.wait([task])
+        await let_the_loop_run()
+
+        assert s.pool.connected[0].aborted
+        assert answers.aborted
+
+    async def test_a_late_reply_is_not_the_answer_to_the_next_question(self, s: Service, scope: TaskScope, clock):
+        """Not over the connection that was asked on, and not over another"""
+        other, of_bob = PoolConnection(s.pool, 'alice'), PoolConnection(s.pool, 'bob')
+        first = scope.spawn(outcome(s.service.browse('alice', 10)), name='first')
+        await let_the_loop_run()
+        asked = s.pool.connected[-1]
+        await clock.advance(10)
+        assert isinstance(await first, RequestTimeoutError)
+        assert not of_bob.aborted
+
+        second = scope.spawn(s.service.browse('alice', 300), name='second')
+        await let_the_loop_run()
+        for late in (asked, other):
+            await s.shares_from(late, m.PeerSharesReply.Request([DirectoryData('old', [])]))
+
+        await s.shares_from(s.pool.connected[-1], m.PeerSharesReply.Request([DirectoryData('new', [])]))
+        assert [found.directory for found in (await second).directories] == ['new']
+
+    async def test_what_comes_before_the_question_is_not_the_answer(self, s: Service, scope: TaskScope):
+        s.pool.reachable.clear()
+        other = PoolConnection(s.pool, 'alice')
+        task = scope.spawn(s.service.browse('alice', 300), name='ask')
+        await let_the_loop_run()
+        await s.shares_from(other, m.PeerSharesReply.Request([DirectoryData('before', [])]))
+
+        s.pool.reachable.set()
+        await let_the_loop_run()
+        await s.shares_from(s.pool.connected[-1], m.PeerSharesReply.Request([DirectoryData('after', [])]))
+        assert [found.directory for found in (await task).directories] == ['after']
+
+    @pytest.mark.parametrize('reason', [CloseReason.EOF, CloseReason.TIMEOUT])
+    async def test_the_answer_comes_over_a_new_connection(
+        self, s: Service, scope: TaskScope, clock: ManualClock, reason: CloseReason
+    ):
+        """A user that needs long to make the list, it does not matter which
+        side closed the connection in the meantime
+        """
+        task = scope.spawn(s.service.browse('alice', 300), name='ask')
+        await let_the_loop_run()
+        s.pool.connected[0].abort(reason)
+        await clock.advance(299)
+        assert not task.done()
+
+        await s.shares_from(PoolConnection(s.pool, 'alice'), m.PeerSharesReply.Request([DirectoryData('a', [])]))
+        assert [found.directory for found in (await task).directories] == ['a']
+
+    async def test_no_answer_comes_after_the_connection_was_lost(
+        self, s: Service, scope: TaskScope, clock: ManualClock
+    ):
+        task = scope.spawn(outcome(s.service.browse('alice', 300)), name='ask')
+        await let_the_loop_run()
+        s.pool.connected[0].abort(CloseReason.EOF)
+        await clock.advance(300)
+
+        assert isinstance(await task, RequestTimeoutError)
+
+    async def test_a_receiver_stops_inside_a_piece(self, monkeypatch: pytest.MonkeyPatch):
+        """One piece can unpack to a lot"""
+        monkeypatch.setattr(share_list, 'STEP', 100)
+        receiver = ListingReceiver('alice')
+        reply = m.PeerSharesReply.Request([DirectoryData(f'{index}', []) for index in range(10_000)])
+        add = receiver._add
+        monkeypatch.setattr(receiver, '_add', lambda parts: (add(parts), receiver.stop()))
+
+        await receiver.receive(reply.serialize()[8:])
+
+        assert 0 < len(receiver.listing.directories) < 100
+
+    async def test_a_list_that_was_complete_leaves_the_connection_open(self, s: Service, scope: TaskScope):
+        task = scope.spawn(s.service.browse('alice', 300), name='ask')
+        await let_the_loop_run()
+        await s.shares_from(s.pool.connected[0], m.PeerSharesReply.Request([]))
+        await task
+
+        assert not s.pool.connected[0].aborted
+
+    @pytest.mark.parametrize('end', ['lost', 'incomplete', 'damaged'])
+    async def test_a_list_that_is_not_complete_is_an_error_at_once(self, s: Service, scope: TaskScope, end: str):
+        task = scope.spawn(outcome(s.service.browse('alice', 300)), name='ask')
+        await let_the_loop_run()
+        sink = s.begin(s.pool.connected[0])
+        whole = m.PeerSharesReply.Request([DirectoryData('a', [data('1')])]).serialize()[8:]
+        if end == 'damaged':
+            await sink.write(b'not a list')
+
+        else:
+            await sink.write(whole[:-1])
+            if end == 'lost':
+                sink.fail(ConnectionLost(CloseReason.EOF))
+
+            else:
+                sink.finish()
+
+        assert type(await task) is PeerError
 
     async def test_an_unreachable_user_is_an_error(self, s: Service):
         s.pool.fail = True

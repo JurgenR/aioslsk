@@ -19,6 +19,7 @@ from ..protocol.codec import Channel
 from ..protocol.errors import ElementCountError, IncompleteFrameError, LimitExceededError, ProtocolError
 from ..protocol.primitives import MessageDataclass
 from .._util.clock import Clock, SystemClock, TimerHandle
+from .bodies import BodySink
 from .budget import ByteBudget
 from .constants import (
     CHUNK_SIZE,
@@ -31,7 +32,7 @@ from .constants import (
 )
 from .decoder import Decoder
 from .errors import ConnectionLost, ConnectionOverloaded
-from .framing import read_frame
+from .framing import BodyReader, MessageHeader, read_body, read_header, read_message_id
 from .limits import RateLimits
 from .types import CloseReason
 
@@ -127,6 +128,10 @@ class MessageConnection:
         self.host: str
         self.port: int
         self.host, self.port = _peer_address(writer)
+        self.body_sink: Callable[[int], BodySink | None] | None = None
+        """Tells by the message code where a body goes that is read in pieces,
+        ``None`` for one that is read as a whole
+        """
         self.closed: asyncio.Future[CloseReason] = asyncio.get_running_loop().create_future()
         self._reader: asyncio.StreamReader = reader
         self._writer: asyncio.StreamWriter = writer
@@ -137,7 +142,8 @@ class MessageConnection:
         self._high_water: int = high_water
         self._budget: ByteBudget | None = budget
         self._reserved: int = 0
-        self._admitting: bool = False
+        self._waits_for_us: bool = False
+        """Not reading, for memory or for who takes a body in pieces"""
         self._written: int = 0
         self._unsent: int = 0
         """Bytes of the large message that the transport does not have yet"""
@@ -371,14 +377,7 @@ class MessageConnection:
 
     async def _read_frame(self) -> bytes | None:
         try:
-            frame = await read_frame(
-                self._reader,
-                self.kind,
-                obfuscated=self.obfuscated,
-                limits=self._decoder.limits,
-                admit=self._admit if self._budget is not None else None,
-                progress=self._touch,
-            )
+            frame = await self._read_whole_frame()
         except LimitExceededError as exc:
             self._abort(CloseReason.PROTOCOL_ERROR)
             raise ConnectionLost(CloseReason.PROTOCOL_ERROR, str(exc)) from exc
@@ -400,6 +399,47 @@ class MessageConnection:
 
         return frame
 
+    async def _read_whole_frame(self) -> bytes | None:
+        """The next frame that is read as a whole. What comes before it in
+        pieces goes to its sink
+        """
+        while True:
+            header = await read_header(self._reader, self.kind, obfuscated=self.obfuscated, limits=self._decoder.limits)
+            if header is None:
+                return None
+
+            sink = None
+            if self.body_sink is not None:
+                message_id = await read_message_id(self._reader, header)
+                sink = None if message_id is None else self.body_sink(message_id)
+
+            if sink is None:
+                if self._budget is not None:
+                    await self._admit(header.length)
+
+                return await read_body(self._reader, header, progress=self._touch)
+
+            await self._read_into(sink, header)
+
+    async def _read_into(self, sink: BodySink, header: MessageHeader) -> None:
+        self._touch()
+        try:
+            body = BodyReader(self._reader, header)
+            while data := await body.read():
+                self._waits_for_us = True
+                try:
+                    await sink.write(data)
+
+                finally:
+                    self._waits_for_us = False
+                    self._touch()
+
+        except BaseException as exc:
+            sink.fail(ConnectionLost(self._failure_reason(CloseReason.READ_ERROR), str(exc)))
+            raise
+
+        sink.finish()
+
     def _failure_reason(self, default: CloseReason) -> CloseReason:
         """What to report for a failed read: the reason we closed it for"""
         reason = self.close_reason
@@ -408,11 +448,11 @@ class MessageConnection:
     async def _admit(self, length: int) -> None:
         """Wait for memory for a frame of ``length`` bytes"""
         assert self._budget is not None
-        self._admitting = True
+        self._waits_for_us = True
         try:
             await self._budget.reserve(length)
         finally:
-            self._admitting = False
+            self._waits_for_us = False
 
         self._reserved = length
         self._touch()
@@ -438,8 +478,8 @@ class MessageConnection:
 
     def _on_idle(self) -> None:
         self._idle = None
-        if self._admitting:
-            # Waiting for memory is not the fault of the peer
+        if self._waits_for_us:
+            # That is not the fault of the peer
             self._idle = self._clock.call_later(self._read_timeout, self._on_idle)
             return
 
