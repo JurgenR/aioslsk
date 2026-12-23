@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import replace
 
+from hypothesis import example, given, strategies as st
 import pytest
 
 from aioslsk._core.shares import replies
@@ -11,7 +12,7 @@ from aioslsk._core.shares.replies import MAX_REPLY_AGE, Moment, ReplyCache
 from aioslsk._model.config import UsersConfig
 from aioslsk._model.enums import BlockFlag, ShareAccess
 from aioslsk._model.shares import AudioAttributes
-from aioslsk._store.shares_index import FileAttributes
+from aioslsk._store.shares_index import FileAttributes, StoredFile
 from aioslsk._util.clock import ManualClock
 from aioslsk.protocol import messages as m
 from aioslsk.protocol.primitives import Attribute, DirectoryData, FileData
@@ -137,6 +138,24 @@ class TestShares:
         else:
             assert reply is not None
             assert m.PeerSharesReply.Request.deserialize(0, reply.data).directories == []
+
+
+class TestEncoding:
+    @given(
+        st.lists(st.lists(st.tuples(st.text('.aB é', min_size=1), st.integers(0, 2**64 - 1), st.binary(max_size=9))))
+    )
+    @example(
+        [[('.mp3', 1, b''), ('..mp3', 1, b''), ('a.', 1, b''), ('.a.MP3', 1, b''), ('mp3', 1, b''), ('a.b.c', 1, b'')]]
+    )
+    def test_a_list_has_the_same_bytes_as_its_directories(self, contents: list[list[tuple[str, int, bytes]]]):
+        paths = [f'Müsic\\{number}' for number in range(len(contents))]
+        listed = [(position, *file) for position, files in enumerate(contents) for file in files]
+        directories = [
+            [StoredFile(1, 1, '', None, name, None, size, 1, attributes) for name, size, attributes in files]
+            for files in contents
+        ]
+
+        assert replies._listed(paths, listed) == b''.join(map(replies._directory, paths, directories))
 
 
 class TestDirectories:

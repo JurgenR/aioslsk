@@ -10,10 +10,11 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 import struct
 import zlib
 
-from ..._store.shares_index import SharesIndex, StoredFile
+from ..._store.shares_index import ListedFile, SharesIndex, StoredFile
 from ..._util.tasks import run_uninterruptible
 from ...protocol import messages as m
 from ...protocol.primitives import MessageDataclass
@@ -47,6 +48,7 @@ NO_FOLDER: Folder = (0, '')
 
 _UINT32 = struct.Struct('<I')
 _SIZE = struct.Struct('<Q')
+_FILE_START = struct.Struct('<BI')
 _NOTHING: bytes = _UINT32.pack(0)
 
 
@@ -184,7 +186,8 @@ async def encode_shares_reply(
     await _add_directories(index, payload, await _directories(index, prefixes, visible))
     payload.add(_NOTHING)  # a field that nobody knows the meaning of
     await _add_directories(index, payload, await _directories(index, prefixes, locked))
-    return payload.message(m.PeerSharesReply.Request)
+    # It can be tens of MB, which takes too long for the event loop
+    return await run_uninterruptible(None, payload.message, m.PeerSharesReply.Request)
 
 
 def encode_directory_reply(ticket: int, directory: str, files: Sequence[StoredFile] | None) -> bytes:
@@ -226,8 +229,8 @@ class _Payload:
 
     def message(self, message: type[MessageDataclass]) -> bytes:
         """The whole message, nothing can be added after this"""
-        contents = b''.join([message.MESSAGE_ID.serialize(), *self._parts, self._compressor.flush()])
-        return _UINT32.pack(len(contents)) + contents
+        contents = [message.MESSAGE_ID.serialize(), *self._parts, self._compressor.flush()]
+        return b''.join([_UINT32.pack(sum(map(len, contents))), *contents])
 
 
 async def _directories(index: SharesIndex, prefixes: Mapping[int, str], shares: Collection[int]) -> dict[str, Folder]:
@@ -271,10 +274,43 @@ async def _add_directories(index: SharesIndex, payload: _Payload, directories: d
     for start in range(0, len(paths), FOLDERS_PER_READ):
         batch = paths[start : start + FOLDERS_PER_READ]
 
-        def add(contents: Sequence[tuple[StoredFile, ...]], batch: list[str] = batch) -> None:
-            payload.add(b''.join(map(_directory, batch, contents)))
+        def add(files: Iterable[ListedFile], batch: list[str] = batch) -> None:
+            payload.add(_listed(batch, files))
 
         await index.encode_folders([directories[path] for path in batch], add)
+
+
+def _listed(paths: Sequence[str], files: Iterable[ListedFile]) -> bytes:
+    """What :func:`_directory` gives for each of the directories. It makes
+    nothing but bytes, as a list can have millions of files
+    """
+    encoded: list[list[bytes]] = [[] for _ in paths]
+    for position, name, size, attributes in files:
+        name_bytes = name.encode('utf-8')
+        # As extension_of() does, which takes as long as all the rest here
+        stem, _, extension = name.rpartition('.')
+        encoded[position].append(
+            b''.join(
+                (
+                    _FILE_START.pack(1, len(name_bytes)),
+                    name_bytes,
+                    _SIZE.pack(size),
+                    _extension(extension) if stem.strip('.') else _NOTHING,
+                    attributes or _NOTHING,
+                )
+            )
+        )
+
+    parts: list[bytes] = []
+    for path, of_directory in zip(paths, encoded, strict=True):
+        parts += (_string(path), _UINT32.pack(len(of_directory)), *of_directory)
+
+    return b''.join(parts)
+
+
+@lru_cache(maxsize=256)
+def _extension(extension: str) -> bytes:
+    return _string(extension.lower())
 
 
 def _directory(path: str, files: Iterable[StoredFile]) -> bytes:

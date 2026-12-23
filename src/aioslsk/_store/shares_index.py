@@ -39,7 +39,15 @@ from .postings import (
 from .search_query import SearchQuery, matcher, plan
 from .tokenizer import fingerprint, tokenize
 
-__all__ = ['ChunkResult', 'FileAttributes', 'ScannedFile', 'ShareCounts', 'SharesIndex', 'StoredFile', 'StoredShare']
+__all__ = [
+    'ChunkResult',
+    'FileAttributes',
+    'ScannedFile',
+    'ShareCounts',
+    'SharesIndex',
+    'StoredFile',
+    'StoredShare',
+]
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +59,18 @@ CHUNK_FILES: int = 500
 FILE_COLUMNS: str = (
     "f.id, d.share_id, d.remote_path, d.local_path, f.name, f.local_name, f.size, f.modified, f.attributes"
 )
+FOLDERS_PER_ROW: int = 5000
+"""Names of folders that are read as one row. Taking a row apart holds up the
+event loop"""
+JOIN: str = '/'
+"""Between values that are read as one row, no system allows it in a name
+
+Python lets other threads go first at every row that it reads. While they are
+busy each row can take milliseconds, so a list of many files is not read by row
+"""
+ListedFile = tuple[int, str, int, bytes]
+"""What others are told of a file: the position of its folder in what was asked
+for, the name, the size and the attributes. See :class:`StoredFile`"""
 META_LAYOUT: str = 'search_layout'
 META_FINGERPRINT: str = 'search_fingerprint'
 META_POSITION: str = 'search_position'
@@ -621,28 +641,56 @@ class SharesIndex:
         """The folders of a share that have files, ordered by their path"""
 
         def read(connection: sqlite3.Connection) -> list[str]:
-            rows = connection.execute(
-                "SELECT remote_path FROM folders WHERE share_id = ? ORDER BY remote_path", (share_id,)
-            )
-            return [str(row[0]) for row in rows]
+            folders: list[str] = []
+            while True:
+                # The share itself is a folder without a name
+                after, last = ('>', folders[-1]) if folders else ('>=', '')
+                (joined,) = connection.execute(
+                    f"""
+                    SELECT group_concat(remote_path, ?) FROM (
+                        SELECT remote_path FROM folders WHERE share_id = ? AND remote_path {after} ?
+                        ORDER BY remote_path LIMIT ?
+                    )
+                    """,
+                    (JOIN, share_id, last, FOLDERS_PER_ROW),
+                ).fetchone()
+                if joined is None:
+                    return folders
+
+                folders += str(joined).split(JOIN)
 
         return await self._read(read)
 
     async def encode_folders(
-        self, folders: Sequence[tuple[int, str]], encode: Callable[[Sequence[tuple[StoredFile, ...]]], T]
+        self, folders: Sequence[tuple[int, str]], encode: Callable[[Iterable[ListedFile]], T]
     ) -> T:
         """Give the files of folders to a function, in the thread that reads
         them. A folder that is not there any more has no files
 
-        :param folders: the id of the share and the folder in it
+        :param folders: the id of the share and the folder in it, some
+            hundreds at most
+        :param encode: gets the files in the order of the folders, and by name
+            inside a folder. They can be gone through once
         """
+        wanted = ', '.join(['(?, ?, ?)'] * len(folders))
         sql = f"""
-            SELECT {FILE_COLUMNS} FROM folders d CROSS JOIN files f ON f.folder_id = d.id
-            WHERE d.share_id = ? AND d.remote_path = ? ORDER BY f.name
+            WITH wanted (position, share_id, folder) AS (VALUES {wanted})
+            SELECT group_concat(position || '{JOIN}' || name || '{JOIN}' || size || '{JOIN}' || attributes, '{JOIN}')
+            FROM (
+                SELECT w.position, f.name, f.size, hex(coalesce(f.attributes, '')) AS attributes
+                FROM wanted w CROSS JOIN folders d ON d.share_id = w.share_id AND d.remote_path = w.folder
+                CROSS JOIN files f ON f.folder_id = d.id
+                ORDER BY w.position, f.name
+            )
         """
+        values = [value for position, folder in enumerate(folders) for value in (position, *folder)]
 
         def read(connection: sqlite3.Connection) -> T:
-            return encode([tuple(StoredFile(*row) for row in connection.execute(sql, folder)) for folder in folders])
+            joined = connection.execute(sql, values).fetchone()[0] if folders else None
+            fields = iter(() if joined is None else str(joined).split(JOIN))
+            # Each takes the next field in turn. This is a loop over all files,
+            # and it has no Python code for every file
+            return encode(zip(map(int, fields), fields, map(int, fields), map(bytes.fromhex, fields), strict=True))
 
         return await self._read(read)
 

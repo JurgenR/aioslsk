@@ -78,7 +78,7 @@ class ProtocolLimits:
 
     server_frame: int = 8 * 1024 * 1024
     distributed_frame: int = 1024 * 1024
-    peer_frame: int = 64 * 1024 * 1024
+    peer_frame: int = 512 * 1024 * 1024
     peer_init_frame: int = 4 * 1024
     max_decompressed: int = DEFAULT_MAX_DECOMPRESSED_SIZE
 
