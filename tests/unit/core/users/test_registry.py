@@ -272,6 +272,16 @@ class TestStatus:
 
 
 class TestStats:
+    async def test_the_listener_hears_the_speed_of_every_user(self, h: Harness):
+        speeds: list[tuple[str, int]] = []
+        h.users.set_speed_listener(lambda username, speed: speeds.append((username, speed)))
+        h.users.follow('alice', T)
+
+        for name, speed in (('alice', 10), ('stranger', 20)):
+            await h.receive(m.GetUserStats.Response(name, UserStats(speed, 1, 1, 1)))
+
+        assert speeds == [('alice', 10), ('stranger', 20)]
+
     async def test_the_stats_of_a_followed_user_are_kept(self, h: Harness, clock: ManualClock):
         h.users.follow('alice', FollowReason.WATCH)
 

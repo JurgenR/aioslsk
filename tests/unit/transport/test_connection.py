@@ -1,6 +1,7 @@
 """Message and file connections on real sockets"""
 
 import asyncio
+from collections.abc import AsyncIterator
 import struct
 import zlib
 
@@ -274,6 +275,68 @@ class TestIdleTimeout:
             assert clock.pending_timers == 0
 
 
+class TestAbort:
+    """Closing without waiting, for a peer that does not take what was sent"""
+
+    @staticmethod
+    async def stuck(ours: Streams, theirs: Streams, clock: ManualClock) -> tuple[MessageConnection, asyncio.Task]:
+        """A connection that is being read from, to a peer that reads nothing"""
+        theirs.writer.transport.pause_reading()  # type: ignore[attr-defined]
+        conn = connection(ours, clock)
+        reading = asyncio.create_task(collect(conn, 1))
+        while conn.buffered < 100_000:
+            conn.send_nowait(PeerPlaceInQueueRequest.Request('x' * 50_000))
+            await let_the_loop_run()
+
+        return conn, reading
+
+    async def test_what_the_peer_does_not_take_in_time_is_dropped(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            conn, reading = await self.stuck(a, b, clock)
+
+            conn.abort()
+            await let_the_loop_run()
+            assert not reading.done()
+
+            # Nobody calls close(): the reader does, and it waits for the end
+            await clock.advance(DISCONNECT_TIMEOUT)
+            async with asyncio.timeout(5):
+                await reading
+
+            assert conn.buffered == 0
+            await conn.close()
+            assert clock.pending_timers == 0
+
+    async def test_what_an_overloaded_peer_did_not_read_is_dropped_at_once(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            conn, reading = await self.stuck(a, b, clock)
+
+            conn.abort(CloseReason.OVERLOADED)
+
+            with pytest.raises(ConnectionLost) as info:
+                async with asyncio.timeout(5):
+                    await reading
+
+            assert info.value.reason is CloseReason.OVERLOADED
+            await conn.close()
+            assert clock.pending_timers == 0
+
+    async def test_a_peer_that_reads_gets_what_was_sent_before(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            conn, reading = await self.stuck(a, b, clock)
+            written = conn._written
+
+            conn.abort()
+            b.writer.transport.resume_reading()  # type: ignore[attr-defined]
+
+            async with asyncio.timeout(5):
+                assert len(await b.reader.read()) == written
+                await reading
+
+            await conn.close()
+            assert clock.pending_timers == 0
+
+
 class TestProtocolViolations:
     async def test_frame_over_the_limit_closes_the_connection(self, clock: ManualClock):
         async with socket_pair() as (a, b):
@@ -483,8 +546,10 @@ class TestWholeWrites:
         return WholeWrites()
 
     @pytest_asyncio.fixture
-    async def conn(self, writer: WholeWrites, clock: ManualClock) -> MessageConnection:
-        return connection(Streams(asyncio.StreamReader(), writer), clock, read_timeout=60)  # type: ignore[arg-type]
+    async def conn(self, writer: WholeWrites, clock: ManualClock) -> AsyncIterator[MessageConnection]:
+        conn = connection(Streams(asyncio.StreamReader(), writer), clock, read_timeout=60)  # type: ignore[arg-type]
+        yield conn
+        await conn.close()
 
     async def test_a_slow_peer_gets_all_of_it(self, conn: MessageConnection, writer: WholeWrites, clock: ManualClock):
         # Something else is on its way, so nothing of it is taken at once

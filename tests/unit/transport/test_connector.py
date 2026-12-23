@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -27,6 +27,7 @@ from aioslsk._util.config_view import ConfigView
 from aioslsk._util.tasks import ScopeClosedError, TaskScope
 from aioslsk._util.tickets import TicketGenerator
 from aioslsk.protocol import messages as m
+from aioslsk.protocol.codec import Channel
 from tests.waiting import eventually, let_the_loop_run
 
 from .helpers import LOCALHOST, FakeConnection, socket_pair
@@ -274,6 +275,49 @@ class TestIndirect:
 
             assert await asyncio.wait_for(client.reader.read(), 5) == b''
         assert len(setup.connector) == 0
+
+
+class TestDistributed:
+    async def test_the_two_ways_are_not_raced(self, make: Callable[..., Setup]):
+        setup = make(connect_mode=PeerConnectMode.RACE)
+        async with listening() as (port, accepted):
+            conn = await setup.connector.connect('bob', PeerKind.DISTRIBUTED, address=Endpoint(LOCALHOST, port))
+            await eventually(lambda: accepted)
+
+            assert setup.link.sent_of(m.ConnectToPeer.Request) == []
+            await conn.close()
+
+    async def test_the_server_is_asked_when_the_direct_connection_fails(self, make: Callable[..., Setup]):
+        setup = make(connect_mode=PeerConnectMode.RACE)
+        task = asyncio.ensure_future(
+            setup.connector.connect('bob', PeerKind.DISTRIBUTED, address=Endpoint(LOCALHOST, await unused_port()))
+        )
+        await eventually(lambda: setup.link.sent_of(m.ConnectToPeer.Request))
+        request = setup.link.sent_of(m.ConnectToPeer.Request)[0]
+        assert request.typ == 'D'
+
+        async with socket_pair() as (ours, _):
+            await setup.connector.accept(
+                Streams(ours.reader, ours.writer, False), m.PeerPierceFirewall.Request(request.ticket)
+            )
+            conn = await task
+            assert (conn.username, conn.kind) == ('bob', Channel.DISTRIBUTED)
+            await conn.close()
+
+
+@asynccontextmanager
+async def listening() -> AsyncIterator[tuple[int, list[asyncio.StreamWriter]]]:
+    accepted: list[asyncio.StreamWriter] = []
+    server = await asyncio.start_server(lambda reader, writer: accepted.append(writer), LOCALHOST, 0)
+    try:
+        yield server.sockets[0].getsockname()[1], accepted
+
+    finally:
+        for writer in accepted:
+            writer.close()
+
+        server.close()
+        await server.wait_closed()
 
 
 class TestRace:

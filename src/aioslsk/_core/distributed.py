@@ -1,1 +1,585 @@
-"""Placeholder so the layer contract names a real module"""
+"""Our place in the distributed network, which passes searches on
+
+The server gives a search to a few users, the roots. Each of them passes it on
+to its children, who do the same. We look for a parent to get the searches from
+and have children of our own, as many as our upload speed allows. Without a
+parent we are a root ourselves
+
+Searches are only taken from the parent and from the server. A user whose
+branch starts with us is never taken as parent: it is below us, and searches
+would go round for ever
+
+The parent and the children stay when the session ends, they do not need the
+server
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+import enum
+import logging
+from typing import Protocol
+
+from .._model.errors import PeerError
+from .._transport.connection import MessageConnection
+from .._transport.connector import IncomingPeer, PeerConnection
+from .._transport.errors import ConnectionLost, ConnectionOverloaded
+from .._transport.router import Router
+from .._transport.types import CloseReason, Endpoint, PeerKind
+from .._util.clock import Clock, TimerHandle
+from .._util.tasks import ScopeClosedError, TaskScope
+from ..protocol import messages as m
+from ..protocol.primitives import MessageDataclass
+from .ask import ServerSender, send_if_connected
+from .search.responder import IncomingSearch, SearchSource
+from .session import SessionInfo
+
+__all__ = ['Distributed', 'ParentParameters', 'Position']
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_MIN_SPEED: int = 1
+"""Used until the server tells, in KiB per second"""
+DEFAULT_SPEED_RATIO: int = 50
+DEFAULT_MAX_CHILDREN: int = 5
+"""Used until the server tells our upload speed"""
+MAX_CHILDREN: int = 100
+"""However fast we are"""
+MAX_TRIES: int = 20
+"""Users that are tried as a parent at the same time"""
+CANDIDATE_TIMEOUT: float = 30
+"""Seconds that a user has to tell its place, after connecting to it"""
+MAX_LEVEL: int = 10_000
+"""No branch is this long, whoever says so is not a parent"""
+MAX_DEPTH: int = 2**32 - 1
+MAX_SEARCH_SIZE: int = 16 * 1024
+"""Bytes of a search that is passed on. The server can send more than a child
+accepts, and a query of a user is nowhere near it
+"""
+MAX_CONNECTIONS: int = 2
+"""Connections that a child can have. One that connects in two ways at once
+has two until it closes the one that it does not use, and only the child knows
+which one that is
+"""
+SEARCH_CODE: int = 0x03
+"""The only message that is packed in one of the server"""
+SEARCH_UNKNOWN: int = 0x31
+
+
+class _Role(enum.Enum):
+    CANDIDATE = 'candidate'
+    """We connected to it, it did not tell its place yet"""
+    PARENT = 'parent'
+    CHILD = 'child'
+    GONE = 'gone'
+    """The connection is being closed"""
+
+
+@dataclass(slots=True, eq=False)
+class _Peer:
+    username: str
+    connection: MessageConnection
+    role: _Role
+    level: int | None = None
+    root: str | None = None
+    timer: TimerHandle | None = None
+
+
+class DistributedConnector(Protocol):
+    async def connect(self, username: str, kind: PeerKind, *, address: Endpoint | None = None) -> PeerConnection: ...
+
+
+class Responder(Protocol):
+    def handle(self, search: IncomingSearch) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Position:
+    """A place in the network
+
+    :param root: the user that the branch starts with
+    :param level: how far it is from the root
+    """
+
+    root: str
+    level: int
+
+
+@dataclass(slots=True)
+class ParentParameters:
+    """What the server told in this session, ``None`` when it did not"""
+
+    min_speed: int | None = None
+    speed_ratio: int | None = None
+    min_in_cache: int | None = None
+    inactivity_timeout: int | None = None
+    alive_interval: int | None = None
+
+
+class Distributed:
+    """The parent, the children and the searches that go from one to the other
+
+    :param responder: answers the searches, after they are passed on
+    """
+
+    def __init__(
+        self,
+        link: ServerSender,
+        connector: DistributedConnector,
+        responder: Responder,
+        router: Router,
+        scope: TaskScope,
+        clock: Clock,
+    ) -> None:
+        self._link: ServerSender = link
+        self._connector: DistributedConnector = connector
+        self._responder: Responder = responder
+        self._router: Router = router
+        self._scope: TaskScope = scope
+        self._clock: Clock = clock
+
+        self.parameters: ParentParameters = ParentParameters()
+        self._name: str | None = None
+        """Our name in this session or the last one"""
+        self._online: bool = False
+        self._closing: bool = False
+        self._peers: dict[MessageConnection, _Peer] = {}
+        """Everybody that is being read from"""
+        self._parent: _Peer | None = None
+        self._children: dict[MessageConnection, _Peer] = {}
+        self._tries: dict[str, asyncio.Task[None]] = {}
+        """The connects to users that can be a parent"""
+        self._max_children: int = DEFAULT_MAX_CHILDREN
+        self._told_server: Position | None = None
+        self._told_looking: bool | None = None
+        self._told_children: Position | None = None
+
+    @property
+    def parent(self) -> str | None:
+        """The user that we get searches from, ``None`` while we look for one"""
+        return None if self._parent is None else self._parent.username
+
+    @property
+    def children(self) -> tuple[str, ...]:
+        """The users that we pass searches on to"""
+        return tuple(dict.fromkeys(peer.username for peer in self._children.values()))
+
+    @property
+    def max_children(self) -> int:
+        return self._max_children
+
+    @property
+    def position(self) -> Position | None:
+        """Our own place, ``None`` before the first session"""
+        parent = self._parent
+        if parent is not None and parent.root is not None and parent.level is not None:
+            return Position(parent.root, parent.level + 1)
+
+        return None if self._name is None else Position(self._name, 0)
+
+    def __len__(self) -> int:
+        """Connections and connects in progress, which is empty when idle"""
+        return len(self._peers) + len(self._tries)
+
+    def register_handlers(self, router: Router) -> None:
+        owner = 'distributed'
+        router.register(m.ParentMinSpeed.Response, self._on_min_speed, owner=owner)
+        router.register(m.ParentSpeedRatio.Response, self._on_speed_ratio, owner=owner)
+        router.register(m.MinParentsInCache.Response, self._on_min_in_cache, owner=owner)
+        router.register(m.ParentInactivityTimeout.Response, self._on_inactivity_timeout, owner=owner)
+        router.register(m.DistributedAliveInterval.Response, self._on_alive_interval, owner=owner)
+        router.register(m.PotentialParents.Response, self._on_potential_parents, owner=owner)
+        router.register(m.ResetDistributed.Response, self._on_reset, owner=owner)
+        router.register(m.ServerSearchRequest.Response, self._on_server_search, owner=owner)
+        router.register(m.DistributedBranchLevel.Request, self._on_branch_level, owner=owner)
+        router.register(m.DistributedBranchRoot.Request, self._on_branch_root, owner=owner)
+        router.register(m.DistributedChildDepth.Request, self._on_child_depth, owner=owner)
+        router.register(m.DistributedSearchRequest.Request, self._on_search, owner=owner)
+        router.register(m.DistributedServerSearchRequest.Request, self._on_packed_search, owner=owner)
+
+    # The session
+
+    def session_started(self, info: SessionInfo) -> None:
+        self._name = info.username
+        self._online = True
+        self._told_server = self._told_looking = None
+        self._tell_position()
+
+    def session_ended(self) -> None:
+        self._online = False
+        self.parameters = ParentParameters()
+        self._stop_looking()
+
+    async def close(self) -> None:
+        """Stop looking for a parent and close every connection. One that comes
+        in later is closed
+        """
+        self._closing = True
+        tries = list(self._tries.values())
+        self._stop_looking()
+        if tries:
+            await asyncio.wait(tries)
+
+        connections = list(self._peers)
+        for connection in connections:
+            connection.abort()
+
+        await asyncio.gather(*[connection.close() for connection in connections])
+
+    # How many children
+
+    def _on_min_speed(self, message: m.ParentMinSpeed.Response, connection: MessageConnection) -> None:
+        self.parameters.min_speed = message.speed
+        self._ask_speed()
+
+    def _on_speed_ratio(self, message: m.ParentSpeedRatio.Response, connection: MessageConnection) -> None:
+        self.parameters.speed_ratio = message.ratio
+        self._ask_speed()
+
+    def _on_min_in_cache(self, message: m.MinParentsInCache.Response, connection: MessageConnection) -> None:
+        self.parameters.min_in_cache = message.amount
+
+    def _on_inactivity_timeout(
+        self, message: m.ParentInactivityTimeout.Response, connection: MessageConnection
+    ) -> None:
+        self.parameters.inactivity_timeout = message.timeout
+
+    def _on_alive_interval(self, message: m.DistributedAliveInterval.Response, connection: MessageConnection) -> None:
+        self.parameters.alive_interval = message.interval
+
+    def _ask_speed(self) -> None:
+        """The users get the answer and tell :meth:`speed_changed`"""
+        known = self.parameters.min_speed is not None and self.parameters.speed_ratio is not None
+        if known and self._name is not None:
+            send_if_connected(self._link, m.GetUserStats.Request(self._name), what="the question for our own speed")
+
+    def speed_changed(self, username: str, speed: int) -> None:
+        """The server told the upload speed of a user, in bytes per second. Our
+        own decides how many children we have. Those that are there stay when
+        it is less
+        """
+        if not self._online or username != self._name:
+            return
+
+        min_speed, ratio = self.parameters.min_speed, self.parameters.speed_ratio
+        slowest = (DEFAULT_MIN_SPEED if min_speed is None else min_speed) * 1024
+        # What a child takes of our speed
+        share = (ratio or DEFAULT_SPEED_RATIO) * 1024 / 10
+        self._max_children = min(int(speed / share), MAX_CHILDREN) if speed >= slowest else 0
+        logger.debug("our speed is %d bytes/s, we have at most %d children", speed, self._max_children)
+        send_if_connected(self._link, m.AcceptChildren.Request(self._max_children > 0), what="if we take children")
+
+    # Looking for a parent
+
+    def _on_potential_parents(self, message: m.PotentialParents.Response, connection: MessageConnection) -> None:
+        if self._parent is not None or not self._online or self._closing:
+            return
+
+        candidates, children = self._candidates(), self.children
+        for entry in message.entries:
+            username = entry.username
+            if username == self._name or username in children or username in candidates:
+                continue
+
+            if len(candidates) >= MAX_TRIES:
+                return
+
+            try:
+                task = self._scope.spawn(
+                    self._try(username, Endpoint(entry.ip, entry.port)), name=f'potential-parent-{username}'
+                )
+
+            except ScopeClosedError:
+                return
+
+            candidates.add(username)
+            self._tries[username] = task
+            # Also when it is cancelled before it began
+            task.add_done_callback(lambda task, username=username: self._tried(username, task))
+
+    def _candidates(self) -> set[str]:
+        """The users that are being tried"""
+        return {*self._tries, *(peer.username for peer in self._peers.values() if peer.role is _Role.CANDIDATE)}
+
+    def _tried(self, username: str, task: asyncio.Task[None] | None) -> None:
+        if self._tries.get(username) is task:
+            del self._tries[username]
+
+    async def _try(self, username: str, address: Endpoint) -> None:
+        """Connect to a user and read what it sends, for as long as it is the
+        parent or can be
+        """
+        try:
+            connection = await self._connector.connect(username, PeerKind.DISTRIBUTED, address=address)
+
+        except PeerError as exc:
+            logger.debug("%s cannot be a parent : %s", username, exc)
+            return
+
+        assert isinstance(connection, MessageConnection)
+        self._tried(username, asyncio.current_task())
+        if self._parent is not None or not self._online or self._closing:
+            connection.abort()
+            return
+
+        peer = self._add(username, connection, _Role.CANDIDATE)
+        peer.timer = self._clock.call_later(CANDIDATE_TIMEOUT, self._drop, peer, CloseReason.TIMEOUT)
+        await self._read(peer)
+
+    def _stop_looking(self) -> None:
+        for task in self._tries.values():
+            task.cancel()
+
+        # Not when they are over: the same users can be offered again before
+        self._tries.clear()
+
+        for peer in list(self._peers.values()):
+            if peer.role is _Role.CANDIDATE:
+                self._drop(peer)
+
+    def _on_branch_level(self, message: m.DistributedBranchLevel.Request, connection: MessageConnection) -> None:
+        peer = self._peers.get(connection)
+        if peer is None or peer.role not in (_Role.CANDIDATE, _Role.PARENT):
+            return
+
+        peer.level = message.level
+        if message.level == 0:
+            # A root does not always say that it is
+            peer.root = peer.username
+
+        self._place_changed(peer)
+
+    def _on_branch_root(self, message: m.DistributedBranchRoot.Request, connection: MessageConnection) -> None:
+        peer = self._peers.get(connection)
+        if peer is None or peer.role not in (_Role.CANDIDATE, _Role.PARENT):
+            return
+
+        peer.root = message.username
+        self._place_changed(peer)
+
+    def _place_changed(self, peer: _Peer) -> None:
+        if peer.level is None or peer.root is None:
+            return
+
+        if peer.root == self._name or peer.level >= MAX_LEVEL:
+            logger.info("%s cannot be our parent : root=%s, level=%d", peer.username, peer.root, peer.level)
+            self._drop(peer)
+            return
+
+        if peer.role is _Role.CANDIDATE:
+            logger.info("%s is our parent : root=%s, level=%d", peer.username, peer.root, peer.level)
+            peer.role = _Role.PARENT
+            self._cancel_timer(peer)
+            self._parent = peer
+            self._stop_looking()
+
+        self._tell_position()
+
+    # Our place
+
+    def _tell_position(self) -> None:
+        """Tell the server and the children what they do not know yet
+
+        The level and the root of the parent come one after the other. Only
+        what changed is told: with the new level, the root that is known here
+        can be one that is gone
+        """
+        position = self.position
+        if position is None or self._closing:
+            return
+
+        looking = self._parent is None
+        if self._online:
+            known = self._told_server
+            news: list[MessageDataclass] = []
+            if known is None or known.level != position.level:
+                news.append(m.BranchLevel.Request(position.level))
+
+            if known is None or known.root != position.root:
+                news.append(m.BranchRoot.Request(position.root))
+
+            if self._told_looking is not looking:
+                news.append(m.ToggleParentSearch.Request(looking))
+
+            if send_if_connected(self._link, *news, what="our place in the distributed network"):
+                self._told_server, self._told_looking = position, looking
+
+        known, self._told_children = self._told_children, position
+        updates: list[MessageDataclass] = []
+        if known is None or known.level != position.level:
+            updates.append(m.DistributedBranchLevel.Request(position.level))
+
+        if known is None or known.root != position.root:
+            updates.append(m.DistributedBranchRoot.Request(position.root))
+
+        if updates:
+            self._send_to_children(*updates)
+
+    def _on_reset(self, message: m.ResetDistributed.Response, connection: MessageConnection) -> None:
+        logger.info("the server resets our place in the distributed network")
+        self._stop_looking()
+        for peer in list(self._children.values()):
+            self._drop(peer)
+
+        if self._parent is not None:
+            self._drop(self._parent)
+
+    # The children
+
+    def accept(self, incoming: IncomingPeer) -> None:
+        """Take over a connection that a peer made, the acceptor of ``D``"""
+        connection, username = incoming.connection, incoming.username
+        if not isinstance(connection, MessageConnection):
+            raise ValueError("a distributed connection carries messages")
+
+        position = self.position
+        if self._closing or not self._online or position is None:
+            connection.abort()
+            return
+
+        if username in (self._name, self.parent) or username in self._candidates():
+            logger.debug("%s is not a child, it is our parent or can become it", username)
+            connection.abort()
+            return
+
+        children = self.children
+        connections = sum(peer.username == username for peer in self._children.values())
+        if connections >= MAX_CONNECTIONS or (not connections and len(children) >= self._max_children):
+            logger.debug("%s cannot be a child, there are %d already", username, len(children))
+            connection.abort()
+            return
+
+        peer = self._add(username, connection, _Role.CHILD)
+        try:
+            self._scope.spawn(self._read(peer), name=f'child-reader-{username}')
+
+        except ScopeClosedError:
+            self._drop(peer)
+            del self._peers[connection]
+            return
+
+        self._children[connection] = peer
+        self._told_children = position
+        messages: list[MessageDataclass] = [m.DistributedBranchLevel.Request(position.level)]
+        if position.level:
+            messages.append(m.DistributedBranchRoot.Request(position.root))
+
+        self._send(peer, *messages)
+
+    def _on_child_depth(self, message: m.DistributedChildDepth.Request, connection: MessageConnection) -> None:
+        peer = self._peers.get(connection)
+        if peer is None or peer.role is not _Role.CHILD:
+            return
+
+        # Only older clients use it
+        depth = min(message.depth + 1, MAX_DEPTH)
+        if self._parent is not None:
+            self._send(self._parent, m.DistributedChildDepth.Request(depth))
+
+        elif self._online:
+            send_if_connected(self._link, m.ChildDepth.Request(depth), what="the depth of our branch")
+
+    # The searches
+
+    def _on_server_search(self, message: m.ServerSearchRequest.Response, connection: MessageConnection) -> None:
+        self._unpack(message.distributed_code, message.username, message.ticket, message.query, SearchSource.SERVER)
+
+    def _on_packed_search(
+        self, message: m.DistributedServerSearchRequest.Request, connection: MessageConnection
+    ) -> None:
+        if self._is_parent(connection):
+            self._unpack(
+                message.distributed_code, message.username, message.ticket, message.query, SearchSource.DISTRIBUTED
+            )
+
+    def _on_search(self, message: m.DistributedSearchRequest.Request, connection: MessageConnection) -> None:
+        if self._is_parent(connection):
+            self._pass_on(message, SearchSource.DISTRIBUTED)
+
+    def _is_parent(self, connection: MessageConnection) -> bool:
+        return self._parent is not None and self._parent.connection is connection
+
+    def _unpack(self, code: int, username: str, ticket: int, query: str, source: SearchSource) -> None:
+        if code != SEARCH_CODE:
+            logger.debug("a packed message with code %d is not a search", code)
+            return
+
+        self._pass_on(m.DistributedSearchRequest.Request(SEARCH_UNKNOWN, username, ticket, query), source)
+
+    def _pass_on(self, message: m.DistributedSearchRequest.Request, source: SearchSource) -> None:
+        # The children first, what we do ourselves does not hold them up
+        if self._children:
+            size = len(message.serialize())
+            if size <= MAX_SEARCH_SIZE:
+                self._send_to_children(message)
+
+            else:
+                logger.debug("a search of %s is not passed on, it has %d bytes", message.username, size)
+
+        self._responder.handle(IncomingSearch(message.username, message.ticket, message.query, source))
+
+    # The connections
+
+    def _send_to_children(self, *messages: MessageDataclass) -> None:
+        for peer in list(self._children.values()):
+            self._send(peer, *messages)
+
+    def _send(self, peer: _Peer, *messages: MessageDataclass) -> None:
+        """Send without waiting. Who does not read is dropped, and finds
+        another parent
+        """
+        try:
+            peer.connection.send_nowait(*messages)
+
+        except ConnectionOverloaded:
+            logger.info("%s does not read what we send, closing the connection", peer.username)
+            self._drop(peer, CloseReason.OVERLOADED)
+
+        except ConnectionLost:
+            # Its reader finds out as well
+            pass
+
+    def _add(self, username: str, connection: MessageConnection, role: _Role) -> _Peer:
+        peer = self._peers[connection] = _Peer(username, connection, role)
+        return peer
+
+    async def _read(self, peer: _Peer) -> None:
+        connection = peer.connection
+        try:
+            async for message in connection.messages():
+                await self._router.dispatch(message, connection)
+
+        except ConnectionLost as exc:
+            logger.debug("%r : connection lost : %s", connection, exc)
+
+        finally:
+            # Whatever ended it, also a failure of ours: another parent is
+            # looked for before the connection is closed
+            self._drop(peer)
+            try:
+                await connection.close()
+
+            finally:
+                del self._peers[connection]
+
+    def _drop(self, peer: _Peer, reason: CloseReason = CloseReason.REQUESTED) -> None:
+        """A user is not our parent or child any more. The reader ends when the
+        connection is closed
+        """
+        role, peer.role = peer.role, _Role.GONE
+        self._cancel_timer(peer)
+        peer.connection.abort(reason)
+        if role is _Role.CHILD:
+            self._children.pop(peer.connection, None)
+
+        if self._parent is peer:
+            logger.info("%s is not our parent any more", peer.username)
+            self._parent = None
+            self._tell_position()
+
+    @staticmethod
+    def _cancel_timer(peer: _Peer) -> None:
+        timer, peer.timer = peer.timer, None
+        if timer is not None:
+            timer.cancel()

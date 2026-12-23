@@ -157,6 +157,10 @@ class PeerConnector:
     ) -> PeerConnection:
         """Connect to a peer, directly or through the server
 
+        Distributed connections are never raced: many users are tried at once
+        already, and the request to the server cannot be taken back when the
+        direct connection wins. The other side would get a second connection
+
         :param address: where the peer is, if known. Otherwise the server
             is asked
         :return: a :class:`.MessageConnection` for peer and distributed
@@ -166,7 +170,7 @@ class PeerConnector:
         ticket = self._tickets.next()
         logger.debug("connecting to %s (kind=%s, ticket=%d)", username, kind.value, ticket)
 
-        if self._config().connect_mode is PeerConnectMode.RACE:
+        if self._config().connect_mode is PeerConnectMode.RACE and kind is not PeerKind.DISTRIBUTED:
             return await self._race(ticket, username, kind, address)
 
         return await self._fallback(ticket, username, kind, address)

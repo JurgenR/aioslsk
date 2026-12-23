@@ -98,6 +98,7 @@ class UserRegistry:
         self._online: bool = False
         self._username: str | None = None
         self._on_status_changed: Callable[[str, UserStatus | None, UserStatus | None], None] | None = None
+        self._on_speed: Callable[[str, int], None] | None = None
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -109,6 +110,12 @@ class UserRegistry:
         a task and does not raise
         """
         self._on_status_changed = listener
+
+    def set_speed_listener(self, listener: Callable[[str, int], None]) -> None:
+        """Call ``listener(username, speed)`` when the server tells the average
+        upload speed of a user, followed or not. The listener does not raise
+        """
+        self._on_speed = listener
 
     @property
     def username(self) -> str | None:
@@ -279,17 +286,18 @@ class UserRegistry:
         self._publish(UserStatusChanged(username, previous))
 
     def apply_stats(self, username: str, stats: primitives.UserStats) -> None:
-        """Take over the stats of a user, nothing happens for a user that is
-        not followed
+        """Take over the stats of a user, of one that is not followed only the
+        speed is told to the listener
         """
         entry = self._entries.get(username)
-        if entry is None:
-            return
+        if entry is not None:
+            entry.stats = UserStats(
+                stats.avg_speed, stats.uploads, stats.shared_file_count, stats.shared_folder_count, self._now()
+            )
+            self._publish(UserStatsUpdated(username))
 
-        entry.stats = UserStats(
-            stats.avg_speed, stats.uploads, stats.shared_file_count, stats.shared_folder_count, self._now()
-        )
-        self._publish(UserStatsUpdated(username))
+        if self._on_speed is not None:
+            self._on_speed(username, stats.avg_speed)
 
     def _on_add_user(self, message: m.AddUser.Response, connection: MessageConnection) -> None:
         if message.username not in self._entries:

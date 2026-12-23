@@ -149,6 +149,8 @@ class MessageConnection:
         """What was sent when the connection was last looked at for being idle"""
         self._last_activity: float = self._clock.monotonic()
         self._idle: TimerHandle | None = self._clock.call_later(read_timeout, self._on_idle)
+        self._deadline: TimerHandle | None = None
+        """When a closed connection drops what the peer did not take"""
 
     def __repr__(self) -> str:
         return f"<MessageConnection {self.kind.value} {self.username or ''} {self.host}:{self.port}>"
@@ -323,13 +325,16 @@ class MessageConnection:
     async def close(self, reason: CloseReason = CloseReason.REQUESTED) -> None:
         """Close the connection, it is not an error to close it twice"""
         self._abort(reason)
+        self._cancel_deadline()
         await _finish_closing(self, self._writer, self._clock)
 
     def abort(self, reason: CloseReason = CloseReason.REQUESTED) -> None:
         """Close the connection without waiting for it to finish
 
         For an owner that cannot await, such as a callback. What is buffered
-        is still sent first
+        is still sent first, and dropped when the peer does not take it in
+        time. With :attr:`.CloseReason.OVERLOADED` it is dropped at once, that
+        is what the peer does not read
         """
         self._abort(reason)
 
@@ -453,7 +458,12 @@ class MessageConnection:
         self._abort(CloseReason.TIMEOUT)
 
     def _abort(self, reason: CloseReason) -> None:
-        """Close the transport at once and record why, the first reason wins"""
+        """Close the transport and record why, the first reason wins
+
+        The reader hears of it when the transport is closed, and that takes
+        until everything is sent. So the time for that starts here, the reader
+        may be the one who would call :meth:`close`
+        """
         if not self.closed.done():
             self.closed.set_result(reason)
 
@@ -461,8 +471,26 @@ class MessageConnection:
             self._idle.cancel()
             self._idle = None
 
-        if not self._writer.is_closing():
-            self._writer.close()
+        if self._writer.is_closing():
+            return
+
+        if reason is CloseReason.OVERLOADED:
+            self._writer.transport.abort()
+            return
+
+        self._writer.close()
+        if self._writer.transport.get_write_buffer_size():
+            self._deadline = self._clock.call_later(DISCONNECT_TIMEOUT, self._on_deadline)
+
+    def _on_deadline(self) -> None:
+        self._deadline = None
+        if self._writer.transport.get_write_buffer_size():
+            _drop(self, self._writer)
+
+    def _cancel_deadline(self) -> None:
+        deadline, self._deadline = self._deadline, None
+        if deadline is not None:
+            deadline.cancel()
 
 
 class FileSink(Protocol):

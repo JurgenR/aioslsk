@@ -866,6 +866,34 @@ class TestChecking:
         assert s.controller.attempts.get(record) is second
         assert await s.take(2) == DATA
 
+    async def test_a_check_by_the_rules_of_before_ends_nothing(self, s: Setup, monkeypatch: pytest.MonkeyPatch):
+        """The answer is there before the sweep for the new rules gets to it"""
+        s.share()
+        record = await s.upload()
+        await s.connected()
+        attempt = s.controller.attempts.get(record)
+        assert attempt is not None
+        rules, asked, answer = s.controller._rules, asyncio.Event(), asyncio.Event()
+
+        check = rules.check
+
+        async def late(*args: object) -> bool:
+            asked.set()
+            await answer.wait()
+            raise NotSharedError("it was excluded")
+
+        monkeypatch.setattr(rules, 'check', late)
+        self.change_rules(s)
+        await until_reached(asked, attempt.task)
+        monkeypatch.setattr(rules, 'check', check)
+
+        answer.set()
+        self.change_rules(s)
+        await eventually(lambda: not attempt.checking)
+
+        assert record.state is S.CONNECTING
+        assert await s.take() == DATA
+
     async def test_there_is_one_check_at_a_time(self, s: Setup, monkeypatch: pytest.MonkeyPatch):
         s.share()
         record = await s.upload()
