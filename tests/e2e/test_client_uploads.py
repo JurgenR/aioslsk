@@ -76,7 +76,6 @@ async def test_a_file_goes_from_one_client_to_the_other(world: World):
     assert [e.snapshot.state for e in events[1:]] == [S.CONNECTING, S.TRANSFERRING, S.COMPLETE]
     stats = alice.transfers.stats()
     assert (stats.upload_slots, stats.free_upload_slots, stats.queued_uploads) == (2, 2, 0)
-    assert stats.average_upload_speed > 0
 
 
 async def test_an_empty_file(world: World):

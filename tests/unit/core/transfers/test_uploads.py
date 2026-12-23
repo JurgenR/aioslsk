@@ -768,6 +768,28 @@ async def test_the_speed_is_told_to_the_server(s: Setup, monkeypatch: pytest.Mon
     assert s.controller.stats().average_upload_speed == (1000.7 + 2**40) / 2
 
 
+@pytest.mark.parametrize('seconds', [0, 2])
+async def test_the_speed_of_an_upload(s: Setup, monkeypatch: pytest.MonkeyPatch, seconds: int):
+    """What the user already had does not count. On Windows the clock can stand
+    still while a small file is sent, and then there is no speed to tell
+    """
+    send_from = FileConnection.send_from
+
+    async def slow(*args) -> None:
+        await send_from(*args)
+        await s.clock.advance(seconds)
+
+    monkeypatch.setattr(FileConnection, 'send_from', slow)
+    s.share()
+    record = await s.upload()
+    await s.take(offset=1000)
+    await eventually(lambda: record.state is S.COMPLETE)
+
+    speed = (len(DATA) - 1000) / 2 if seconds else 0
+    assert s.controller.stats().average_upload_speed == speed
+    assert s.server.sent == ([m.SendUploadSpeed.Request(int(speed))] if seconds else [])
+
+
 async def test_many_refusals_to_a_user_are_sent_together(s: Setup):
     s.peers.hold = asyncio.Event()
     for number in range(50):
