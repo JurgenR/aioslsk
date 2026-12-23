@@ -162,8 +162,13 @@ class UploadSender:
                 TransferFailure.REMOTE_REJECTED, f"the user has {offset} bytes of a file of {attempt.size}"
             )
 
+        # The user took their time, this is the last moment before the contents
         try:
             await source.seek(offset)
+            await self._rules.check(record.username, record.remote_path)
+
+        except (NotSharedError, FileNotFoundError) as exc:
+            return AttemptOutcome.failed(TransferFailure.FILE_NOT_SHARED, str(exc))
 
         except EOFError as exc:
             return AttemptOutcome.failed(TransferFailure.INTERRUPTED, str(exc))
@@ -171,7 +176,6 @@ class UploadSender:
         except OSError as exc:
             return AttemptOutcome.failed(TransferFailure.LOCAL_IO_ERROR, str(exc))
 
-        # The user took their time, this is the last moment before the contents
         request = self._rules.judge(record.username, record.remote_path)
         if isinstance(request, Reject):
             return AttemptOutcome.refused(request.reason)

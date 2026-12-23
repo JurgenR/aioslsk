@@ -2,10 +2,12 @@
 
 import os
 from pathlib import Path
+import stat
 import sys
 
 import pytest
 
+from aioslsk._core.shares import source
 from aioslsk._core.shares.scanner import ScanTarget
 from aioslsk._core.shares.source import NotSharedError, open_shared
 from aioslsk._model.config import ExcludeRules
@@ -101,6 +103,41 @@ def test_a_pipe(share: Path):
 
     with pytest.raises(NotSharedError, match='not a file'):
         read(share, 'pipe')
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason="a directory cannot be opened there")
+def test_a_directory_is_closed_again(share: Path, monkeypatch: pytest.MonkeyPatch):
+    opened: list[int] = []
+    system_open = os.open
+
+    def recorded(path: Path, flags: int) -> int:
+        opened.append(system_open(path, flags))
+        return opened[-1]
+
+    monkeypatch.setattr(os, 'open', recorded)
+
+    with pytest.raises(NotSharedError, match='not a file'):
+        read(share, 'folder')
+
+    with pytest.raises(OSError):
+        os.fstat(opened[0])
+
+
+@pytest.mark.parametrize('name', ['folder', 'folder/song'])
+def test_what_the_system_hides(share: Path, monkeypatch: pytest.MonkeyPatch, name: str):
+    hidden = share / name
+    if sys.platform == 'win32':
+        import ctypes  # ruff: ignore[import-outside-top-level]
+
+        assert ctypes.windll.kernel32.SetFileAttributesW(str(hidden), stat.FILE_ATTRIBUTE_HIDDEN)
+
+    else:
+        monkeypatch.setattr(source, 'is_hidden', lambda info: os.path.samestat(info, hidden.lstat()))
+
+    with pytest.raises(NotSharedError, match='hidden'):
+        read(share, 'folder', 'song')
+
+    assert read(share, 'folder', 'song', hidden=False) == DATA
 
 
 def test_a_file_that_is_replaced_while_it_opens(share: Path, monkeypatch: pytest.MonkeyPatch):

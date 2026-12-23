@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from pathlib import Path
+import sys
 
 import pytest
 
@@ -209,6 +210,37 @@ async def test_a_user_who_is_blocked_while_waiting_is_told(world: World):
     snapshot = await finished(transfer.wait())
     assert snapshot.failure.reason is TransferFailure.FILE_NOT_SHARED
     assert uploads(alice)[0].state is S.FAILED
+
+
+async def test_what_a_link_leads_to_is_excluded_while_it_is_sent(world: World):
+    """The path of the file stays allowed, only the disk tells where it is"""
+    outside = world.root / 'outside'
+    outside.mkdir()
+    (outside / 'song.flac').write_bytes(DATA)
+    (world.root / 'Music').mkdir()
+    try:
+        (world.root / 'Music' / 'link').symlink_to(outside, target_is_directory=True)
+
+    except OSError as exc:
+        if sys.platform != 'win32':
+            raise
+
+        pytest.skip(f"no links here : {exc}")
+
+    alice = await sharer(world, {'link/song.flac': DATA})
+    await alice.update_config(limited(alice, LimitsConfig(upload_kbps=32)))
+    bob = await world.start('bob')
+    transfer = await bob.transfers.download('alice', 'Music\\link\\song.flac')
+    await eventually(lambda: uploads(alice) and uploads(alice)[0].bytes_transferred > 0)
+
+    rules = replace(alice.config.shares.exclude, paths=(outside,))
+    await alice.update_config(replace(alice.config, shares=replace(alice.config.shares, exclude=rules)))
+
+    await eventually(lambda: uploads(alice)[0].state is S.FAILED)
+    assert uploads(alice)[0].failure.reason is TransferFailure.FILE_NOT_SHARED
+    assert uploads(alice)[0].bytes_transferred < len(DATA)
+    snapshot = await finished(transfer.wait())
+    assert snapshot.state is S.FAILED
 
 
 async def test_an_older_client_asks_with_a_ticket(world: World):

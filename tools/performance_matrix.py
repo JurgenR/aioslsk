@@ -48,7 +48,7 @@ sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parent.parent)]
 
 from performance import BEAT, CHUNK, Names  # ruff: ignore[module-import-not-at-top-of-file]
 
-from aioslsk import Client, Config, Credentials, TransferState  # ruff: ignore[module-import-not-at-top-of-file]
+from aioslsk import Client, Config, Credentials, TransferDirection, TransferState  # ruff: ignore[module-import-not-at-top-of-file]
 from aioslsk.config import (  # ruff: ignore[module-import-not-at-top-of-file]
     DownloadConfig,
     LimitsConfig,
@@ -221,10 +221,15 @@ class Sharer:
             'scanned, files/s': self.scanned / taken,
             'jobs of the writer waiting, max': self.writer_queue,
             'WAL, max MB': self.wal / 1e6,
+            'database, MB': self.run.database.path.stat().st_size / 1e6,
         }
 
     def _sent(self) -> int:
-        return sum(record.activity.bytes_transferred for record in self.run.transfers.controller.attempts.transfers())
+        """The uploads of a measurement do not end in it, so none is missed"""
+        records = self.run.transfers.controller.attempts.transfers()
+        return sum(
+            record.activity.bytes_transferred for record in records if record.direction is TransferDirection.UPLOAD
+        )
 
     async def _beat(self) -> None:
         while True:
@@ -275,7 +280,7 @@ async def be_sharer(arguments: Report) -> None:
     await client.start()
     started = time.perf_counter() - before
     sharer = Sharer(client)
-    if arguments['fill']:
+    if arguments['fill'] is not None:
         before = time.perf_counter()
         await sharer.fill(arguments['fill'])
         await client.shares.scan([share.id for share in client.shares.directories if share.path.name == 'Real'])
@@ -471,7 +476,9 @@ async def measure(users: Others, root: Path, load: Load, seconds: float, rate: i
     shutil.rmtree(data, ignore_errors=True)
     await asyncio.to_thread(copy_directory, root / 'filled', data)
     fields = {name: getattr(load, name) for name in Load.__slots__}
-    sharer = await SharerProcess.start(root=str(root), port=users.port, rate=rate, fill=0, load=fields, seconds=seconds)
+    sharer = await SharerProcess.start(
+        root=str(root), port=users.port, rate=rate, fill=None, load=fields, seconds=seconds
+    )
     try:
         ready = await sharer.hear('ready')
         async with users.downloading(load.uploads):
