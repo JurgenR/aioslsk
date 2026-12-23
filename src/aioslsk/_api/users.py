@@ -10,11 +10,15 @@ from typing import Protocol
 
 from .._model.config import Config
 from .._model.enums import BlockFlag, UserStatus
+from .._model.shares import DirectoryListing, SharesListing
 from .._model.users import PeerAddress, UserInfo, UserInterests, UserSnapshot, UserStats, UserStatusInfo
 from .run import RunAccess
 from .watch import Watch
 
 __all__ = ['Users']
+
+BROWSE_TIMEOUT: float = 300
+"""Seconds, a list of all shares can be large and the user has to make it"""
 
 
 class UsersRegistry(Protocol):
@@ -30,6 +34,8 @@ class UsersService(Protocol):
     async def get_stats(self, username: str) -> UserStats: ...
     async def get_info(self, username: str) -> UserInfo: ...
     async def get_address(self, username: str) -> PeerAddress: ...
+    async def browse(self, username: str, timeout: float) -> SharesListing: ...
+    async def get_directory(self, username: str, directory: str) -> DirectoryListing: ...
     def give_privileges(self, username: str, days: int) -> None: ...
 
 
@@ -157,6 +163,31 @@ class Users:
         :raise RequestTimeoutError: the user did not answer
         """
         return await self._access.current().user_service.get_info(username)
+
+    async def browse(self, username: str, *, timeout: float = BROWSE_TIMEOUT) -> SharesListing:
+        """Everything that a user shares, asked from the user. It is returned
+        and not kept, and can be large
+
+        :param timeout: seconds to wait for all of it, from the moment that the
+            user was asked
+        :raise ValueError: the timeout is not more than 0
+        :raise PeerError: the user could not be reached
+        :raise RequestTimeoutError: the user did not answer in time
+        """
+        if not timeout > 0:
+            raise ValueError("timeout must be more than 0")
+
+        return await self._access.current().user_service.browse(username, timeout)
+
+    async def get_directory(self, username: str, remote_directory: str) -> DirectoryListing:
+        """The files directly in one directory of a user, asked from the user.
+        There are none when the user does not share the directory
+
+        :param remote_directory: as the user calls it, such as ``Music\\Album``
+        :raise PeerError: the user could not be reached
+        :raise RequestTimeoutError: the user did not answer
+        """
+        return await self._access.current().user_service.get_directory(username, remote_directory)
 
     async def get_interests(self, username: str) -> UserInterests:
         """What a user likes and hates, returned and published as

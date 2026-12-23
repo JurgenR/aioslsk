@@ -149,6 +149,12 @@ class FakeService:
     async def get_address(self, username: str):
         raise NotImplementedError
 
+    async def browse(self, username: str, timeout: float):
+        raise NotImplementedError
+
+    async def get_directory(self, username: str, directory: str):
+        raise NotImplementedError
+
     def give_privileges(self, username: str, days: int) -> None:
         self.given = (username, days)
 

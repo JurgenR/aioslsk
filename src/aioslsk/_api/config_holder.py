@@ -98,6 +98,7 @@ class ConfigHolder:
         self._publish: Callable[[Event], None] = publish
         self._lock: asyncio.Lock = asyncio.Lock()
         self._hooks: list[ConfigHook] = []
+        self._validator: Callable[[Config], None] = lambda config: None
 
         self.view: ConfigView[Config] = ConfigView(lambda: self._current)
         """The configuration as it is now"""
@@ -119,6 +120,12 @@ class ConfigHolder:
         """Replace the hooks. They are called on every change, in this order"""
         self._hooks = list(hooks)
 
+    def set_validator(self, validator: Callable[[Config], None]) -> None:
+        """Set what checks a new configuration against more than itself, it
+        raises to refuse it
+        """
+        self._validator = validator
+
     def capture(self) -> None:
         """Remember the values that only take effect at a start, called when
         the client starts
@@ -133,6 +140,7 @@ class ConfigHolder:
         """Replace the configuration
 
         :raise TypeError: ``new`` is not a :class:`Config`
+        :raise ShareError: an alias is in use by another shared directory
         """
         await self.mutate_config(lambda _current: new)
 
@@ -150,6 +158,8 @@ class ConfigHolder:
                 raise TypeError(f"expected a Config, got {type(new).__name__}")
             if new == old:
                 return
+
+            self._validator(new)
 
             # Nothing below waits: no one sees the new configuration without
             # the hooks having run, and no change comes in between

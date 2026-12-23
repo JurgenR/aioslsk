@@ -2,25 +2,29 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Hashable, Iterable
 from datetime import datetime
 import logging
-from typing import Protocol
+from typing import Protocol, TypeVar
 
 from ..._model.enums import UploadPermission, UserStatus
 from ..._model.errors import PeerError, RequestTimeoutError
 from ..._model.events import Event, UserInfoReceived
+from ..._model.paths import REMOTE_SEPARATOR
+from ..._model.shares import DirectoryListing, SharesListing
 from ..._model.users import PeerAddress, UserInfo, UserStats, UserStatusInfo
 from ..._transport.connection import MessageConnection
 from ..._transport.errors import ConnectionLost
-from ..._transport.requests import RequestRegistry
+from ..._transport.requests import NO_KEY, RequestRegistry
 from ..._transport.router import Router
 from ..._util.clock import Clock, epoch_to_datetime
 from ..._util.coalescer import Coalescer
-from ..._util.tasks import TaskScope
+from ..._util.tasks import TaskScope, run_uninterruptible
+from ..._util.tickets import TicketGenerator
 from ...protocol import messages as m
-from ...protocol.primitives import MessageDataclass
+from ...protocol.primitives import DirectoryData, MessageDataclass
 from ..ask import REQUEST_TIMEOUT, ServerPort, ask, not_connected
+from ..remote_files import remote_files
 from .registry import FollowReason, UserRegistry, parse_status
 
 __all__ = [
@@ -28,6 +32,8 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+R = TypeVar('R', bound=MessageDataclass)
 
 PEER_REQUEST_TIMEOUT: float = 30.0
 """Seconds to wait for the answer of a peer"""
@@ -56,6 +62,7 @@ class UserService:
         link: ServerPort,
         pool: PeerSender,
         requests: RequestRegistry,
+        tickets: TicketGenerator,
         publish: Callable[[Event], None],
         scope: TaskScope,
         clock: Clock,
@@ -64,9 +71,12 @@ class UserService:
         self._link: ServerPort = link
         self._pool: PeerSender = pool
         self._requests: RequestRegistry = requests
+        self._tickets: TicketGenerator = tickets
         self._publish: Callable[[Event], None] = publish
         self._clock: Clock = clock
         self._infos: Coalescer[str, UserInfo] = Coalescer(scope)
+        self._shares: Coalescer[tuple[str, float], SharesListing] = Coalescer(scope)
+        self._directories: Coalescer[tuple[str, str], DirectoryListing] = Coalescer(scope)
 
     def register_handlers(self, router: Router) -> None:
         router.register(m.PeerUserInfoReply.Request, self._on_user_info, owner='users')
@@ -150,19 +160,63 @@ class UserService:
         return await self._infos.run(username, lambda: self._ask_info(username))
 
     async def _ask_info(self, username: str) -> UserInfo:
-        async with self._requests.expect(m.PeerUserInfoReply.Request, peer=username) as expectation:
+        reply = await self._ask_peer(username, m.PeerUserInfoReply.Request, m.PeerUserInfoRequest.Request())
+        return to_user_info(username, reply)
+
+    async def browse(self, username: str, timeout: float) -> SharesListing:
+        """Everything that the user shares, asked from the user
+
+        :raise PeerError: the user could not be reached
+        """
+        return await self._shares.run((username, timeout), lambda: self._ask_shares(username, timeout))
+
+    async def _ask_shares(self, username: str, timeout: float) -> SharesListing:
+        reply = await self._ask_peer(
+            username, m.PeerSharesReply.Request, m.PeerSharesRequest.Request(), timeout=timeout
+        )
+        # There can be a million files in it
+        return await run_uninterruptible(None, to_shares_listing, username, reply)
+
+    async def get_directory(self, username: str, directory: str) -> DirectoryListing:
+        """The files directly in a directory of the user, asked from the user
+
+        :raise PeerError: the user could not be reached
+        """
+        directory = directory.rstrip(REMOTE_SEPARATOR)
+        return await self._directories.run((username, directory), lambda: self._ask_directory(username, directory))
+
+    async def _ask_directory(self, username: str, directory: str) -> DirectoryListing:
+        ticket = self._tickets.next()
+        reply = await self._ask_peer(
+            username,
+            m.PeerDirectoryContentsReply.Request,
+            m.PeerDirectoryContentsRequest.Request(ticket, directory),
+            key=ticket,
+        )
+        found = [answer for answer in reply.directories if answer.name.rstrip(REMOTE_SEPARATOR) == directory]
+        listings = await run_uninterruptible(None, _listings, found)
+        return listings[0] if listings else DirectoryListing(directory, ())
+
+    async def _ask_peer(
+        self,
+        username: str,
+        reply_type: type[R],
+        question: MessageDataclass,
+        *,
+        key: Hashable = NO_KEY,
+        timeout: float = PEER_REQUEST_TIMEOUT,
+    ) -> R:
+        async with self._requests.expect(reply_type, peer=username, key=key) as expectation:
             try:
-                await self._pool.send(username, m.PeerUserInfoRequest.Request())
-                reply = await expectation.wait(PEER_REQUEST_TIMEOUT)
+                await self._pool.send(username, question)
+                return await expectation.wait(timeout)
 
             except TimeoutError as exc:
-                raise RequestTimeoutError('PeerUserInfoRequest') from exc
+                raise RequestTimeoutError(type(question).__qualname__.partition('.')[0]) from exc
 
             except ConnectionLost as exc:
                 # The connection to the user, not the one to the server
                 raise PeerError(f"the connection to {username} was lost") from exc
-
-        return to_user_info(username, reply)
 
     def give_privileges(self, username: str, days: int) -> None:
         """Give some of our privileged days to a user
@@ -203,3 +257,17 @@ def to_user_info(username: str, message: m.PeerUserInfoReply.Request) -> UserInf
         message.has_slots_free,
         permissions,
     )
+
+
+def to_shares_listing(username: str, message: m.PeerSharesReply.Request) -> SharesListing:
+    return SharesListing(username, _listings(message.directories), _listings(message.locked_directories))
+
+
+def _listings(directories: Iterable[DirectoryData] | None) -> tuple[DirectoryListing, ...]:
+    listings = []
+    for directory in directories or ():
+        # Some clients end it with a separator
+        name = directory.name.rstrip(REMOTE_SEPARATOR)
+        listings.append(DirectoryListing(name, remote_files(directory.files, name)))
+
+    return tuple(listings)

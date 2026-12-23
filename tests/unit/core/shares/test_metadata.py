@@ -1,0 +1,98 @@
+"""The attributes of audio files"""
+
+import io
+from pathlib import Path
+import struct
+import wave
+
+import mutagen
+import pytest
+
+from aioslsk._core.shares import metadata
+from aioslsk._core.shares.metadata import decode_attributes, encode_attributes, mutagen_extractor
+from aioslsk._model.shares import AudioAttributes
+
+SHARED = Path(__file__).parents[2] / 'resources' / 'shared'
+
+
+@pytest.mark.parametrize(
+    'path, expected',
+    [
+        ('Kevin_MacLeod-Galway.mp3', AudioAttributes(bitrate=128, duration=15, vbr=False)),
+        ('Hot_Test_Album/CD01/01-Hot_Artist-Hot_Test_Song.mp3', AudioAttributes(bitrate=205, duration=3, vbr=True)),
+        # Without tags, and without a header that says how the bitrate goes
+        ('Cool_Test_Album/Strange_Drone_Impact.mp3', AudioAttributes(bitrate=256, duration=6)),
+        ('Kevin_MacLeod-Galway.flac', AudioAttributes(duration=15, sample_rate=44100, bit_depth=16)),
+    ],
+)
+def test_the_attributes_of_a_file(path: str, expected: AudioAttributes):
+    assert mutagen_extractor(SHARED / path) == expected
+
+
+def test_a_wave_file_without_tags(tmp_path: Path):
+    path = tmp_path / 'a.wav'
+    with wave.open(str(path), 'wb') as file:
+        file.setparams((1, 2, 8000, 0, 'NONE', ''))
+        file.writeframes(bytes(2 * 8000 * 2))
+
+    assert mutagen_extractor(path) == AudioAttributes(duration=2, sample_rate=8000, bit_depth=16)
+
+
+def test_an_mp4_file_can_be_lossless(monkeypatch: pytest.MonkeyPatch):
+    class Info:
+        codec = 'alac'
+        bitrate = 900_000
+        length = 10.9
+        sample_rate = 96000
+        bits_per_sample = 24
+
+    audio = metadata.MP4.__new__(metadata.MP4)
+    audio.info = Info()
+    monkeypatch.setattr(mutagen, 'File', lambda path: audio)
+    assert mutagen_extractor(Path('a.m4a')) == AudioAttributes(duration=10, sample_rate=96000, bit_depth=24)
+
+    Info.codec = 'mp4a.40.2'
+    assert mutagen_extractor(Path('a.m4a')) == AudioAttributes(bitrate=900, duration=10)
+
+
+def test_a_file_that_is_not_audio(tmp_path: Path):
+    path = tmp_path / 'a.txt'
+    path.write_text('hello')
+
+    assert mutagen_extractor(path) is None
+
+
+def test_a_file_that_is_broken(tmp_path: Path):
+    path = tmp_path / 'a.flac'
+    path.write_bytes(b'fLaC' + bytes(10))
+
+    with pytest.raises(mutagen.MutagenError):
+        mutagen_extractor(path)
+
+
+class TestEncoding:
+    @pytest.mark.parametrize(
+        'attributes',
+        [
+            AudioAttributes(320, 200, False),
+            AudioAttributes(320, 200, True, 44100, 16),
+            AudioAttributes(duration=0),
+            AudioAttributes(),
+        ],
+    )
+    def test_it_comes_back(self, attributes: AudioAttributes):
+        assert decode_attributes(encode_attributes(attributes)) == attributes
+
+    def test_the_bytes_are_those_of_the_protocol(self):
+        data = io.BytesIO(encode_attributes(AudioAttributes(bitrate=128, vbr=True, bit_depth=16)))
+
+        assert struct.unpack('<7I', data.read()) == (3, 0, 128, 2, 1, 5, 16)
+
+    def test_nothing_is_empty(self):
+        assert encode_attributes(None) == encode_attributes(AudioAttributes()) == b''
+        assert decode_attributes(None) == AudioAttributes()
+
+    def test_a_value_that_does_not_fit_is_left_out(self):
+        attributes = AudioAttributes(bitrate=2**32, duration=-1, sample_rate=2**32 - 1)
+
+        assert decode_attributes(encode_attributes(attributes)) == AudioAttributes(sample_rate=2**32 - 1)

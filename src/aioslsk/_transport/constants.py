@@ -29,6 +29,10 @@ DISCONNECT_TIMEOUT: float = 5
 
 WRITE_HIGH_WATER: int = 1024 * 1024
 """Bytes in the write buffer past which ``send_nowait`` refuses to write"""
+PIECE_SIZE: int = 64 * 1024
+"""Bytes of a large message that are given to the transport at a time. A peer
+has to take one within the read timeout
+"""
 CHUNK_SIZE: int = 256 * 1024
 """Most bytes a file connection reads or writes in one go"""
 

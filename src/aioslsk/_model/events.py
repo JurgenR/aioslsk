@@ -11,11 +11,13 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from .config import Config
-from .enums import ClientState, RoomLeftReason, StateReason, TransferState, UserStatus
+from .enums import ClientState, RoomLeftReason, SearchFinishReason, ShareStatus, StateReason, TransferState, UserStatus
 from .interests import Recommendations, SimilarUser
 from .rooms import RoomList
+from .search import SearchResult, SearchSnapshot
+from .shares import ScanResult, SharedDirectorySnapshot
 from .transfers import TransferSnapshot
-from .types import TransferId
+from .types import SearchId, ShareId, TransferId
 from .users import UserInfo, UserInterests
 
 __all__ = [
@@ -42,6 +44,19 @@ __all__ = [
     'RoomTickerChanged',
     'RoomUserJoined',
     'RoomUserLeft',
+    'ScanFinished',
+    'ScanProgressed',
+    'ScanStarted',
+    'SearchEvent',
+    'SearchFinished',
+    'SearchRequestReceived',
+    'SearchResultReceived',
+    'SearchStarted',
+    'ShareEvent',
+    'SharedDirectoryAdded',
+    'SharedDirectoryRemoved',
+    'SharedDirectoryStatusChanged',
+    'SharedDirectoryUpdated',
     'SimilarUsersReceived',
     'TransferAdded',
     'TransferEvent',
@@ -362,3 +377,106 @@ class SimilarUsersReceived(InterestEvent):
     users: tuple[SimilarUser, ...]
     item: str | None = None
     """The item that was asked about, when it was a request for an item"""
+
+
+@dataclass(frozen=True, slots=True)
+class ShareEvent(Event):
+    """Events about the shared directories"""
+
+
+@dataclass(frozen=True, slots=True)
+class ScanStarted(ShareEvent):
+    """The shared directories are being read"""
+
+    share_ids: tuple[ShareId, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ScanProgressed(ShareEvent):
+    """How far the scan is in a shared directory, published now and then"""
+
+    share_id: ShareId
+    folders_seen: int
+    files_seen: int
+    metadata_pending: int
+    """Files found by this scan whose attributes are still to be read"""
+
+
+@dataclass(frozen=True, slots=True)
+class ScanFinished(ShareEvent):
+    """A scan ended, also when it was cancelled"""
+
+    result: ScanResult
+
+
+@dataclass(frozen=True, slots=True)
+class SharedDirectoryAdded(ShareEvent):
+    """A directory is shared from now on, its files are found by a scan"""
+
+    snapshot: SharedDirectorySnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class SharedDirectoryUpdated(ShareEvent):
+    """The settings of a shared directory changed, or the name that others see
+    for it. This does not tell that other files were found
+    """
+
+    snapshot: SharedDirectorySnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class SharedDirectoryRemoved(ShareEvent):
+    """A directory is not shared any more
+
+    :param snapshot: how it was before
+    """
+
+    snapshot: SharedDirectorySnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class SharedDirectoryStatusChanged(ShareEvent):
+    snapshot: SharedDirectorySnapshot
+    previous: ShareStatus
+
+
+@dataclass(frozen=True, slots=True)
+class SearchEvent(Event):
+    """Events about searches"""
+
+
+@dataclass(frozen=True, slots=True)
+class SearchRequestReceived(SearchEvent):
+    """Another user searched, and we looked in our shares for it
+
+    :param result_count: the files that were found, with the ones that the user
+        only sees as locked
+    """
+
+    username: str
+    query: str
+    result_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class SearchStarted(SearchEvent):
+    """A search of ours was sent, one of the wishlist too"""
+
+    search: SearchSnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class SearchResultReceived(SearchEvent):
+    """A user has something for a search of ours"""
+
+    search_id: SearchId
+    result: SearchResult
+
+
+@dataclass(frozen=True, slots=True)
+class SearchFinished(SearchEvent):
+    """A search of ours is over, no results come in any more"""
+
+    search: SearchSnapshot
+    reason: SearchFinishReason

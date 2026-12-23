@@ -356,6 +356,229 @@ class TestBackPressure:
             await close_by_timeout(conn, clock)
 
 
+class TestSlowPeer:
+    """A large message for a peer that reads slowly"""
+
+    DATA = PeerPlaceInQueueRequest.Request('x' * 30_000_000).serialize()
+
+    @pytest.mark.parametrize('obfuscated', [False, True])
+    async def test_it_has_the_time_that_it_needs(self, clock: ManualClock, obfuscated: bool):
+        async with socket_pair() as (a, b):
+            conn = connection(a, clock, read_timeout=60, obfuscated=obfuscated)
+            sending = asyncio.ensure_future(conn.send_serialized(self.DATA))
+            received = bytearray()
+            size = len(self.DATA) + (obfuscation.KEY_SIZE if obfuscated else 0)
+            await let_the_loop_run()
+
+            # Minutes, with something in each of them
+            while len(received) < size:
+                before = conn.buffered
+                while len(received) < size and (conn.buffered == before or not before):
+                    data = await b.reader.read(1_000_000)
+                    assert data, f"closed after {len(received)} bytes : {conn.close_reason}"
+                    received += data
+
+                await clock.advance(50)
+                assert conn.close_reason is None or not conn.buffered
+
+            await sending
+            data = obfuscation.decode(bytes(received)) if obfuscated else bytes(received)
+            assert data == self.DATA
+            await conn.close()
+
+    async def test_it_is_given_up_when_nothing_is_taken(self, clock: ManualClock):
+        async with socket_pair() as (a, _):
+            conn = connection(a, clock, read_timeout=60)
+
+            async def flood() -> None:
+                # Windows takes the first message whole, whatever its size
+                while True:
+                    await conn.send_serialized(self.DATA)
+
+            sending = asyncio.ensure_future(flood())
+            # The system can go on taking a little for a while, which counts
+            for _ in range(100):
+                await let_the_loop_run()
+                await clock.advance(61)
+                if sending.done():
+                    break
+
+            else:
+                sending.cancel()
+
+            with pytest.raises(ConnectionLost) as info:
+                await sending
+            assert info.value.reason is CloseReason.TIMEOUT
+            await close_by_timeout(conn, clock)
+
+
+class WholeWrites:
+    """A writer that tells what the one of Windows does: a write is there
+    until all of it was sent, and what comes meanwhile is the next write
+    """
+
+    LOW, HIGH = 16 * 1024, 64 * 1024
+
+    def __init__(self) -> None:
+        self.transport = self
+        self.received = bytearray()
+        self.pending = b''
+        self.taken = 0
+        self.following = bytearray()
+        self.closing = False
+        self._room = asyncio.Event()
+        self._room.set()
+
+    def get_extra_info(self, name: str) -> None:
+        return None
+
+    def get_write_buffer_size(self) -> int:
+        return len(self.pending) + len(self.following)
+
+    def write(self, data: bytes) -> None:
+        if self.pending:
+            self.following += data
+        else:
+            self.pending = bytes(data)
+
+        if self.get_write_buffer_size() > self.HIGH:
+            self._room.clear()
+
+    def take(self, count: int) -> None:
+        """The peer reads"""
+        while count and self.pending:
+            part = self.pending[self.taken : self.taken + count]
+            self.received += part
+            self.taken += len(part)
+            count -= len(part)
+            if self.taken == len(self.pending):
+                self.pending, self.following, self.taken = bytes(self.following), bytearray(), 0
+
+        if self.get_write_buffer_size() <= self.LOW:
+            self._room.set()
+
+    async def drain(self) -> None:
+        await self._room.wait()
+
+    def is_closing(self) -> bool:
+        return self.closing
+
+    def close(self) -> None:
+        self.closing = True
+
+    def abort(self) -> None:
+        self.closing = True
+
+    async def wait_closed(self) -> None:
+        pass
+
+
+class TestWholeWrites:
+    """A large message where progress inside a write cannot be seen"""
+
+    DATA = PeerPlaceInQueueRequest.Request('x' * 1_000_000).serialize()
+    SMALL = [PeerPlaceInQueueRequest.Request(name) for name in ('one', 'two', 'three')]
+
+    @pytest.fixture
+    def writer(self) -> WholeWrites:
+        return WholeWrites()
+
+    @pytest_asyncio.fixture
+    async def conn(self, writer: WholeWrites, clock: ManualClock) -> MessageConnection:
+        return connection(Streams(asyncio.StreamReader(), writer), clock, read_timeout=60)  # type: ignore[arg-type]
+
+    async def test_a_slow_peer_gets_all_of_it(self, conn: MessageConnection, writer: WholeWrites, clock: ManualClock):
+        # Something else is on its way, so nothing of it is taken at once
+        conn.send_nowait(self.SMALL[0])
+        sending = asyncio.ensure_future(conn.send_serialized(self.DATA))
+        minutes = 0
+        while not sending.done():
+            await clock.advance(50)
+            assert conn.close_reason is None
+            writer.take(80_000)
+            minutes += 1
+
+        await sending
+        writer.take(10**9)
+        assert minutes > 10
+        assert writer.received == self.SMALL[0].serialize() + self.DATA
+        assert conn.buffered == 0
+        await conn.close()
+
+    async def test_one_that_is_not_valid_when_its_turn_comes(
+        self, conn: MessageConnection, writer: WholeWrites, clock: ManualClock
+    ):
+        asked: list[bool] = []
+
+        def valid() -> bool:
+            asked.append(True)
+            return False
+
+        first = asyncio.ensure_future(conn.send_serialized(self.DATA))
+        await let_the_loop_run()
+        second = asyncio.ensure_future(conn.send_serialized(self.DATA, valid=valid))
+        await let_the_loop_run()
+        assert not asked
+
+        while not first.done():
+            writer.take(10**9)
+            await let_the_loop_run()
+
+        assert (await first, await second) == (True, False)
+        conn.send_nowait(self.SMALL[0])
+        writer.take(10**9)
+        assert writer.received == self.DATA + self.SMALL[0].serialize()
+        await conn.close()
+
+    async def test_what_comes_meanwhile_goes_after_it(
+        self, conn: MessageConnection, writer: WholeWrites, clock: ManualClock
+    ):
+        sending = asyncio.ensure_future(conn.send_serialized(self.DATA))
+        await let_the_loop_run()
+        other = asyncio.ensure_future(conn.send(self.SMALL[0]))
+        large = asyncio.ensure_future(conn.send_serialized(self.DATA))
+        await let_the_loop_run()
+        conn.send_nowait(self.SMALL[1])
+        assert conn.buffered > len(self.DATA)
+        assert not other.done()
+
+        while not large.done():
+            writer.take(80_000)
+            await let_the_loop_run()
+
+        conn.send_nowait(self.SMALL[2])
+        await asyncio.gather(sending, other, large)
+        writer.take(10**9)
+        one, two, three = [message.serialize() for message in self.SMALL]
+        assert writer.received == self.DATA + one + two + self.DATA + three
+        assert conn.buffered == 0
+        await conn.close()
+
+    async def test_a_peer_that_takes_nothing(self, conn: MessageConnection, writer: WholeWrites, clock: ManualClock):
+        sending = asyncio.ensure_future(conn.send_serialized(self.DATA))
+        await let_the_loop_run()
+        other = asyncio.ensure_future(conn.send(self.SMALL[0]))
+        await clock.advance(61)
+
+        for task in (sending, other):
+            with pytest.raises(ConnectionLost) as info:
+                await task
+            assert info.value.reason is CloseReason.TIMEOUT
+
+    async def test_half_a_message_ends_the_connection(self, conn: MessageConnection, writer: WholeWrites):
+        sending = asyncio.ensure_future(conn.send_serialized(self.DATA))
+        await let_the_loop_run()
+        conn.send_nowait(self.SMALL[0])
+
+        sending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sending
+
+        assert conn.close_reason is CloseReason.REQUESTED
+        writer.take(10**9)
+        assert self.SMALL[0].serialize() not in writer.received
+
+
 class TestFrameMemory:
     """Frames that are read are held against the budget until they are decoded"""
 

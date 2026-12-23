@@ -24,6 +24,7 @@ from .constants import (
     CHUNK_SIZE,
     DISCONNECT_TIMEOUT,
     PEER_READ_TIMEOUT,
+    PIECE_SIZE,
     TRANSFER_TIMEOUT,
     WRITE_HIGH_WATER,
     WRITE_TIMEOUT,
@@ -137,6 +138,15 @@ class MessageConnection:
         self._budget: ByteBudget | None = budget
         self._reserved: int = 0
         self._admitting: bool = False
+        self._written: int = 0
+        self._unsent: int = 0
+        """Bytes of the large message that the transport does not have yet"""
+        self._held: list[bytes] = []
+        """What was written while a large message is sent, it goes after it"""
+        self._large: asyncio.Lock = asyncio.Lock()
+        """Held while a large message is sent"""
+        self._sent_before: int = 0
+        """What was sent when the connection was last looked at for being idle"""
         self._last_activity: float = self._clock.monotonic()
         self._idle: TimerHandle | None = self._clock.call_later(read_timeout, self._on_idle)
 
@@ -157,7 +167,12 @@ class MessageConnection:
     @property
     def buffered(self) -> int:
         """Bytes that are written but not yet sent"""
-        return self._writer.transport.get_write_buffer_size()
+        return self._writer.transport.get_write_buffer_size() + self._unsent + sum(map(len, self._held))
+
+    @property
+    def _sent(self) -> int:
+        """Bytes that left the write buffer"""
+        return self._written - self.buffered
 
     async def messages(self) -> AsyncIterator[MessageDataclass]:
         """The messages that arrive, until the connection ends
@@ -214,19 +229,87 @@ class MessageConnection:
     async def send(self, *messages: MessageDataclass) -> None:
         """Write and wait until the data has left the buffer
 
-        :raise ConnectionLost: the connection is closed, or writing failed or
-            took longer than the write timeout
+        :raise ConnectionLost: the connection is closed, writing failed, or the
+            peer took nothing for the write timeout
         """
         self._write(self._encode(messages))
-        try:
-            async with self._clock.timeout(self._write_timeout):
-                await self._writer.drain()
-        except TimeoutError as exc:
-            self._abort(CloseReason.TIMEOUT)
-            raise ConnectionLost(CloseReason.TIMEOUT, "write timed out") from exc
-        except OSError as exc:
-            self._abort(CloseReason.WRITE_ERROR)
-            raise ConnectionLost(CloseReason.WRITE_ERROR, str(exc)) from exc
+        waits = self._large.locked()
+        async with self._large:
+            if waits:
+                self._require_open()
+
+            await self._drain(self._write_timeout)
+
+    async def send_serialized(self, data: bytes, *, valid: Callable[[], bool] = lambda: True) -> bool:
+        """Send a message that is serialized already, such as a large reply
+
+        A slow peer has the time that it needs, as long as it takes something
+        within the read timeout. What others send meanwhile waits for it
+
+        It goes in pieces. On Windows the transport does not tell how much of
+        a write was sent, only that all of it was, so with everything in one
+        write a slow peer looks like one that takes nothing
+
+        :param valid: asked when it is the turn of this message, right before
+            its first byte. A message that is not valid any more is not sent.
+            Once it has begun it is sent to its end
+        :return: whether it was sent
+        :raise ConnectionLost: as for :meth:`send`
+        """
+        async with self._large:
+            self._require_open()
+            if not valid():
+                return False
+
+            if self.obfuscated:
+                data = obfuscation.encode(data)
+
+            self._unsent = len(data)
+            self._written += len(data)
+            self._touch()
+            try:
+                for start in range(0, len(data), PIECE_SIZE):
+                    piece = data[start : start + PIECE_SIZE]
+                    self._put(piece)
+                    self._unsent -= len(piece)
+                    await self._drain(self._read_timeout)
+
+            finally:
+                if self._unsent:
+                    # Nothing can come after half a message
+                    self._unsent = 0
+                    self._held.clear()
+                    self._abort(CloseReason.REQUESTED)
+
+                elif self._held:
+                    held = b''.join(self._held)
+                    self._held.clear()
+                    if not self.closed.done():
+                        self._put(held)
+
+            self._touch()
+            return True
+
+    async def _drain(self, timeout: float) -> None:
+        """Wait until the buffer is as good as empty, for as long as the peer
+        takes something of it every ``timeout`` seconds
+        """
+        while True:
+            sent = self._sent
+            try:
+                async with self._clock.timeout(timeout):
+                    await self._writer.drain()
+
+                return
+            except TimeoutError as exc:
+                if self._sent > sent:
+                    continue
+
+                self._abort(CloseReason.TIMEOUT)
+                raise ConnectionLost(CloseReason.TIMEOUT, "write timed out") from exc
+            except OSError as exc:
+                self._abort(CloseReason.WRITE_ERROR)
+                raise ConnectionLost(CloseReason.WRITE_ERROR, str(exc)) from exc
 
     def set_obfuscated(self, obfuscated: bool) -> None:
         """Switch obfuscation for the frames read and written from now on"""
@@ -252,17 +335,29 @@ class MessageConnection:
 
         return b''.join(message.serialize() for message in messages)
 
-    def _write(self, data: bytes) -> None:
+    def _require_open(self) -> None:
         if self.closed.done():
             raise ConnectionLost(self.closed.result())
 
+    def _write(self, data: bytes) -> None:
+        self._require_open()
+        if self._unsent or self._held:
+            self._held.append(data)
+
+        else:
+            self._put(data)
+
+        self._written += len(data)
+        self._touch()
+
+    def _put(self, data: bytes) -> None:
+        """Give data to the transport"""
+        self._require_open()
         try:
             self._writer.write(data)
         except OSError as exc:
             self._abort(CloseReason.WRITE_ERROR)
             raise ConnectionLost(CloseReason.WRITE_ERROR, str(exc)) from exc
-
-        self._touch()
 
     async def _read_frame(self) -> bytes | None:
         try:
@@ -337,6 +432,12 @@ class MessageConnection:
             # Waiting for memory is not the fault of the peer
             self._idle = self._clock.call_later(self._read_timeout, self._on_idle)
             return
+
+        sent, before = self._sent, self._sent_before
+        self._sent_before = sent
+        if self.buffered and sent > before:
+            # The peer is still taking what was written earlier
+            self._touch()
 
         remaining = self._last_activity + self._read_timeout - self._clock.monotonic()
         if remaining > 0:

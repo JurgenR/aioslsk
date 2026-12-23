@@ -16,9 +16,16 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
-from aioslsk import Client, ClientState, Config, Credentials
+from aioslsk import Client, ClientState, Config, Credentials, ShareStatus
 from aioslsk._core.storage.memory import MemoryDownloadStorage
-from aioslsk._model.config import DownloadConfig, NetworkConfig, RetryPolicy, TransferConfig
+from aioslsk._model.config import (
+    DownloadConfig,
+    NetworkConfig,
+    RetryPolicy,
+    SharedDirectoryConfig,
+    SharesConfig,
+    TransferConfig,
+)
 from aioslsk._model.enums import PeerConnectMode, TransferFailure, TransferState
 from aioslsk.errors import (
     AioSlskError,
@@ -125,6 +132,24 @@ class TestDownload:
         assert snapshot.bytes_transferred == len(DATA)  # type: ignore[attr-defined]
         assert alice.queued == [FILE]
         assert list((world.root / 'downloads' / '.incomplete').iterdir()) == []
+
+    async def test_a_download_in_a_shared_directory_is_shared(self, world: World):
+        await world.uploader()
+        downloads = world.root / 'downloads'
+        downloads.mkdir()
+        shares = SharesConfig((SharedDirectoryConfig(downloads),), scan_on_start=False)
+        bob = StrictClient(replace(world.config('bob'), shares=shares))
+        world.clients.append(bob)
+        await bob.start()
+        await eventually(lambda: bob.shares.directories[0].status is ShareStatus.READY)
+
+        transfer = await bob.transfers.download('alice', FILE)
+        await finished(transfer.wait())
+
+        await eventually(lambda: bob.shares.stats().files == 1)
+        file = await bob.shares.get_file('downloads\\01 - Track.flac')
+        assert file is not None
+        assert (file.local_path, file.size) == (world.target, len(DATA))
 
     async def test_the_events_tell_the_story(self, world: World):
         await world.uploader()

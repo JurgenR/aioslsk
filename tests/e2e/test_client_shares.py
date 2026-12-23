@@ -1,0 +1,642 @@
+"""The shared directories through a real client and the mock server"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
+from datetime import timedelta
+from pathlib import Path
+import threading
+
+import pytest
+import pytest_asyncio
+
+from aioslsk import (
+    AudioAttributes,
+    Client,
+    Config,
+    Credentials,
+    DirectoryListing,
+    RemoteFile,
+    SearchKind,
+    ShareAccess,
+    ShareId,
+    ShareStatus,
+)
+from aioslsk.config import DownloadConfig, NetworkConfig, SharedDirectoryConfig, SharesConfig, TransferConfig
+from aioslsk.errors import ClientStoppedError, ShareError
+from aioslsk.events import (
+    ConfigChanged,
+    ScanFinished,
+    ScanStarted,
+    SearchRequestReceived,
+    SearchStarted,
+    SharedDirectoryAdded,
+    SharedDirectoryRemoved,
+    SharedDirectoryStatusChanged,
+    SharedDirectoryUpdated,
+    ShareEvent,
+)
+from aioslsk._core.shares.replies import MAX_REPLY_AGE
+from aioslsk._util.clock import ManualClock
+from aioslsk.protocol import messages as m
+from tests.e2e.mock.server import MockServer
+from tests.e2e.test_mock_server import free_port
+from tests.waiting import eventually, let_the_loop_run
+
+LOCALHOST = '127.0.0.1'
+
+
+class Sharer:
+    """A client with directories to share, and what it published"""
+
+    def __init__(self, client: Client, root: Path, server: MockServer) -> None:
+        self.client = client
+        self.root = root
+        self.server = server
+        self.events: list[object] = []
+        client.events.on(ShareEvent, self.events.append)
+        client.events.on(ConfigChanged, self.events.append)
+
+    def write(self, path: str) -> Path:
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text('x')
+        return file
+
+    def of(self, kind: type) -> list:
+        return [event for event in self.events if isinstance(event, kind)]
+
+    @property
+    def told(self) -> tuple[int, int]:
+        """What the server knows about our shares"""
+        stats = self.server.find_user_by_name('alice')
+        return stats.shared_folder_count, stats.shared_file_count
+
+    async def idle(self) -> None:
+        await eventually(lambda: not self.client.shares.scan_running)
+        await let_the_loop_run()
+
+
+@pytest_asyncio.fixture
+async def make(clock: ManualClock, tmp_path: Path) -> AsyncIterator[Callable[..., Sharer]]:
+    port = free_port()
+    server = MockServer(hostname=LOCALHOST, ports={port})
+    await server.connect(start_serving=True)
+    made: list[Client] = []
+
+    class ManualClient(Client):
+        _strict = True
+
+        def _make_clock(self) -> ManualClock:
+            return clock
+
+    def build(*directories: SharedDirectoryConfig, extractor=lambda path: None, **shares: object) -> Sharer:
+        config = Config(
+            Credentials('alice', 'secret'),
+            NetworkConfig(
+                server_host=LOCALHOST, server_port=port, listening_port=0, obfuscated_port=0, upnp=False
+            ),
+            data_dir=tmp_path / 'data',
+            shares=SharesConfig(directories, **shares),  # type: ignore[arg-type]
+        )
+        client = ManualClient(config, attribute_extractor=extractor)
+        made.append(client)
+        return Sharer(client, tmp_path, server)
+
+    yield build
+    for client in made:
+        await client.stop()
+
+    await server.disconnect()
+
+
+@pytest.fixture
+def music(tmp_path: Path) -> Path:
+    path = tmp_path / 'Music'
+    (path / 'album').mkdir(parents=True)
+    (path / 'album' / 'song.mp3').write_text('x')
+    (path / 'loose.mp3').write_text('xx')
+    return path
+
+
+class TestStarting:
+    async def test_the_start_scans_and_tells_the_server(self, make, music: Path):
+        read: list[Path] = []
+
+        def extractor(path: Path) -> AudioAttributes:
+            read.append(path)
+            return AudioAttributes(bitrate=1)
+
+        alice = make(SharedDirectoryConfig(music), extractor=extractor)
+        await alice.client.start()
+        await alice.idle()
+
+        (directory,) = alice.client.shares.directories
+        assert (directory.path, directory.alias, directory.alias_is_default) == (music, 'Music', True)
+        assert (directory.status, directory.folders, directory.files, directory.size) == (ShareStatus.READY, 2, 2, 3)
+        assert directory.last_scan is not None
+        assert sorted(path.name for path in read) == ['loose.mp3', 'song.mp3']
+        await eventually(lambda: alice.told == (2, 2))
+        stats = alice.client.shares.stats()
+        assert (stats.files, stats.public_files, stats.size) == (2, 2, 3)
+        assert [type(event) for event in alice.events] == [
+            ScanStarted,
+            SharedDirectoryStatusChanged,
+            *[type(event) for event in alice.events if type(event).__name__ == 'ScanProgressed'],
+            SharedDirectoryStatusChanged,
+            ScanFinished,
+        ]
+
+    async def test_without_shared_directories_nothing_is_scanned(self, make):
+        alice = make()
+        await alice.client.start()
+        await alice.idle()
+
+        assert alice.events == []
+
+    async def test_the_start_does_not_scan_when_it_is_off(self, make, music: Path):
+        alice = make(SharedDirectoryConfig(music), scan_on_start=False)
+        await alice.client.start()
+        await alice.idle()
+        assert len(alice.of(ScanFinished)) == 1, "it is new"
+
+        await alice.client.stop()
+        # Still there to look at, and what it says does not depend on the scan
+        assert alice.client.shares.directories[0].files == 2
+        await alice.client.start()
+        await alice.idle()
+
+        assert len(alice.of(ScanFinished)) == 1
+        assert alice.client.shares.directories[0].status is ShareStatus.READY
+        await eventually(lambda: alice.told == (2, 2))
+
+    async def test_rules_that_changed_while_it_was_stopped(self, make, music: Path):
+        alice = make(SharedDirectoryConfig(music), scan_on_start=False)
+        await alice.client.start()
+        await alice.idle()
+        await alice.client.stop()
+
+        shares = SharesConfig((SharedDirectoryConfig(music, exclude=(music / 'album',)),), scan_on_start=False)
+        await alice.client.update_config(replace(alice.client.config, shares=shares))
+        await alice.client.start()
+        await alice.idle()
+
+        assert alice.client.shares.stats().files == 1
+
+    async def test_an_alias_that_another_directory_got(self, make, music: Path, tmp_path: Path):
+        alice = make(SharedDirectoryConfig(music))
+        await alice.client.start()
+        await alice.client.stop()
+        shares = SharesConfig((SharedDirectoryConfig(tmp_path / 'b', alias='music'), SharedDirectoryConfig(music)))
+
+        with pytest.raises(ShareError):
+            await alice.client.update_config(replace(alice.client.config, shares=shares))
+
+        again = make(*shares.directories)
+        with pytest.raises(ShareError):
+            await again.client.start()
+
+    async def test_the_interval(self, make, music: Path, clock: ManualClock):
+        alice = make(SharedDirectoryConfig(music), rescan_interval=timedelta(hours=1))
+        await alice.client.start()
+        await alice.idle()
+        alice.write('Music/new.mp3')
+
+        await clock.advance(3601)
+        await alice.idle()
+        assert alice.client.shares.stats().files == 3
+
+        shares = replace(alice.client.config.shares, rescan_interval=None)
+        await alice.client.update_config(replace(alice.client.config, shares=shares))
+        await clock.advance(7200)
+        await alice.idle()
+        assert len(alice.of(ScanFinished)) == 2
+
+
+class TestChanging:
+    async def test_adding(self, make, music: Path):
+        alice = make()
+        await alice.client.start()
+
+        added = await alice.client.shares.add_directory(str(music), alias='Songs')
+        assert (added.alias, added.path) == ('Songs', music)
+        await alice.idle()
+
+        assert alice.client.config.shares.directories == (SharedDirectoryConfig(music, alias='Songs'),)
+        assert alice.client.shares.get_directory(added.id) == alice.client.shares.get_directory(music)
+        assert alice.client.shares.get_directory(added.id).files == 2
+        assert [type(event) for event in alice.events[:3]] == [ConfigChanged, SharedDirectoryAdded, ScanStarted]
+        await eventually(lambda: alice.told == (2, 2))
+
+    async def test_adding_without_a_scan(self, make, music: Path):
+        alice = make()
+        await alice.client.start()
+
+        added = await alice.client.shares.add_directory(music, scan=False)
+        await alice.idle()
+        assert (added.status, alice.of(ScanStarted)) == (ShareStatus.PENDING_SCAN, [])
+
+        result = await alice.client.shares.scan([added.id])
+        assert result.shares[0].added == 2
+
+    async def test_what_cannot_be_added(self, make, music: Path, tmp_path: Path):
+        alice = make(SharedDirectoryConfig(music, alias='Songs'))
+        incomplete = tmp_path / 'downloads' / 'unfinished'
+        incomplete.mkdir(parents=True)
+        (tmp_path / 'other').mkdir()
+        with pytest.raises(ClientStoppedError):
+            await alice.client.shares.add_directory(tmp_path / 'other')
+
+        await alice.client.start()
+        download = DownloadConfig(tmp_path / 'downloads', incomplete_directory=incomplete)
+        await alice.client.update_config(replace(alice.client.config, transfers=TransferConfig(download)))
+        before = alice.client.config
+
+        for path, alias, reason in (
+            (tmp_path / 'missing', None, 'not a directory'),
+            (music / 'loose.mp3', None, 'not a directory'),
+            (music, None, 'already'),
+            (incomplete, None, 'incomplete'),
+            (tmp_path / 'other', 'SONGS', 'in use'),
+        ):
+            with pytest.raises(ShareError, match=reason):
+                await alice.client.shares.add_directory(path, alias=alias)
+
+        with pytest.raises(ValueError, match='users'):
+            await alice.client.shares.add_directory(tmp_path / 'other', users='bob')
+
+        assert alice.client.config is before
+
+    async def test_updating(self, make, music: Path):
+        alice = make(SharedDirectoryConfig(music, alias='Songs'))
+        await alice.client.start()
+        await alice.idle()
+        alice.events.clear()
+
+        updated = await alice.client.shares.update_directory(music, access=ShareAccess.USERS, users=['bob'])
+        await alice.idle()
+
+        assert (updated.alias, updated.access, updated.users) == ('Songs', ShareAccess.USERS, {'bob'})
+        assert alice.client.shares.stats().public_files == 0
+        await eventually(lambda: alice.told == (0, 0))
+        assert [type(event) for event in alice.events] == [ConfigChanged, SharedDirectoryUpdated]
+
+        updated = await alice.client.shares.update_directory(updated.id, alias=None, exclude=[music / 'album'])
+        await alice.idle()
+        assert (updated.alias, updated.users) == ('Music', {'bob'})
+        assert alice.client.shares.stats().files == 1
+
+        with pytest.raises(ShareError, match='not shared'):
+            await alice.client.shares.update_directory(music / 'album')
+
+        with pytest.raises(ValueError, match='no shared directory'):
+            await alice.client.shares.update_directory(ShareId(99))
+
+    async def test_removing(self, make, music: Path):
+        alice = make(SharedDirectoryConfig(music))
+        await alice.client.start()
+        await alice.idle()
+
+        await alice.client.shares.remove_directory(alice.client.shares.directories[0].id)
+
+        assert alice.client.shares.directories == ()
+        await eventually(lambda: len(alice.of(SharedDirectoryRemoved)) == 1)
+        assert alice.of(SharedDirectoryRemoved)[0].snapshot.files == 2
+        await eventually(lambda: alice.told == (0, 0))
+        assert (music / 'loose.mp3').exists()
+        with pytest.raises(ShareError, match='not shared'):
+            await alice.client.shares.remove_directory(music)
+
+    async def test_a_directory_that_disappears(self, make, music: Path):
+        alice = make(SharedDirectoryConfig(music))
+        await alice.client.start()
+        await alice.idle()
+        music.rename(music.with_name('away'))
+
+        await alice.client.shares.scan()
+
+        (directory,) = alice.client.shares.directories
+        assert (directory.status, directory.files) == (ShareStatus.UNAVAILABLE, 2)
+        assert directory.last_error
+        assert alice.told == (2, 2)
+
+
+class TestScanning:
+    async def test_cancelling(self, make, music: Path):
+        reached, release = threading.Event(), threading.Event()
+
+        def extractor(path: Path) -> None:
+            reached.set()
+            assert release.wait(10)
+
+        alice = make(SharedDirectoryConfig(music), extractor=extractor)
+        await alice.client.start()
+        await eventually(reached.is_set)
+        waiting = asyncio.ensure_future(alice.client.shares.scan())
+        await let_the_loop_run()
+        cancelling = asyncio.ensure_future(alice.client.shares.cancel_scan())
+        await let_the_loop_run()
+        release.set()
+        await cancelling
+
+        assert (await waiting).cancelled
+        assert not alice.client.shares.scan_running
+
+    async def test_stopping_during_a_scan(self, make, music: Path):
+        reached, release = threading.Event(), threading.Event()
+
+        def extractor(path: Path) -> None:
+            reached.set()
+            assert release.wait(10)
+
+        alice = make(SharedDirectoryConfig(music), extractor=extractor)
+        await alice.client.start()
+        await eventually(reached.is_set)
+        waiting = asyncio.ensure_future(alice.client.shares.scan())
+        await let_the_loop_run()
+        stopping = asyncio.ensure_future(alice.client.stop())
+        await let_the_loop_run()
+        release.set()
+        await stopping
+
+        assert (await waiting).cancelled
+        with pytest.raises(ClientStoppedError):
+            await alice.client.shares.scan()
+
+    async def test_an_id_that_does_not_exist(self, make):
+        alice = make()
+        await alice.client.start()
+
+        with pytest.raises(ValueError, match='no shared directory'):
+            await alice.client.shares.scan([ShareId(99)])
+
+    async def test_refreshing(self, make, music: Path, tmp_path: Path):
+        inner = music / 'inner'
+        inner.mkdir()
+        alice = make(SharedDirectoryConfig(music), SharedDirectoryConfig(inner, access=ShareAccess.FRIENDS))
+        await alice.client.start()
+        await alice.idle()
+        shares = alice.client.shares
+        for name in ('new.mp3', 'album/new.mp3', 'inner/new.mp3', 'other.mp3'):
+            alice.write(f'Music/{name}')
+
+        result = await shares.refresh(str(music / 'new.mp3'))
+        assert result.shares[0].added == 1
+
+        await shares.refresh([music / 'album', inner / 'new.mp3', tmp_path])
+        await shares.refresh(tmp_path / 'elsewhere')
+        assert (await shares.get_file('Music\\inner\\new.mp3')).share_id == shares.get_directory(inner).id
+        # The directory around it holds all of what is shared
+        assert await shares.get_file('Music\\other.mp3') is not None
+
+    async def test_getting_a_file(self, make, music: Path):
+        alice = make(SharedDirectoryConfig(music), extractor=lambda path: AudioAttributes(bitrate=320))
+        await alice.client.start()
+        await alice.idle()
+
+        file = await alice.client.shares.get_file('Music\\album\\song.mp3')
+
+        assert (file.local_path, file.size, file.extension) == (music / 'album' / 'song.mp3', 1, 'mp3')
+        assert file.attributes == AudioAttributes(bitrate=320)
+        assert abs(file.modified.timestamp() - file.local_path.stat().st_mtime) < 0.001
+        for path in ('Music\\missing.mp3', 'Music\\album', 'Other\\song.mp3', ''):
+            assert await alice.client.shares.get_file(path) is None
+
+    async def test_what_others_see(self, make, music: Path):
+        inner = music / 'inner'
+        inner.mkdir()
+        (inner / 'secret song.mp3').write_text('x')
+        alice = make(
+            SharedDirectoryConfig(music),
+            SharedDirectoryConfig(inner, access=ShareAccess.USERS, users=frozenset({'bob'})),
+            extractor=lambda path: AudioAttributes(bitrate=320),
+        )
+        await alice.client.start()
+        await alice.idle()
+        shares = alice.client.shares
+        loose = RemoteFile('Music\\loose.mp3', 2, 'mp3', AudioAttributes(bitrate=320))
+        song = RemoteFile('Music\\album\\song.mp3', 1, 'mp3', AudioAttributes(bitrate=320))
+        secret = RemoteFile('Music\\inner\\secret song.mp3', 1, 'mp3', AudioAttributes(bitrate=320))
+
+        assert await shares.list_directory('Music') == DirectoryListing('Music', (loose,))
+        assert await shares.list_directory('Music\\album\\', as_user='eve') == DirectoryListing('Music\\album', (song,))
+        for user, files in ((None, (secret,)), ('bob', (secret,)), ('eve', ())):
+            assert (await shares.list_directory('Music\\inner', as_user=user)).files == files
+
+        for path in ('', '\\', 'Mus', 'Other', 'Music\\missing', 'Music\\loose.mp3'):
+            assert (await shares.list_directory(path)).files == ()
+
+        async def found(as_user: str | None) -> tuple[set[RemoteFile], tuple[RemoteFile, ...]]:
+            matches = await shares.search('song', as_user=as_user)
+            return set(matches.files), matches.locked
+
+        assert await found(None) == ({song, secret}, ())
+        assert await found('bob') == ({song, secret}, ())
+        assert await found('eve') == ({song}, ())
+        assert len((await shares.search('song', limit=1)).files) == 1
+        assert (await shares.search('')).files == ()
+
+        config = alice.client.config
+        await alice.client.update_config(replace(config, shares=replace(config.shares, reveal_locked=True)))
+        assert await found('eve') == ({song}, (secret,))
+        assert (await shares.list_directory('Music\\inner', as_user='eve')).files == ()
+
+        await alice.client.users.block('eve')
+        assert await found('eve') == (set(), ())
+        assert (await shares.list_directory('Music', as_user='eve')).files == ()
+
+        await alice.client.stop()
+        with pytest.raises(ClientStoppedError):
+            await shares.search('song')
+
+    async def test_why_something_is_excluded(self, make, music: Path, tmp_path: Path):
+        alice = make(SharedDirectoryConfig(music, exclude=(music / 'album',)))
+        await alice.client.start()
+        why = alice.client.shares.why_excluded
+
+        assert await why(music / 'loose.mp3') is None
+        assert await why(music) is None
+        assert 'album' in await why(music / 'album' / 'song.mp3')
+        assert 'Thumbs.db' in await why(music / 'x' / 'thumbs.db')
+        assert 'not in a shared directory' in await why(tmp_path)
+
+
+class TestAnswering:
+    """Another client that looks at what we share"""
+
+    async def test_searching(self, make, music: Path, tmp_path: Path):
+        (music / 'album' / 'banned phrase song.mp3').write_bytes(b'x')
+        alice = make(SharedDirectoryConfig(music), extractor=lambda path: AudioAttributes(bitrate=320))
+        received: list[SearchRequestReceived] = []
+        alice.client.events.on(SearchRequestReceived, received.append)
+        await alice.client.start()
+        await alice.idle()
+        config = replace(alice.client.config, credentials=Credentials('bob', 'secret'), data_dir=tmp_path / 'bob')
+        bob = type(alice.client)(replace(config, shares=SharesConfig()))
+        await bob.start()
+        try:
+            async with await bob.search.start('song', user='alice') as search:
+                (result,) = await search.collect(max_results=1)
+
+            assert result.username == 'alice'
+            assert [file.remote_path for file in result.files] == ['Music\\album\\song.mp3']
+            assert result.files[0].attributes == AudioAttributes(bitrate=320)
+            assert received == [SearchRequestReceived('bob', 'song', 1)]
+
+            await bob.search.wishlist.add('song')
+            going_on = await bob.search.start('missing')
+
+        finally:
+            await bob.stop()
+
+        assert not going_on.active
+        assert bob.search.active == ()
+
+    async def test_the_wishlist(self, make, music: Path):
+        alice = make(SharedDirectoryConfig(music))
+        await alice.client.search.wishlist.add('song')
+        started: list[SearchStarted] = []
+        alice.client.events.on(SearchStarted, started.append)
+
+        await alice.client.start()
+        await eventually(lambda: bool(started))
+
+        assert (started[0].search.query, started[0].search.kind) == ('song', SearchKind.WISHLIST)
+        assert [search.id for search in alice.client.search.active] == [started[0].search.id]
+
+    async def test_browsing(self, make, music: Path, tmp_path: Path):
+        alice = make(SharedDirectoryConfig(music), extractor=lambda path: AudioAttributes(bitrate=320))
+        await alice.client.start()
+        await alice.idle()
+        config = replace(alice.client.config, credentials=Credentials('bob', 'secret'), data_dir=tmp_path / 'bob')
+        bob = type(alice.client)(replace(config, shares=SharesConfig()))
+        await bob.start()
+        try:
+            run = bob._run
+            async with run.requests.expect(m.PeerDirectoryContentsReply.Request, peer='alice', key=5) as listing:
+                await run.pool.send('alice', m.PeerDirectoryContentsRequest.Request(5, 'Music\\album'))
+                message = await listing.wait(10)
+
+            assert [file.filename for file in message.directories[0].files] == ['song.mp3']
+
+            async with run.requests.expect(m.PeerSharesReply.Request, peer='alice') as shares:
+                await run.pool.send('alice', m.PeerSharesRequest.Request())
+                reply = await shares.wait(10)
+
+            assert [(d.name, [f.filename for f in d.files]) for d in reply.directories] == [
+                ('Music', ['loose.mp3']),
+                ('Music\\album', ['song.mp3']),
+            ]
+
+        finally:
+            await bob.stop()
+
+
+async def test_looking_at_the_shares_of_another_client(make, music: Path, tmp_path: Path):
+    (tmp_path / 'secret').mkdir()
+    (tmp_path / 'secret' / 'hidden').write_text('x')
+    alice = make(
+        SharedDirectoryConfig(music),
+        SharedDirectoryConfig(tmp_path / 'secret', access=ShareAccess.FRIENDS),
+        extractor=lambda path: AudioAttributes(bitrate=320),
+        reveal_locked=True,
+    )
+    await alice.client.start()
+    await alice.idle()
+    config = replace(alice.client.config, credentials=Credentials('bob', 'secret'), data_dir=tmp_path / 'bob')
+    bob = type(alice.client)(replace(config, shares=SharesConfig()))
+    await bob.start()
+    try:
+        listing = await bob.users.browse('alice')
+
+        # The same as alice sees for bob
+        for directory in listing.directories:
+            assert directory == await alice.client.shares.list_directory(directory.directory, as_user='bob')
+            assert directory == await bob.users.get_directory('alice', directory.directory)
+
+        assert [directory.directory for directory in listing.directories] == ['Music', 'Music\\album']
+        assert listing.directories[1].files == (
+            RemoteFile('Music\\album\\song.mp3', 1, 'mp3', AudioAttributes(bitrate=320)),
+        )
+        assert [file.remote_path for directory in listing.locked for file in directory.files] == ['secret\\hidden']
+        assert (await bob.users.get_directory('alice', 'secret')).files == ()
+
+        with pytest.raises(ValueError, match='timeout'):
+            await bob.users.browse('alice', timeout=0)
+
+        await alice.client.users.add_friend('bob')
+        assert (await bob.users.browse('alice')).locked == ()
+
+    finally:
+        await bob.stop()
+
+
+async def test_how_soon_others_see_a_change_when_they_browse(make, music: Path, clock: ManualClock):
+    alice = make(SharedDirectoryConfig(music), extractor=lambda path: AudioAttributes(bitrate=320))
+    await alice.client.start()
+    await alice.idle()
+    shares = alice.client._run.shares
+
+    async def browse() -> list[str]:
+        reply = await shares.service.shares_reply('bob')
+        assert reply is not None
+        message = m.PeerSharesReply.Request.deserialize(0, reply.data)
+        return sorted(file.filename for directory in message.directories for file in directory.files)
+
+    async def finished(name: str) -> None:
+        shares.file_added(alice.write(f'Music/{name}'))
+        await alice.idle()
+
+    assert await browse() == ['loose.mp3', 'song.mp3']
+
+    # A download that is finished
+    await finished('new.mp3')
+    assert alice.client.shares.stats().files == 3
+    assert await browse() == ['loose.mp3', 'song.mp3']
+    await clock.advance(MAX_REPLY_AGE)
+    assert await browse() == ['loose.mp3', 'new.mp3', 'song.mp3']
+
+    # What a scan finds, and what is gone
+    await finished('later.mp3')
+    alice.write('Music/found.mp3')
+    (music / 'loose.mp3').unlink()
+    await alice.client.shares.scan()
+    assert await browse() == ['found.mp3', 'later.mp3', 'new.mp3', 'song.mp3']
+
+
+async def test_a_scan_that_does_not_end_keeps_the_database_open(make, clock: ManualClock, tmp_path: Path):
+    alice = make(SharedDirectoryConfig(tmp_path / 'music'))
+    (tmp_path / 'music').mkdir()
+    await alice.client.start()
+    await alice.idle()
+    run = alice.client._run
+    index = run.shares.scanner._index
+    store, reached, release = index.store_files, asyncio.Event(), asyncio.Event()
+
+    async def held(*args):
+        reached.set()
+        await release.wait()
+        return await store(*args)
+
+    index.store_files = held
+    alice.write('music/a')
+    scan = asyncio.ensure_future(alice.client.shares.scan())
+    await reached.wait()
+    stopping = asyncio.ensure_future(alice.client.stop())
+    while not stopping.done():
+        await let_the_loop_run()
+        await clock.advance(5)
+
+    await stopping
+    assert run.database.is_open
+
+    # What the scan still stores is stored
+    release.set()
+    result = await scan
+    assert (result.cancelled, result.shares[0].added) == (True, 1)
+    # The tasks that close it end a little after it is closed
+    closing = ('client/stop/', 'database/')
+    await eventually(lambda: not any(task.get_name().startswith(closing) for task in asyncio.all_tasks()))
+    assert not run.database.is_open

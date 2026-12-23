@@ -17,7 +17,7 @@ the rebuilding gets there
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Generator, Iterable, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -26,11 +26,20 @@ import sqlite3
 from typing import TypeVar
 
 from .db import Database, store_error
-from .postings import LAYOUTS, Postings, add_terms, best_layout, create_vocabulary, remove_unused_terms
+from .postings import (
+    LAYOUT_VERSION,
+    LAYOUTS,
+    Postings,
+    Scope,
+    add_terms,
+    best_layout,
+    create_vocabulary,
+    remove_unused_terms,
+)
 from .search_query import SearchQuery, matcher, plan
 from .tokenizer import fingerprint, tokenize
 
-__all__ = ['ChunkResult', 'FileAttributes', 'ScannedFile', 'ShareCounts', 'SharesIndex', 'StoredFile']
+__all__ = ['ChunkResult', 'FileAttributes', 'ScannedFile', 'ShareCounts', 'SharesIndex', 'StoredFile', 'StoredShare']
 
 logger = logging.getLogger(__name__)
 
@@ -67,8 +76,8 @@ class ScannedFile:
 
     :param folder: the folder inside the share as others see it, empty for the
         share itself
-    :param local_folder: the folder on disk relative to the share, when it is
-        not ``folder`` with the separators of the system
+    :param local_folder: the folder on disk relative to the share, as a path of
+        this system, when it is not ``folder`` with other separators
     :param local_name: the name on disk, when it is not ``name``
     :param modified: nanoseconds since the epoch
     """
@@ -117,6 +126,18 @@ class StoredFile:
     def path(self) -> str:
         """The path inside the share as others see it"""
         return _join(self.folder, self.name)
+
+
+@dataclass(frozen=True, slots=True)
+class StoredShare:
+    id: int
+    path: str
+    default_name: str | None
+    """The name that was chosen for it, which stays the same"""
+    scanned_at: float | None = None
+    """When the last scan got to the end of it"""
+    scanned_with: str | None = None
+    """The rules that it was scanned with"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,7 +195,7 @@ class SharesIndex:
             pass
 
     def _prepare(self, connection: sqlite3.Connection) -> bool:
-        wanted = {META_LAYOUT: self._postings.name, META_FINGERPRINT: fingerprint()}
+        wanted = {META_LAYOUT: f'{self._postings.name}:{LAYOUT_VERSION}', META_FINGERPRINT: fingerprint()}
         if all(_get_meta(connection, key) == value for key, value in wanted.items()):
             return _get_meta(connection, META_POSITION) is None
 
@@ -208,7 +229,7 @@ class SharesIndex:
 
         rows = connection.execute(
             """
-            SELECT f.id, d.remote_path, f.name FROM files f CROSS JOIN folders d ON d.id = f.folder_id
+            SELECT f.id, d.share_id, d.remote_path, f.name FROM files f CROSS JOIN folders d ON d.id = f.folder_id
             WHERE f.id > ? ORDER BY f.id LIMIT ?
             """,
             (int(position), CHUNK_FILES),
@@ -230,11 +251,13 @@ class SharesIndex:
         :return: whether there was enough to do
         """
 
-        def count(connection: sqlite3.Connection) -> tuple[int, int]:
-            return _removed(connection), int(connection.execute("SELECT count(*) FROM files").fetchone()[0])
+        def find_removed(connection: sqlite3.Connection) -> int:
+            removed = _removed(connection)
+            files = connection.execute("SELECT total(files) FROM shares").fetchone()[0]
+            return removed if removed * TIDY_SHARE >= files else 0
 
-        removed, files = await self._read(count)
-        if not removed or removed * TIDY_SHARE < files:
+        removed = await self._read(find_removed)
+        if not removed:
             return False
 
         def tidy(connection: sqlite3.Connection, after: int) -> int | None:
@@ -251,23 +274,46 @@ class SharesIndex:
 
         return True
 
-    def _add_terms(self, connection: sqlite3.Connection, files: Iterable[tuple[int, str, str]]) -> None:
-        rows = [(file_id, frozenset(tokenize(_join(folder, name)))) for file_id, folder, name in files]
+    def _add_terms(self, connection: sqlite3.Connection, files: Iterable[tuple[int, int, str, str]]) -> None:
+        """:param files: the id, share, folder and name of each"""
+        rows = [
+            (file_id, share_id, frozenset(tokenize(_join(folder, name)))) for file_id, share_id, folder, name in files
+        ]
         if not rows:
             return
 
-        add_terms(connection, frozenset().union(*(terms for _, terms in rows)))
+        add_terms(connection, frozenset().union(*(terms for _, _, terms in rows)))
         self._postings.add(connection, rows)
 
     # The shares
 
-    async def shares(self) -> dict[str, int]:
-        """The ids of the shares by their path on disk"""
-        return await self._read(
-            lambda connection: {
-                str(path): int(share_id) for path, share_id in connection.execute("SELECT path, id FROM shares")
-            }
-        )
+    async def shares(self) -> tuple[StoredShare, ...]:
+        def read(connection: sqlite3.Connection) -> tuple[StoredShare, ...]:
+            rows = connection.execute("SELECT id, path, default_name, scanned_at, scanned_with FROM shares ORDER BY id")
+            return tuple(StoredShare(*row) for row in rows)
+
+        return await self._read(read)
+
+    async def set_scanned(self, share_id: int, moment: float, rules: str) -> None:
+        """Remember when a scan got to the end of a share, and with which rules"""
+
+        def store(connection: sqlite3.Connection) -> None:
+            connection.execute(
+                "UPDATE shares SET scanned_at = ?, scanned_with = ? WHERE id = ?", (moment, rules, share_id)
+            )
+
+        await self._write(store)
+
+    async def set_default_names(self, names: Mapping[int, str]) -> None:
+        """Remember the names that were chosen, by the id of the share"""
+
+        def store(connection: sqlite3.Connection) -> None:
+            connection.executemany(
+                "UPDATE shares SET default_name = ? WHERE id = ?",
+                [(name, share_id) for share_id, name in names.items()],
+            )
+
+        await self._write(store)
 
     async def add_share(self, path: str) -> int:
         """Add a share, or find the one that exists with this path
@@ -291,12 +337,12 @@ class SharesIndex:
         def remove(connection: sqlite3.Connection) -> bool:
             rows = connection.execute(
                 """
-                SELECT f.id, d.id FROM folders d CROSS JOIN files f ON f.folder_id = d.id
+                SELECT f.id, d.id, f.size FROM folders d CROSS JOIN files f ON f.folder_id = d.id
                 WHERE d.share_id = ? LIMIT ?
                 """,
                 (share_id, CHUNK_FILES),
             ).fetchall()
-            self._delete_files(connection, rows)
+            self._delete_files(connection, share_id, rows)
             if len(rows) == CHUNK_FILES:
                 return False
 
@@ -323,13 +369,8 @@ class SharesIndex:
         """What there is in each share that has files"""
 
         def count(connection: sqlite3.Connection) -> dict[int, ShareCounts]:
-            rows = connection.execute(
-                """
-                SELECT d.share_id, count(DISTINCT d.id), count(*), sum(f.size)
-                FROM files f JOIN folders d ON d.id = f.folder_id GROUP BY d.share_id
-                """
-            )
-            return {int(share_id): ShareCounts(folders, files, size) for share_id, folders, files, size in rows}
+            rows = connection.execute("SELECT id, folders, files, size FROM shares WHERE files > 0")
+            return {share_id: ShareCounts(folders, files, size) for share_id, folders, files, size in rows}
 
         return await self._read(count)
 
@@ -355,14 +396,18 @@ class SharesIndex:
 
     def _store_files(self, connection: sqlite3.Connection, share_id: int, files: Sequence[ScannedFile]) -> ChunkResult:
         folders: dict[str, int] = {}
-        added: list[tuple[int, str, str]] = []
+        added: list[tuple[int, int, str, str]] = []
         to_read: list[int] = []
         updated = 0
         unchanged = 0
+        new_folders = 0
+        size = 0
         for file in files:
             folder_id = folders.get(file.folder)
             if folder_id is None:
-                folder_id = folders[file.folder] = _folder_id(connection, share_id, file)
+                folder_id, is_new = _folder_id(connection, share_id, file)
+                folders[file.folder] = folder_id
+                new_folders += is_new
 
             row = connection.execute(
                 "SELECT id, attributes IS NULL, size, modified, local_name FROM files WHERE folder_id = ? AND name = ?",
@@ -374,8 +419,9 @@ class SharesIndex:
                     (folder_id, file.name, file.local_name, file.size, file.modified),
                 )
                 assert cursor.lastrowid is not None
-                added.append((cursor.lastrowid, file.folder, file.name))
+                added.append((cursor.lastrowid, share_id, file.folder, file.name))
                 to_read.append(cursor.lastrowid)
+                size += file.size
 
             elif tuple(row[2:]) == (file.size, file.modified, file.local_name):
                 unchanged += 1
@@ -389,23 +435,27 @@ class SharesIndex:
                 )
                 updated += 1
                 to_read.append(int(row[0]))
+                size += file.size - row[2]
 
         # While the terms are rebuilt, what is new comes after the place where
         # that is
         if _get_meta(connection, META_POSITION) is None:
             self._add_terms(connection, added)
 
+        _add_to_counts(connection, share_id, new_folders, len(added), size)
         return ChunkResult(len(added), updated, unchanged, tuple(to_read))
 
-    async def remove_files(self, share_id: int, generation: int, file_ids: Collection[int]) -> int | None:
+    async def remove_files(self, share_id: int, generation: int | None, file_ids: Collection[int]) -> int | None:
         """Forget files of a share, in one transaction
 
+        :param generation: the one that they were found in, ``None`` when they
+            have to go whatever it is now
         :return: how many there were, ``None`` when the share is of another
             generation
         """
 
         def remove(connection: sqlite3.Connection) -> int | None:
-            if _generation(connection, share_id) != generation:
+            if generation is not None and _generation(connection, share_id) != generation:
                 return None
 
             owned = [
@@ -413,29 +463,58 @@ class SharesIndex:
                 for file_id in set(file_ids)
                 if (
                     row := connection.execute(
-                        "SELECT f.id, d.id FROM files f JOIN folders d ON d.id = f.folder_id "
+                        "SELECT f.id, d.id, f.size FROM files f JOIN folders d ON d.id = f.folder_id "
                         "WHERE f.id = ? AND d.share_id = ?",
                         (file_id, share_id),
                     ).fetchone()
                 )
             ]
-            self._delete_files(connection, owned)
+            self._delete_files(connection, share_id, owned)
             return len(owned)
 
         return await self._write(remove)
 
-    def _delete_files(self, connection: sqlite3.Connection, files: Collection[tuple[int, int]]) -> None:
-        """Delete files, given with their folders, and the folders that have no
-        files after it
+    async def remove_folder(self, share_id: int, folder: str) -> None:
+        """Forget everything in a folder of a share, a part at a time. What was
+        made for the share before is dropped
         """
-        self._postings.delete(connection, [file_id for file_id, _ in files])
-        connection.executemany("DELETE FROM files WHERE id = ?", ((file_id,) for file_id, _ in files))
-        connection.executemany(
+        await self.next_generation(share_id)
+
+        def remove(connection: sqlite3.Connection) -> bool:
+            rows = connection.execute(
+                """
+                SELECT f.id, d.id, f.size FROM folders d CROSS JOIN files f ON f.folder_id = d.id
+                WHERE d.share_id = ?1 AND d.remote_path = ?2
+                UNION ALL
+                SELECT f.id, d.id, f.size FROM folders d CROSS JOIN files f ON f.folder_id = d.id
+                WHERE d.share_id = ?1 AND d.remote_path >= ?3 AND d.remote_path < ?4
+                LIMIT ?5
+                """,
+                (share_id, folder, *_below(folder), CHUNK_FILES),
+            ).fetchall()
+            self._delete_files(connection, share_id, rows)
+            return len(rows) < CHUNK_FILES
+
+        while not await self._write(remove):
+            pass
+
+    def _delete_files(
+        self, connection: sqlite3.Connection, share_id: int, files: Collection[tuple[int, int, int]]
+    ) -> None:
+        """Delete files of a share, given with their folder and size, and the
+        folders that have no files after it
+        """
+        if not files:
+            return
+
+        self._postings.delete(connection, [file_id for file_id, _, _ in files])
+        connection.executemany("DELETE FROM files WHERE id = ?", ((file_id,) for file_id, _, _ in files))
+        emptied = connection.executemany(
             "DELETE FROM folders WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM files WHERE folder_id = ?1)",
-            ((folder_id,) for folder_id in {folder_id for _, folder_id in files}),
-        )
-        if files:
-            _set_meta(connection, META_REMOVED, str(_removed(connection) + len(files)))
+            ((folder_id,) for folder_id in {folder_id for _, folder_id, _ in files}),
+        ).rowcount
+        _add_to_counts(connection, share_id, -emptied, -len(files), -sum(size for _, _, size in files))
+        _set_meta(connection, META_REMOVED, str(_removed(connection) + len(files)))
 
     # The attributes
 
@@ -516,8 +595,8 @@ class SharesIndex:
         if await self._read(lambda connection: _get_meta(connection, META_EXTRACTOR)) == version:
             return False
 
-        for share_id in (await self.shares()).values():
-            await self.forget_attributes(share_id)
+        for share in await self.shares():
+            await self.forget_attributes(share.id)
 
         await self._write(lambda connection: _set_meta(connection, META_EXTRACTOR, version))
         return True
@@ -538,6 +617,105 @@ class SharesIndex:
         ).fetchone()
         return None if row is None else StoredFile(*row)
 
+    async def folders(self, share_id: int) -> list[str]:
+        """The folders of a share that have files, ordered by their path"""
+
+        def read(connection: sqlite3.Connection) -> list[str]:
+            rows = connection.execute(
+                "SELECT remote_path FROM folders WHERE share_id = ? ORDER BY remote_path", (share_id,)
+            )
+            return [str(row[0]) for row in rows]
+
+        return await self._read(read)
+
+    async def encode_folders(
+        self, folders: Sequence[tuple[int, str]], encode: Callable[[Sequence[tuple[StoredFile, ...]]], T]
+    ) -> T:
+        """Give the files of folders to a function, in the thread that reads
+        them. A folder that is not there any more has no files
+
+        :param folders: the id of the share and the folder in it
+        """
+        sql = f"""
+            SELECT {FILE_COLUMNS} FROM folders d CROSS JOIN files f ON f.folder_id = d.id
+            WHERE d.share_id = ? AND d.remote_path = ? ORDER BY f.name
+        """
+
+        def read(connection: sqlite3.Connection) -> T:
+            return encode([tuple(StoredFile(*row) for row in connection.execute(sql, folder)) for folder in folders])
+
+        return await self._read(read)
+
+    async def files_in(self, share_id: int, folders: Sequence[str]) -> dict[str, dict[str, int]]:
+        """The ids of the files directly in each folder, by name"""
+
+        def read(connection: sqlite3.Connection) -> dict[str, dict[str, int]]:
+            return {
+                folder: {
+                    str(name): int(file_id)
+                    for name, file_id in connection.execute(
+                        """
+                        SELECT f.name, f.id FROM folders d CROSS JOIN files f ON f.folder_id = d.id
+                        WHERE d.share_id = ? AND d.remote_path = ?
+                        """,
+                        (share_id, folder),
+                    )
+                }
+                for folder in folders
+            }
+
+        return await self._read(read)
+
+    async def files(self, share_id: int, *, after: int, limit: int) -> list[StoredFile]:
+        """A page of the files of a share, in the order of their ids
+
+        :param after: the last id of the page before it, 0 for the first page
+        """
+
+        def read(connection: sqlite3.Connection) -> list[StoredFile]:
+            rows = connection.execute(
+                f"""
+                SELECT {FILE_COLUMNS} FROM files f CROSS JOIN folders d ON d.id = f.folder_id
+                WHERE f.id > ? AND d.share_id = ? ORDER BY f.id LIMIT ?
+                """,
+                (after, share_id, limit),
+            )
+            return [StoredFile(*row) for row in rows]
+
+        return await self._read(read)
+
+    async def unread_files(self, share_id: int, *, after: StoredFile | None, limit: int) -> list[StoredFile]:
+        """A page of the files of a share whose attributes were not read, a
+        folder at a time
+
+        :param after: the last file of the page before it
+        """
+        folder, name = ('', '') if after is None else (after.folder, after.name)
+
+        def read(connection: sqlite3.Connection) -> list[StoredFile]:
+            rows = connection.execute(
+                f"""
+                SELECT {FILE_COLUMNS} FROM folders d CROSS JOIN files f ON f.folder_id = d.id
+                WHERE d.share_id = ?1 AND d.remote_path >= ?2 AND f.attributes IS NULL
+                AND (d.remote_path > ?2 OR f.name > ?3)
+                ORDER BY d.remote_path, f.name LIMIT ?4
+                """,
+                (share_id, folder, name, limit),
+            )
+            return [StoredFile(*row) for row in rows]
+
+        return await self._read(read)
+
+    async def files_by_id(self, file_ids: Sequence[int]) -> list[StoredFile]:
+        """The files with these ids that are still there"""
+
+        def read(connection: sqlite3.Connection) -> list[StoredFile]:
+            sql = f"SELECT {FILE_COLUMNS} FROM files f JOIN folders d ON d.id = f.folder_id WHERE f.id = ?"
+            rows = (connection.execute(sql, (file_id,)).fetchone() for file_id in file_ids)
+            return [StoredFile(*row) for row in rows if row is not None]
+
+        return await self._read(read)
+
     async def list_folder(self, share_id: int, folder: str) -> tuple[StoredFile, ...] | None:
         """The files in a folder of a share, by name
 
@@ -556,15 +734,20 @@ class SharesIndex:
             if rows:
                 return tuple(StoredFile(*row) for row in rows)
 
-            # Everything that starts with the folder and a separator, which is
-            # followed by ] in the order of the characters
             below = "SELECT 1 FROM folders WHERE share_id = ? AND remote_path >= ? AND remote_path < ? LIMIT 1"
-            start, end = (folder + REMOTE_SEPARATOR, folder + ']') if folder else ('', '\U0010ffff')
-            return () if connection.execute(below, (share_id, start, end)).fetchone() else None
+            return () if connection.execute(below, (share_id, *_below(folder))).fetchone() else None
 
         return await self._read(read)
 
-    async def search(self, query: SearchQuery, *, shares: Collection[int], limit: int, budget: int) -> list[StoredFile]:
+    async def search(
+        self,
+        query: SearchQuery,
+        *,
+        shares: Collection[int],
+        limit: int,
+        budget: int,
+        accept: Callable[[StoredFile], bool] | None = None,
+    ) -> list[StoredFile]:
         """The files that match a query
 
         :param shares: the shares to look in
@@ -573,6 +756,8 @@ class SharesIndex:
             query. With more candidates than this there may be files that match
             and are not returned, and the same goes for a search that takes
             more than :data:`MAX_SEARCH_STEPS`
+        :param accept: the last check on a file that matches, called in the
+            thread of the search
         """
         asked = plan(query)
         if not query.asks or asked.impossible or not shares or limit <= 0 or budget <= 0:
@@ -581,7 +766,7 @@ class SharesIndex:
         def run(connection: sqlite3.Connection) -> list[StoredFile]:
             found: list[StoredFile] = []
             with _one_view(connection), _limited(connection, MAX_SEARCH_STEPS):
-                candidates = self._postings.candidates(connection, asked)
+                candidates = self._postings.candidates(connection, asked, _scope(connection, shares))
                 if candidates is None:
                     return found
 
@@ -600,7 +785,7 @@ class SharesIndex:
                 try:
                     for row in cursor:
                         file = StoredFile(*row)
-                        if matches(file.path):
+                        if matches(file.path) and (accept is None or accept(file)):
                             found.append(file)
                             if len(found) == limit:
                                 break
@@ -627,6 +812,27 @@ class SharesIndex:
 
         except sqlite3.Error as exc:
             raise store_error(exc) from exc
+
+
+def _add_to_counts(connection: sqlite3.Connection, share_id: int, folders: int, files: int, size: int) -> None:
+    if folders or files or size:
+        connection.execute(
+            "UPDATE shares SET folders = folders + ?, files = files + ?, size = size + ? WHERE id = ?",
+            (folders, files, size, share_id),
+        )
+
+
+def _scope(connection: sqlite3.Connection, shares: Collection[int]) -> Scope:
+    files: dict[int, int] = dict(connection.execute("SELECT id, files FROM shares"))
+    others = tuple(share_id for share_id in files if share_id not in shares)
+    seen = sum(files.get(share_id, 0) for share_id in shares)
+    return Scope(tuple(shares), others, seen >= sum(files.get(share_id, 0) for share_id in others))
+
+
+def _below(folder: str) -> tuple[str, str]:
+    """The first path of the folders in a folder, and the first one after them"""
+    # The separator is followed by ] in the order of the characters
+    return (folder + REMOTE_SEPARATOR, folder + ']') if folder else ('', '\U0010ffff')
 
 
 def _join(folder: str, name: str) -> str:
@@ -670,7 +876,8 @@ def _limited(connection: sqlite3.Connection, steps: int) -> Generator[None]:
         connection.set_progress_handler(None, 0)
 
 
-def _folder_id(connection: sqlite3.Connection, share_id: int, file: ScannedFile) -> int:
+def _folder_id(connection: sqlite3.Connection, share_id: int, file: ScannedFile) -> tuple[int, bool]:
+    """The folder of a file, and whether it was made for it"""
     row = connection.execute(
         "SELECT id, local_path FROM folders WHERE share_id = ? AND remote_path = ?", (share_id, file.folder)
     ).fetchone()
@@ -680,7 +887,7 @@ def _folder_id(connection: sqlite3.Connection, share_id: int, file: ScannedFile)
             (share_id, file.folder, file.local_folder),
         )
         assert cursor.lastrowid is not None
-        return cursor.lastrowid
+        return cursor.lastrowid, True
 
     folder_id = int(row[0])
     if row[1] != file.local_folder:
@@ -688,7 +895,7 @@ def _folder_id(connection: sqlite3.Connection, share_id: int, file: ScannedFile)
         connection.execute("UPDATE folders SET local_path = ? WHERE id = ?", (file.local_folder, folder_id))
         connection.execute("UPDATE files SET attributes = NULL WHERE folder_id = ?", (folder_id,))
 
-    return folder_id
+    return folder_id, False
 
 
 def _removed(connection: sqlite3.Connection) -> int:

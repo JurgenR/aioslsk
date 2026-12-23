@@ -74,6 +74,21 @@ class TestUpdate:
         assert holder.current is before
         assert recorder.events == []
 
+    async def test_what_the_validator_refuses_is_not_applied(self, holder: ConfigHolder, recorder: Recorder):
+        def refuse(config: Config) -> None:
+            raise ValueError("no")
+
+        order: list[str] = []
+        holder.set_hooks([FakeHook('a', order)])
+        holder.set_validator(refuse)
+        before = holder.current
+
+        with pytest.raises(ValueError, match='no'):
+            await holder.update_config(make_config(upnp=False))
+
+        assert holder.current is before
+        assert (recorder.events, order) == ([], [])
+
     async def test_a_transform_that_raises_applies_nothing(self, holder: ConfigHolder, recorder: Recorder):
         before = holder.current
 

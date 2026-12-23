@@ -30,6 +30,46 @@ class BlockFlag(enum.Flag):
     ALL = MESSAGES | SHARES | UPLOADS | ROOMS
 
 
+class SearchKind(enum.Enum):
+    """Whose files a search of ours is about"""
+
+    GLOBAL = 'global'
+    ROOM = 'room'
+    USER = 'user'
+    WISHLIST = 'wishlist'
+    """Everybody, for an entry of the wishlist"""
+
+
+class SearchFinishReason(enum.Enum):
+    """Why a search of ours is over"""
+
+    TIMEOUT = 'timeout'
+    """Its time is over, for the wishlist because the next round begins"""
+    CLOSED = 'closed'
+    CLIENT_STOPPED = 'client stopped'
+
+
+class ShareAccess(enum.StrEnum):
+    """Who can see and download the files of a shared directory"""
+
+    EVERYONE = 'everyone'
+    FRIENDS = 'friends'
+    """The friends in the configuration"""
+    USERS = 'users'
+    """Only the users that are listed with the directory"""
+
+
+class ShareStatus(enum.Enum):
+    """How far the files of a shared directory are known"""
+
+    PENDING_SCAN = 'pending_scan'
+    """It was never scanned to the end"""
+    SCANNING = 'scanning'
+    READY = 'ready'
+    UNAVAILABLE = 'unavailable'
+    """The directory could not be read. What was found before stays shared"""
+
+
 class UploadPermission(enum.Enum):
     """Who may upload to a user, as a peer describes it"""
 

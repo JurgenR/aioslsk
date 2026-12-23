@@ -1,6 +1,7 @@
 """The index of the shared files, with each layout of the search terms"""
 
 from collections.abc import AsyncIterator, Collection
+import itertools
 from pathlib import Path
 import re
 import sqlite3
@@ -14,7 +15,7 @@ from aioslsk._store import postings, shares_index
 from aioslsk._store.db import Database
 from aioslsk._store.postings import LAYOUTS, Postings
 from aioslsk._store.search_query import SearchQuery
-from aioslsk._store.shares_index import ChunkResult, FileAttributes, ScannedFile, ShareCounts, SharesIndex
+from aioslsk._store.shares_index import ChunkResult, FileAttributes, ScannedFile, ShareCounts, SharesIndex, StoredShare
 from aioslsk._util.config_view import ConfigView
 
 PLAIN = LAYOUTS[-1]
@@ -38,10 +39,13 @@ async def database(tmp_path: Path) -> AsyncIterator[Database]:
 
 
 @pytest_asyncio.fixture
-async def index(database: Database, layout: Postings) -> SharesIndex:
+async def index(database: Database, layout: Postings) -> AsyncIterator[SharesIndex]:
     index = SharesIndex(database, layout=layout)
     assert await index.open()
-    return index
+    yield index
+    if database.is_open:
+        # Whatever a test did, the totals are the ones of the files
+        assert await index.counts() == await counted(database)
 
 
 @pytest_asyncio.fixture
@@ -67,12 +71,27 @@ async def search(
     return sorted(file.path for file in found)
 
 
+async def counted(database: Database) -> dict[int, ShareCounts]:
+    """What there is in each share, by looking at every file"""
+
+    def read(connection: sqlite3.Connection) -> dict[int, ShareCounts]:
+        assert connection.execute("SELECT count(*) FROM shares WHERE files = 0 AND (folders OR size)").fetchone() == (0,)
+        rows = connection.execute(
+            "SELECT share_id, count(DISTINCT d.id), count(f.id), sum(f.size) "
+            "FROM folders d LEFT JOIN files f ON f.folder_id = d.id GROUP BY share_id"
+        )
+        return {row[0]: ShareCounts(*row[1:]) for row in rows}
+
+    return await database.read_listing(read)
+
+
 async def terms_of(database: Database, layout: Postings, term: str) -> set[int]:
     """The files that the layout itself has for a term"""
     query = postings.SearchPlan((term,), (), ())
 
     def read(connection: sqlite3.Connection) -> set[int]:
-        candidates = layout.candidates(connection, query)
+        shares = tuple(row[0] for row in connection.execute("SELECT id FROM shares"))
+        candidates = layout.candidates(connection, query, postings.Scope(shares))
         return set() if candidates is None else {row[0] for row in connection.execute(*candidates)}
 
     return await database.read_search(read)
@@ -84,7 +103,25 @@ class TestShares:
         second = await index.add_share('/video')
 
         assert await index.add_share('/music') == first
-        assert await index.shares() == {'/music': first, '/video': second}
+        assert await index.shares() == (StoredShare(first, '/music', None), StoredShare(second, '/video', None))
+
+    async def test_a_name_that_was_chosen(self, index: SharesIndex, share: int):
+        await index.set_default_names({share: 'Music'})
+
+        assert await index.shares() == (StoredShare(share, '/music', 'Music'),)
+
+    async def test_a_folder_that_is_removed(
+        self, index: SharesIndex, share: int, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(shares_index, 'CHUNK_FILES', 2)
+        await store(index, share, 'a\\1', 'a\\2', 'a\\b\\3', 'a\\b\\4', 'a\\b\\5', 'ab\\6', 'A\\7', '8')
+
+        await index.remove_folder(share, 'a')
+
+        assert await search(index, '3', {share}) == []
+        assert (await index.counts())[share].files == 3
+        assert await index.list_folder(share, 'a') is None
+        assert await index.store_files(share, 1, [scanned('a\\1')]) is None
 
     async def test_a_removed_share_takes_only_its_own_files(
         self, index: SharesIndex, share: int, monkeypatch: pytest.MonkeyPatch
@@ -96,7 +133,7 @@ class TestShares:
 
         await index.remove_share(share)
 
-        assert await index.shares() == {'/video': other}
+        assert [stored.id for stored in await index.shares()] == [other]
         assert await index.counts() == {other: ShareCounts(1, 1, 10)}
         assert await search(index, 'song', {share, other}) == ['a\\song']
 
@@ -110,6 +147,37 @@ class TestShares:
         await index.store_files(share, 1, [scanned('a\\x', size=1), scanned('a\\y', size=2), scanned('z', size=4)])
 
         assert await index.counts() == {share: ShareCounts(folders=2, files=3, size=7)}
+
+    async def test_counts_after_changes(self, index: SharesIndex, share: int):
+        other = await index.add_share('/video')
+        await store(index, other, 'a\\x')
+        ids = await store(index, share, 'a\\x', 'a\\y', 'a\\b\\z', 'c')
+
+        await index.store_files(share, 1, [scanned('a\\x', size=3), scanned('a\\y'), scanned('new\\x', size=0)])
+        assert (await index.counts())[share] == ShareCounts(folders=4, files=5, size=33)
+
+        # Some are gone already, or are asked for twice
+        await index.remove_files(share, 1, [ids['a\\x'], ids['a\\x'], ids['c']])
+        await index.remove_files(share, 1, [ids['a\\x']])
+        assert (await index.counts())[share] == ShareCounts(folders=3, files=3, size=20)
+
+        await index.remove_folder(share, 'a')
+        assert await index.counts() == {share: ShareCounts(1, 1, 0), other: ShareCounts(1, 1, 10)}
+
+    async def test_counts_of_a_chunk_that_failed(
+        self, index: SharesIndex, share: int, layout: Postings, monkeypatch: pytest.MonkeyPatch
+    ):
+        await store(index, share, 'a')
+
+        def fail(*args: object) -> None:
+            raise sqlite3.OperationalError("disk full")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(layout, 'add', fail)
+            with pytest.raises(StoreError):
+                await index.store_files(share, 1, [scanned('b'), scanned('c')])
+
+        assert (await index.counts())[share].files == 1
 
 
 class TestStoring:
@@ -490,6 +558,115 @@ def _stored(name: str) -> str:
     return f'{folder}\\{file}' if folder else file
 
 
+class TestUnreadFiles:
+    @staticmethod
+    async def pages(index: SharesIndex, share: int, limit: int) -> list[list[str]]:
+        pages = []
+        after = None
+        while files := await index.unread_files(share, after=after, limit=limit):
+            pages.append([file.path for file in files])
+            after = files[-1]
+
+        return pages
+
+    async def test_a_page_at_a_time(self, index: SharesIndex, share: int):
+        other = await index.add_share('/other')
+        await store(index, other, 'a\\1', 'z')
+        ids = await store(index, share, 'b\\2', 'root', 'a\\1', 'b\\1', 'a\\c\\1', 'a\\2')
+        read = [FileAttributes(ids['a\\2'], 10, 1, b'')]
+        assert await index.store_attributes(share, 1, read) is not None
+
+        everything = ['root', 'a\\1', 'a\\c\\1', 'b\\1', 'b\\2']
+        for limit in (1, 2, 100):
+            pages = await self.pages(index, share, limit)
+            assert [path for page in pages for path in page] == everything
+            assert all(len(page) <= limit for page in pages)
+
+    async def test_it_goes_on_when_what_it_gave_is_read_or_gone(self, index: SharesIndex, share: int):
+        ids = await store(index, share, 'a\\1', 'a\\2', 'b\\1')
+        (first,) = await index.unread_files(share, after=None, limit=1)
+        await index.remove_files(share, 1, [ids['a\\1']])
+
+        following = await index.unread_files(share, after=first, limit=5)
+
+        assert [file.path for file in following] == ['a\\2', 'b\\1']
+
+    async def test_only_the_share_is_looked_at(self, database: Database, index: SharesIndex, share: int):
+        """Neither the files of others nor the ones that were read, and nothing
+        is sorted
+        """
+        plans: list[str] = []
+
+        original = database.read_listing
+
+        async def traced(fn):
+            def run(connection: sqlite3.Connection):
+                statements: list[str] = []
+                connection.set_trace_callback(statements.append)
+                try:
+                    result = fn(connection)
+
+                finally:
+                    connection.set_trace_callback(None)
+
+                for statement in statements:
+                    plans.extend(row[3] for row in connection.execute(f"EXPLAIN QUERY PLAN {statement}"))
+
+                return result
+
+            return await original(run)
+
+        database.read_listing = traced  # type: ignore[method-assign]
+        try:
+            await index.unread_files(share, after=None, limit=5)
+
+        finally:
+            database.read_listing = original  # type: ignore[method-assign]
+
+        assert len(plans) == 2, plans
+        assert 'share_id=?' in plans[0]
+        assert 'files_unread' in plans[1]
+
+
+class TestSharesOfASearch:
+    """Which files are looked at depends on the shares"""
+
+    @pytest.mark.parametrize('query', ['song', 'song x', 'song -y', '*g', '*g x', 'song *y'])
+    async def test_every_choice_of_shares(
+        self, index: SharesIndex, monkeypatch: pytest.MonkeyPatch, query: str
+    ):
+        # The wildcards stand for too many words, or not
+        monkeypatch.setattr(postings, 'MAX_EXPANSION', 2)
+        shares = [await index.add_share(f'/{n}') for n in range(3)]
+        for share, files in zip(shares, (1, 3, 9), strict=True):
+            names = [f'{share}\\{n} song {letter} {n}g' for n in range(files) for letter in 'xy']
+            await store(index, share, *names)
+
+        everything = await search(index, query, shares)
+        assert everything
+        for size in (1, 2):
+            for some in itertools.combinations(shares, size):
+                expected = [path for path in everything if int(path.partition('\\')[0]) in some]
+                assert await search(index, query, some) == expected, some
+
+    @pytest.mark.parametrize('query', ['song', 'song mp3', '*g', '*g mp3', 'song -other', '*x', '*x -other'])
+    @pytest.mark.parametrize('place', ['before', 'after'])
+    async def test_files_of_other_shares_are_not_gone_through(
+        self, index: SharesIndex, monkeypatch: pytest.MonkeyPatch, query: str, place: str
+    ):
+        shares = [await index.add_share('/a'), await index.add_share('/b')]
+        small, large = shares if place == 'after' else reversed(shares)
+        for share, files in sorted([(small, 5), (large, 5000)]):
+            await store(index, share, *(f'{n // 100}\\{n}x song.mp3' for n in range(files)))
+
+        # One of the wildcards stands for too many words
+        monkeypatch.setattr(postings, 'MAX_EXPANSION', 3)
+        # Far too few to look at each of the files
+        monkeypatch.setattr(shares_index, 'MAX_SEARCH_STEPS', 2000)
+
+        assert len(await search(index, query, {small})) == 5
+
+
 class TestTidying:
     async def test_terms_without_files_do_not_count_for_a_wildcard(
         self, database: Database, index: SharesIndex, share: int, monkeypatch: pytest.MonkeyPatch
@@ -551,6 +728,18 @@ class TestRebuilding:
 
         assert await search(again, 'song', {share}) == sorted(ids)
         assert await SharesIndex(database, layout=layout).open()
+
+    async def test_another_version_of_the_layout(
+        self, database: Database, index: SharesIndex, share: int, layout: Postings, monkeypatch: pytest.MonkeyPatch
+    ):
+        await store(index, share, 'song')
+        monkeypatch.setattr(shares_index, 'LAYOUT_VERSION', 99)
+        again = SharesIndex(database, layout=layout)
+
+        assert not await again.open()
+        await again.rebuild()
+
+        assert await search(again, 'song', {share}) == ['song']
 
     async def test_it_goes_on_where_it_was_while_files_change(
         self, database: Database, index: SharesIndex, share: int, layout: Postings, monkeypatch: pytest.MonkeyPatch

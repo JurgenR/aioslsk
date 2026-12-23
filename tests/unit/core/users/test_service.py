@@ -8,6 +8,7 @@ from aioslsk._model.config import Credentials, LimitsConfig, NetworkConfig
 from aioslsk._model.enums import UploadPermission, UserStatus
 from aioslsk._model.errors import PeerError, RequestTimeoutError
 from aioslsk._model.events import UserInfoReceived
+from aioslsk._model.shares import AudioAttributes, DirectoryListing, RemoteFile, SharesListing
 from aioslsk._model.users import PeerAddress, UserInfo
 from aioslsk._transport.connector import PeerConnector
 from aioslsk._transport.decoder import Decoder
@@ -18,7 +19,7 @@ from aioslsk._util.tickets import TicketGenerator
 from aioslsk._util.tasks import TaskScope
 from aioslsk.protocol import messages as m
 from aioslsk.protocol.codec import Channel
-from aioslsk.protocol.primitives import UserStats
+from aioslsk.protocol.primitives import Attribute, DirectoryData, FileData, UserStats
 from tests.unit.core.users.helpers import INFO, Harness
 from tests.unit.transport.helpers import FakeConnection
 from tests.waiting import let_the_loop_run
@@ -47,6 +48,7 @@ class Service:
             self.h.link,
             self.pool,
             self.h.requests,
+            TicketGenerator(),
             self.h.events.append,
             scope,
             clock,
@@ -344,3 +346,105 @@ class TestPrivileges:
         s.service.give_privileges('alice', 3)
 
         assert s.h.link.sent == [m.GiveUserPrivileges.Request('alice', 3)]
+
+
+def data(name: str, *attributes: Attribute) -> FileData:
+    return FileData(1, name, 10, '', list(attributes))
+
+
+def file(path: str, extension: str, **attributes: int) -> RemoteFile:
+    return RemoteFile(path, 10, extension, AudioAttributes(**attributes))
+
+
+class TestBrowsing:
+    async def test_everything_that_is_shared(self, s: Service, scope: TaskScope):
+        task = scope.spawn(s.service.browse('alice', 300), name='ask')
+        await let_the_loop_run()
+        assert s.pool.sent == [('alice', m.PeerSharesRequest.Request())]
+
+        reply = m.PeerSharesReply.Request(
+            [DirectoryData('Music', []), DirectoryData('Music\\a.b\\', [data('1.MP3', Attribute(0, 320)), data('no')])],
+            locked_directories=[DirectoryData('Private', [data('2.flac')])],
+        )
+        await s.from_peer('bob', m.PeerSharesReply.Request([]))
+        await s.from_peer('alice', reply)
+
+        assert await task == SharesListing(
+            'alice',
+            (
+                DirectoryListing('Music', ()),
+                DirectoryListing(
+                    'Music\\a.b', (file('Music\\a.b\\1.MP3', 'mp3', bitrate=320), file('Music\\a.b\\no', ''))
+                ),
+            ),
+            (DirectoryListing('Private', (file('Private\\2.flac', 'flac'),)),),
+        )
+
+    async def test_no_locked_directories(self, s: Service, scope: TaskScope):
+        task = scope.spawn(s.service.browse('alice', 300), name='ask')
+        await let_the_loop_run()
+        await s.from_peer('alice', m.PeerSharesReply.Request([], locked_directories=None))
+
+        assert await task == SharesListing('alice', (), ())
+
+    async def test_the_user_is_asked_once(self, s: Service, scope: TaskScope):
+        tasks = [scope.spawn(s.service.browse('alice', 300), name='ask') for _ in range(2)]
+        await let_the_loop_run()
+        await s.from_peer('alice', m.PeerSharesReply.Request([]))
+
+        assert await tasks[0] is await tasks[1]
+        assert len(s.pool.sent) == 1
+
+    async def test_how_long_it_waits(self, s: Service, scope: TaskScope, clock: ManualClock):
+        task = scope.spawn(outcome(s.service.browse('alice', 300)), name='ask')
+        await let_the_loop_run()
+
+        await clock.advance(299)
+        assert not task.done()
+        await clock.advance(1)
+
+        error = await task
+        assert isinstance(error, RequestTimeoutError) and 'PeerSharesRequest' in str(error)
+
+    async def test_an_unreachable_user_is_an_error(self, s: Service):
+        s.pool.fail = True
+
+        with pytest.raises(PeerError):
+            await s.service.browse('alice', 300)
+
+        with pytest.raises(PeerError):
+            await s.service.get_directory('alice', 'Music')
+
+
+class TestDirectory:
+    async def test_the_files_in_it(self, s: Service, scope: TaskScope):
+        first = scope.spawn(s.service.get_directory('alice', 'Music\\a\\'), name='first')
+        second = scope.spawn(s.service.get_directory('alice', 'Music'), name='second')
+        await let_the_loop_run()
+        tickets = {message.directory: message.ticket for _, message in s.pool.sent}
+        assert set(tickets) == {'Music\\a', 'Music'} and len(set(tickets.values())) == 2
+
+        # The answers come in another order, and one has more than was asked
+        music = [DirectoryData('Music\\x', [data('0')]), DirectoryData('Music\\', [data('2.ogg')])]
+        await s.from_peer('alice', m.PeerDirectoryContentsReply.Request(tickets['Music'], 'Music', music))
+        album = [DirectoryData('Music\\a', [data('1')])]
+        await s.from_peer('alice', m.PeerDirectoryContentsReply.Request(tickets['Music\\a'], 'Music\\a', album))
+
+        assert await first == DirectoryListing('Music\\a', (file('Music\\a\\1', ''),))
+        assert await second == DirectoryListing('Music', (file('Music\\2.ogg', 'ogg'),))
+
+    async def test_one_that_is_not_shared(self, s: Service, scope: TaskScope):
+        task = scope.spawn(s.service.get_directory('alice', 'Nothing'), name='ask')
+        await let_the_loop_run()
+        ticket = s.pool.sent[0][1].ticket  # type: ignore[attr-defined]
+        await s.from_peer('alice', m.PeerDirectoryContentsReply.Request(ticket, 'Nothing', []))
+
+        assert await task == DirectoryListing('Nothing', ())
+
+    async def test_no_answer_is_a_timeout(self, s: Service, scope: TaskScope, clock: ManualClock):
+        task = scope.spawn(outcome(s.service.get_directory('alice', 'Music')), name='ask')
+        await let_the_loop_run()
+
+        await clock.advance(30)
+
+        assert isinstance(await task, RequestTimeoutError)

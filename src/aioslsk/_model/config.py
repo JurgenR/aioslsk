@@ -9,25 +9,35 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
+import os
+from pathlib import Path
 import string
 from types import MappingProxyType
+from typing import TypeVar
 
-from .enums import BlockFlag, ListenErrorMode, OnExists, PeerConnectMode
+from .enums import BlockFlag, ListenErrorMode, OnExists, PeerConnectMode, ShareAccess
 from .paths import StrPath, to_path
 
 __all__ = [
     'Config',
     'Credentials',
     'DownloadConfig',
+    'ExcludeRules',
     'InterestsConfig',
     'LimitsConfig',
     'NetworkConfig',
     'Reconnect',
     'RetryPolicy',
     'RoomsConfig',
+    'SearchConfig',
+    'SharedDirectoryConfig',
+    'SharesConfig',
     'TransferConfig',
     'UsersConfig',
+    'WishlistEntry',
 ]
+
+T = TypeVar('T')
 
 DEFAULT_SERVER_HOST: str = 'server.slsknet.org'
 DEFAULT_SERVER_PORT: int = 2416
@@ -40,6 +50,8 @@ DEFAULT_INITIAL_BACKOFF: timedelta = timedelta(seconds=10)
 DEFAULT_MAX_BACKOFF: timedelta = timedelta(minutes=10)
 DEFAULT_MIN_FREE_SPACE: int = 256 * 2**20
 DEFAULT_PROGRESS_INTERVAL: float = 1.0
+INCOMPLETE_DIRECTORY: str = '.incomplete'
+DEFAULT_EXCLUDED_NAMES: tuple[str, ...] = ('Thumbs.db', 'desktop.ini')
 LAYOUT_FIELDS: frozenset[str] = frozenset({'username', 'parent', 'path'})
 
 
@@ -290,6 +302,220 @@ class InterestsConfig:
         object.__setattr__(self, 'hated', hated)
 
 
+@dataclass(frozen=True, slots=True)
+class ExcludeRules:
+    """What is not shared in any of the shared directories
+
+    The rules do not look at upper and lower case. In a pattern ``*`` is any
+    text without a ``/``, ``**`` any number of directories, ``?`` one character
+    and ``[abc]`` one of the characters. A directory that is excluded is
+    excluded with everything in it
+
+    :param hidden: files and directories that the system hides: a name that
+        starts with a dot on Linux and macOS, the hidden attribute on Windows
+    :param names: patterns for the name of a file or a directory
+    :param paths: patterns for the whole path inside a shared directory, with
+        ``/`` between the names on every system, or absolute paths, which are
+        held as ``Path`` and are not patterns
+    """
+
+    hidden: bool = True
+    names: tuple[str, ...] = DEFAULT_EXCLUDED_NAMES
+    paths: tuple[StrPath, ...] = ()
+
+    def __post_init__(self) -> None:
+        names = _sequence('names', self.names)
+        for name in names:
+            if not isinstance(name, str) or not name or '/' in name:
+                raise ValueError(f"names has an invalid pattern {name!r}")
+
+        paths: list[StrPath] = []
+        for value in _sequence('paths', self.paths):
+            raw = os.fspath(value)
+            if not isinstance(raw, str) or not raw:
+                raise ValueError(f"paths has an invalid path {value!r}")
+
+            # On Windows a path without a drive starts with a backslash
+            absolute = raw.startswith(('/', '~', os.sep)) or os.path.isabs(raw)
+            paths.append(to_path(raw, absolute=True) if absolute else raw)
+
+        object.__setattr__(self, 'names', names)
+        object.__setattr__(self, 'paths', tuple(paths))
+
+
+@dataclass(frozen=True, slots=True)
+class SharedDirectoryConfig:
+    """A directory that is shared, with everything in it
+
+    A directory inside another shared one can be listed as well, to give it
+    another access. Its files stay in the same place for others, unless it has
+    an ``alias``
+
+    :param path: the directory, held as an absolute ``Path``. This is what
+        identifies the share: another path is another share
+    :param alias: the name that others see for the directory. ``None`` is the
+        name of the directory itself, with a number when that is taken.
+        Changing it changes the paths of all its files, so what others have
+        queued from it fails
+    :param access: who can see and download the files
+    :param users: the users for ``ShareAccess.USERS``
+    :param exclude: directories inside it that are not shared, held as
+        absolute ``Path``
+    """
+
+    path: StrPath
+    alias: str | None = None
+    access: ShareAccess = ShareAccess.EVERYONE
+    users: frozenset[str] = frozenset()
+    exclude: tuple[StrPath, ...] = ()
+
+    def __post_init__(self) -> None:
+        path = to_path(self.path, absolute=True)
+        exclude = tuple(to_path(excluded, absolute=True) for excluded in _sequence('exclude', self.exclude))
+        for excluded in exclude:
+            if excluded == path or not excluded.is_relative_to(path):
+                raise ValueError(f"{excluded} is not inside {path} and cannot be excluded from it")
+
+        object.__setattr__(self, 'exclude', exclude)
+        if not _is_unicode(str(path)):
+            raise ValueError(f"the path {str(path)!r} is not valid unicode and cannot be shared")
+
+        object.__setattr__(self, 'path', path)
+        object.__setattr__(self, 'access', ShareAccess(self.access))
+        object.__setattr__(self, 'users', _names('users', self.users))
+        if self.alias is not None:
+            alias = self.alias.strip()
+            if alias in ('', '.', '..') or '/' in alias or '\\' in alias or not _is_unicode(alias):
+                raise ValueError(f"{self.alias!r} cannot be the alias of a shared directory")
+
+            object.__setattr__(self, 'alias', alias)
+
+
+@dataclass(frozen=True, slots=True)
+class SharesConfig:
+    """What is shared
+
+    :param directories: the shared directories
+    :param reveal_locked: show the directories that a user has no access to as
+        locked, instead of not at all
+    :param exclude: what is not shared in any of the directories
+    :param follow_symlinks: share what symbolic links point to. A link to
+        something in another shared directory is never followed, that has an
+        access of its own
+    :param scan_on_start: look for changes in the shared directories when the
+        client starts. A directory that is new, or that has other rules than
+        when it was scanned, is scanned in any case
+    :param rescan_interval: also look for changes each time that this has
+        passed, ``None`` does not
+    """
+
+    directories: tuple[SharedDirectoryConfig, ...] = ()
+    reveal_locked: bool = False
+    exclude: ExcludeRules = field(default_factory=ExcludeRules)
+    follow_symlinks: bool = True
+    scan_on_start: bool = True
+    rescan_interval: timedelta | None = None
+
+    def __post_init__(self) -> None:
+        if self.rescan_interval is not None and self.rescan_interval <= timedelta():
+            raise ValueError("rescan_interval must be more than 0")
+
+        directories = tuple(self.directories)
+        object.__setattr__(self, 'directories', directories)
+        paths: set[str] = set()
+        aliases: set[str] = set()
+        for directory in directories:
+            path = os.path.normcase(directory.path)
+            if path in paths:
+                raise ValueError(f"{directory.path} is shared more than once")
+
+            paths.add(path)
+            if directory.alias is None:
+                continue
+
+            # Others may not see the difference between upper and lower case
+            alias = directory.alias.casefold()
+            if alias in aliases:
+                raise ValueError(f"the alias {directory.alias!r} is used by more than one shared directory")
+
+            aliases.add(alias)
+
+
+@dataclass(frozen=True, slots=True)
+class WishlistEntry:
+    """Something to search again and again
+
+    :param enabled: ``False`` keeps the entry without searching it
+    """
+
+    query: str
+    enabled: bool = True
+
+    def __post_init__(self) -> None:
+        if not self.query.strip() or not _is_unicode(self.query):
+            raise ValueError(f"{self.query!r} is not a query")
+
+
+@dataclass(frozen=True, slots=True)
+class SearchConfig:
+    """Our own searches, and how the ones of others are answered
+
+    :param wishlist: what is searched again and again
+    :param max_kept_results: results that one search of ours keeps, there is
+        one for every user that answers. What comes after that is only counted
+    :param max_results: files in one answer
+    :param candidate_budget: files that one search compares with its query. A
+        search for something very common can miss files because of it, a higher
+        number makes such a search slower
+    """
+
+    max_results: int = 100
+    candidate_budget: int = 10_000
+    wishlist: tuple[WishlistEntry, ...] = ()
+    max_kept_results: int = 1_000
+
+    def __post_init__(self) -> None:
+        if self.max_results < 1:
+            raise ValueError("max_results must be at least 1")
+
+        if self.candidate_budget < 1:
+            raise ValueError("candidate_budget must be at least 1")
+
+        if self.max_kept_results < 1:
+            raise ValueError("max_kept_results must be at least 1")
+
+        wishlist = _sequence('wishlist', self.wishlist)
+        if len({entry.query for entry in wishlist}) != len(wishlist):
+            raise ValueError("a query is in the wishlist more than once")
+
+        object.__setattr__(self, 'wishlist', wishlist)
+
+
+def _sequence(what: str, values: Iterable[T]) -> tuple[T, ...]:
+    if isinstance(values, (str, os.PathLike)):
+        raise ValueError(f"{what} must be a collection, not a single value")
+
+    return tuple(values)
+
+
+def _is_unicode(text: str) -> bool:
+    try:
+        text.encode('utf-8')
+
+    except UnicodeEncodeError:
+        return False
+
+    return True
+
+
+def incomplete_directory(config: DownloadConfig) -> Path | None:
+    """Where the unfinished downloads are, ``None`` without a download directory"""
+    if config.incomplete_directory is not None:
+        return Path(config.incomplete_directory)
+
+    return None if config.directory is None else Path(config.directory) / INCOMPLETE_DIRECTORY
+
+
 def _names(what: str, names: Iterable[str]) -> frozenset[str]:
     if isinstance(names, str):
         raise ValueError(f"{what} must be a collection of names, not a single string")
@@ -318,7 +544,17 @@ class Config:
     users: UsersConfig = field(default_factory=UsersConfig)
     rooms: RoomsConfig = field(default_factory=RoomsConfig)
     interests: InterestsConfig = field(default_factory=InterestsConfig)
+    shares: SharesConfig = field(default_factory=SharesConfig)
+    search: SearchConfig = field(default_factory=SearchConfig)
 
     def __post_init__(self) -> None:
         if self.data_dir is not None:
             object.__setattr__(self, 'data_dir', to_path(self.data_dir, absolute=True))
+
+        incomplete = incomplete_directory(self.transfers.download)
+        if incomplete is None:
+            return
+
+        for directory in self.shares.directories:
+            if Path(directory.path).is_relative_to(incomplete):
+                raise ValueError(f"{directory.path} is in the directory of the incomplete downloads")
