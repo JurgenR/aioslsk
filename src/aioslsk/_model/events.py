@@ -11,13 +11,22 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from .config import Config
-from .enums import ClientState, RoomLeftReason, SearchFinishReason, ShareStatus, StateReason, TransferState, UserStatus
+from .enums import (
+    ClientState,
+    RemoteSharesStatus,
+    RoomLeftReason,
+    SearchFinishReason,
+    ShareStatus,
+    StateReason,
+    TransferState,
+    UserStatus,
+)
 from .interests import Recommendations, SimilarUser
 from .rooms import RoomList
 from .search import SearchResult, SearchSnapshot
 from .shares import ScanResult, SharedDirectorySnapshot
 from .transfers import TransferSnapshot
-from .types import SearchId, ShareId, TransferId
+from .types import ListingId, SearchId, ShareId, TransferId
 from .users import UserInfo, UserInterests
 
 __all__ = [
@@ -34,6 +43,7 @@ __all__ = [
     'PrivateMessageReceived',
     'PublicChatMessageReceived',
     'RecommendationsReceived',
+    'RemoteSharesChanged',
     'RoomEvent',
     'RoomJoined',
     'RoomLeft',
@@ -190,6 +200,22 @@ class UserInfoReceived(UserEvent):
 
     username: str
     info: UserInfo
+
+
+@dataclass(frozen=True, slots=True)
+class RemoteSharesChanged(UserEvent):
+    """A list of shares that was opened has another status, or more of it came
+    in. The latter is told at most once a second
+
+    :param progress: from 0 to 1, ``None`` before the first data
+    """
+
+    listing_id: ListingId
+    username: str
+    status: RemoteSharesStatus
+    progress: float | None
+    directory_count: int
+    file_count: int
 
 
 @dataclass(frozen=True, slots=True)

@@ -20,6 +20,7 @@ from aioslsk import (
     Credentials,
     DirectoryListing,
     RemoteFile,
+    RemoteSharesStatus,
     SearchKind,
     ShareAccess,
     ShareId,
@@ -29,6 +30,7 @@ from aioslsk.config import DownloadConfig, NetworkConfig, SharedDirectoryConfig,
 from aioslsk.errors import ClientStoppedError, PeerError, ShareError
 from aioslsk.events import (
     ConfigChanged,
+    RemoteSharesChanged,
     ScanFinished,
     ScanStarted,
     SearchRequestReceived,
@@ -634,6 +636,52 @@ async def test_a_user_that_stops_while_we_look_at_its_shares(make, music: Path, 
 
     finally:
         await bob.stop()
+
+
+async def test_shares_that_are_kept_on_disk(make, music: Path, tmp_path: Path):
+    alice = make(SharedDirectoryConfig(music), extractor=lambda path: None)
+    await alice.client.start()
+    await alice.idle()
+    config = replace(alice.client.config, credentials=Credentials('bob', 'secret'), data_dir=tmp_path / 'bob')
+    bob = type(alice.client)(replace(config, shares=SharesConfig()))
+    events: list[RemoteSharesChanged] = []
+    bob.events.on(RemoteSharesChanged, events.append)
+    left = tmp_path / 'bob' / 'remote-shares'
+    left.mkdir(parents=True)
+    (left / '1.db').write_text('of a crash')
+    await bob.start()
+    try:
+        assert not left.exists()
+        listing = await bob.users.browse('alice')
+        async with await bob.users.open_shares('alice') as shares:
+            assert await shares.wait() is RemoteSharesStatus.COMPLETE
+            assert (shares.error, shares.progress) == (None, 1)
+            assert [found.path for found in await shares.directories()] == ['Music']
+            assert [found.path for found in await shares.directories('Music')] == ['Music\\album']
+            for directory in listing.directories:
+                assert await shares.files(directory.directory) == directory.files
+
+            assert len(list(left.iterdir())) == 1
+
+        assert list(left.iterdir()) == []
+        await let_the_loop_run()
+        assert [event.status for event in events] == [RemoteSharesStatus.RECEIVING, RemoteSharesStatus.COMPLETE]
+
+        nobody = await bob.users.open_shares('nobody')
+        assert await nobody.wait() is RemoteSharesStatus.FAILED
+        assert isinstance(nobody.error, PeerError)
+        shares = await bob.users.open_shares('alice')
+        await shares.wait()
+
+    finally:
+        await bob.stop()
+
+    assert not left.exists()
+    with pytest.raises(ClientStoppedError):
+        await shares.directories()
+    with pytest.raises(ClientStoppedError):
+        await bob.users.open_shares('alice')
+    await shares.close()
 
 
 async def test_a_client_that_stops_while_it_looks_at_shares(make, music: Path, tmp_path: Path, monkeypatch):

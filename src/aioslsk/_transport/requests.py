@@ -202,9 +202,10 @@ class RequestRegistry:
 
         return BodyExpectation(self, self._clock, msg_type, peer, receiver)
 
-    def body_sink(self, connection: MessageConnection, message_id: int) -> BodySink | None:
+    def body_sink(self, connection: MessageConnection, message_id: int, size: int) -> BodySink | None:
         """Where the body of a message goes that begins to come in
 
+        :param size: bytes of the body
         :return: ``None`` for a message that is read as a whole
         """
         msg_type = message_class(connection.kind, message_id)
@@ -218,7 +219,7 @@ class RequestRegistry:
 
         expectation = self._bodies.get((connection.username, msg_type))
         if expectation is not None:
-            return expectation.begin(connection)
+            return expectation.begin(connection, size)
 
         scope: _Scope = ('peer', connection.username)
         if any(key[0] == scope and key[1] is msg_type for key in self._waiters.keys()):

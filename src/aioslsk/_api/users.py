@@ -12,6 +12,7 @@ from .._model.config import Config
 from .._model.enums import BlockFlag, UserStatus
 from .._model.shares import DirectoryListing, SharesListing
 from .._model.users import PeerAddress, UserInfo, UserInterests, UserSnapshot, UserStats, UserStatusInfo
+from .remote_shares import OpenedList, RemoteShares
 from .run import RunAccess
 from .watch import Watch
 
@@ -35,6 +36,7 @@ class UsersService(Protocol):
     async def get_info(self, username: str) -> UserInfo: ...
     async def get_address(self, username: str) -> PeerAddress: ...
     async def browse(self, username: str, timeout: float) -> SharesListing: ...
+    async def open_shares(self, username: str, timeout: float, total_timeout: float | None) -> OpenedList: ...
     async def get_directory(self, username: str, directory: str) -> DirectoryListing: ...
     def give_privileges(self, username: str, days: int) -> None: ...
 
@@ -179,6 +181,33 @@ class Users:
             raise ValueError("timeout must be more than 0")
 
         return await self._access.current().user_service.browse(username, timeout)
+
+    async def open_shares(
+        self, username: str, *, timeout: float = BROWSE_TIMEOUT, total_timeout: float | None = None
+    ) -> RemoteShares:
+        """Everything that a user shares, asked from the user and kept in a
+        temporary file. For lists that are too large for :meth:`browse`
+
+        This returns before the user was reached. What came in can be looked
+        at while the rest is still coming, ``RemoteSharesChanged`` tells how
+        far it is. A user that cannot be reached is not an error here, the
+        status becomes ``FAILED``
+
+        A user is asked for one list at a time and four lists come in at once,
+        others wait for that
+
+        :param timeout: seconds for the list to begin, from the moment that the
+            user was asked. After that it ends when nothing comes in for a
+            minute
+        :param total_timeout: seconds for all of it, from the same moment
+        :raise ValueError: a timeout is not more than 0
+        :raise StoreError: the temporary file cannot be made
+        :raise ClientStoppedError: the client is stopped
+        """
+        if not timeout > 0 or (total_timeout is not None and not total_timeout > 0):
+            raise ValueError("timeout must be more than 0")
+
+        return RemoteShares(await self._access.current().user_service.open_shares(username, timeout, total_timeout))
 
     async def get_directory(self, username: str, remote_directory: str) -> DirectoryListing:
         """The files directly in one directory of a user, asked from the user.

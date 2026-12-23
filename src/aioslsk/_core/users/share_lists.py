@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, Iterator
-from contextlib import AbstractContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, AbstractContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from itertools import islice
 import logging
@@ -17,6 +17,7 @@ from ..._transport.bodies import BodyExpectation, BodyReceiver
 from ..._transport.connection import MessageConnection
 from ..._transport.errors import ConnectionLost
 from ..._transport.requests import RequestRegistry
+from ..._util.clock import Clock
 from ..._util.tasks import run_uninterruptible
 from ...protocol import messages as m
 from ...protocol.errors import ProtocolError
@@ -60,6 +61,9 @@ class ListingReceiver:
     @property
     def listing(self) -> SharesListing:
         return SharesListing(self._username, tuple(self._directories), tuple(self._locked))
+
+    def begin(self, size: int) -> None:
+        pass
 
     async def receive(self, data: bytes) -> None:
         found = self._reader.feed(data)
@@ -114,9 +118,10 @@ class ShareLists:
     be told from one that answers the next question
     """
 
-    def __init__(self, pool: PeerConnections, requests: RequestRegistry) -> None:
+    def __init__(self, pool: PeerConnections, requests: RequestRegistry, clock: Clock) -> None:
         self._pool: PeerConnections = pool
         self._requests: RequestRegistry = requests
+        self._clock: Clock = clock
         self._turns: dict[str, _Turn] = {}
 
     async def browse(self, username: str, timeout: float) -> SharesListing:
@@ -128,16 +133,30 @@ class ShareLists:
         :raise RequestTimeoutError: the list was not there in time
         """
         receiver = ListingReceiver(username)
-        await self.receive(username, receiver, timeout)
+        await self.receive(username, receiver, whole=timeout)
         return receiver.listing
 
-    async def receive(self, username: str, receiver: BodyReceiver, timeout: float) -> None:
+    async def receive(
+        self,
+        username: str,
+        receiver: BodyReceiver,
+        *,
+        first: float | None = None,
+        whole: float | None = None,
+        slots: AbstractAsyncContextManager[object] | None = None,
+    ) -> None:
         """Ask for the list and give it to ``receiver`` while it comes in,
         see :meth:`browse`
+
+        :param first: seconds for the list to begin, from when the user was
+            asked
+        :param whole: seconds for all of it
+        :param slots: held from before the user is asked, the time that it takes
+            to get it does not count
         """
-        async with self._turn(username):
+        async with self._turn(username), slots or nullcontext():
             try:
-                await self._ask(username, receiver, timeout)
+                await self._ask(username, receiver, first, whole)
 
             except TimeoutError as exc:
                 raise RequestTimeoutError('PeerSharesRequest') from exc
@@ -148,7 +167,7 @@ class ShareLists:
             except ProtocolError as exc:
                 raise PeerError(f"the list of shares of {username} cannot be read : {exc}") from exc
 
-    async def _ask(self, username: str, receiver: BodyReceiver, timeout: float) -> None:
+    async def _ask(self, username: str, receiver: BodyReceiver, first: float | None, whole: float | None) -> None:
         # Before the reply is expected: what comes while the connection is made
         # is not the answer to a question that was not sent
         connection = await self._pool.get(username)
@@ -161,7 +180,11 @@ class ShareLists:
 
                 # Also when the connection is closed by now: a user that needs
                 # long to make the list can answer over a new one
-                await expectation.wait(timeout)
+                async with self._clock.timeout(whole):
+                    if first is not None:
+                        await expectation.wait_begun(first)
+
+                    await expectation.wait()
 
             except BaseException:
                 self._close(username, connection, expectation)

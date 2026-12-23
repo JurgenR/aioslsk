@@ -49,6 +49,9 @@ class Receiver:
     def data(self) -> bytes:
         return b''.join(self.pieces)
 
+    def begin(self, size: int) -> None:
+        self.size = size
+
     async def receive(self, data: bytes) -> None:
         self.pieces.append(data)
         self.waiting = True
@@ -125,6 +128,7 @@ class TestReceiving:
                 await eventually(lambda: len(peers.messages) == 2)
 
             assert receiver.data == body
+            assert receiver.size == len(body)
             assert len(receiver.pieces) > 1
             assert receiver.completed == 1
             await peers.pool.close()
@@ -367,7 +371,7 @@ class TestWaiting:
             connection = peers.add(ours)
             async with peers.expect(receiver) as expectation:
                 connection.abort()
-                sink = peers.requests.body_sink(connection, int(SHARES.MESSAGE_ID))
+                sink = peers.requests.body_sink(connection, int(SHARES.MESSAGE_ID), 4)
                 assert sink is not None
                 await sink.write(b'late')
 

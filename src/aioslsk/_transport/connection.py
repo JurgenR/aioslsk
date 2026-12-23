@@ -128,7 +128,7 @@ class MessageConnection:
         self.host: str
         self.port: int
         self.host, self.port = _peer_address(writer)
-        self.body_sink: Callable[[int], BodySink | None] | None = None
+        self.body_sink: Callable[[int, int], BodySink | None] | None = None
         """Tells by the message code where a body goes that is read in pieces,
         ``None`` for one that is read as a whole
         """
@@ -411,7 +411,7 @@ class MessageConnection:
             sink = None
             if self.body_sink is not None:
                 message_id = await read_message_id(self._reader, header)
-                sink = None if message_id is None else self.body_sink(message_id)
+                sink = None if message_id is None else self.body_sink(message_id, header.missing)
 
             if sink is None:
                 if self._budget is not None:

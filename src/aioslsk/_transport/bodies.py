@@ -28,6 +28,9 @@ logger = logging.getLogger(__name__)
 class BodyReceiver(Protocol):
     """What is done with the body of a reply"""
 
+    def begin(self, size: int) -> None:
+        """The body begins to come in, ``size`` bytes of it"""
+
     async def receive(self, data: bytes) -> None:
         """Take the next piece. The connection is not read while this runs,
         that is how a peer is kept from sending faster than we can take
@@ -87,6 +90,8 @@ class BodyExpectation:
         self._clock: Clock = clock
         self._receiver: BodyReceiver = receiver
         self._done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._begun: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        """Done when the reply begins, or cannot come any more"""
         self._settled: asyncio.Event = asyncio.Event()
         """The receiver is not busy with a piece"""
         self._settled.set()
@@ -125,7 +130,16 @@ class BodyExpectation:
         if cancelled:
             raise asyncio.CancelledError
 
-    async def wait(self, timeout: float) -> None:
+    async def wait_begun(self, timeout: float) -> None:
+        """Wait until the reply begins to come in, :meth:`wait` tells when it
+        never will
+
+        :raise TimeoutError: it did not begin within ``timeout`` seconds
+        """
+        async with self._clock.timeout(timeout):
+            await asyncio.shield(self._begun)
+
+    async def wait(self, timeout: float | None = None) -> None:
         """Wait until all of the reply came in
 
         :raise TimeoutError: that took more than ``timeout`` seconds
@@ -135,12 +149,14 @@ class BodyExpectation:
         async with self._clock.timeout(timeout):
             await asyncio.shield(self._done)
 
-    def begin(self, connection: MessageConnection) -> BodySink:
+    def begin(self, connection: MessageConnection, size: int) -> BodySink:
         """The reply begins. One that comes after it is skipped"""
         if self.connection is not None or self._done.done():
             return Skip()
 
         self.connection = connection
+        self._receiver.begin(size)
+        self._begun.set_result(None)
         return self
 
     async def write(self, data: bytes) -> None:
@@ -181,3 +197,5 @@ class BodyExpectation:
     def fail(self, exc: BaseException) -> None:
         if not self._done.done():
             self._done.set_exception(exc)
+            if not self._begun.done():
+                self._begun.set_result(None)

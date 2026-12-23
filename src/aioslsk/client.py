@@ -53,6 +53,7 @@ from ._model.hooks import AttributeExtractor, DestinationPolicy, UploadPolicy
 from ._model.storage import DownloadStorage
 from ._store.db import Database
 from ._model.transfers import TransferStats
+from ._store.remote_shares import RemoteShareFiles
 from ._store.shares_index import SharesIndex
 from ._store.transfer_store import TransferStore
 from ._transport.connector import PeerConnector
@@ -192,8 +193,17 @@ class _ClientRun:
         users_scope = self.scope.child('users')
         self.tracker: Tracker = Tracker(self.link, self.requests, users_scope, clock)
         self.users: UserRegistry = UserRegistry(self.tracker, users_config, publish, clock)
+        self.remote_share_files: RemoteShareFiles = RemoteShareFiles()
         self.user_service: UserService = UserService(
-            self.users, self.link, self.pool, self.requests, self.tickets, publish, users_scope, clock
+            self.users,
+            self.link,
+            self.pool,
+            self.requests,
+            self.tickets,
+            publish,
+            users_scope,
+            clock,
+            self.remote_share_files,
         )
         self.shares: SharedDirectories = SharedDirectories(
             SharesIndex(self.database),
@@ -370,6 +380,7 @@ class _ClientRun:
         """The steps of :meth:`start`, the failure is the result"""
         try:
             await self.database.open()
+            await self.remote_share_files.start(self.database.path.parent)
             await self._open_transfers()
             await self.shares.start()
             await self.listener.bind()
@@ -483,6 +494,7 @@ class _ClientRun:
             await self._step('the transfers', self._stop_transfers, TRANSFERS_TIMEOUT, failures)
             await self._step('the shares', self.shares.stop, SHARES_TIMEOUT, failures)
             await self._step('the searches', self.searches.stop, TASKS_TIMEOUT, failures)
+            await self._step('the lists of shares', self.user_service.remote_lists.stop, TASKS_TIMEOUT, failures)
             # Nothing new comes in, then what is there is closed, then what runs
             await self._step('the listener', self.listener.close, LISTENER_TIMEOUT, failures)
             # Who waits for a peer hears that the client stops, and not that the
