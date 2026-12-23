@@ -18,7 +18,6 @@ from aioslsk._store.search_query import SearchQuery
 from aioslsk._store.shares_index import (
     ChunkResult,
     FileAttributes,
-    ListedFile,
     ScannedFile,
     ShareCounts,
     SharesIndex,
@@ -404,11 +403,12 @@ class TestListing:
         )
 
         assert listed == [
-            [ListedFile('1', 10, b''), ListedFile('10', 10, b''), ListedFile('2', 10, b'\x00/\xff')],
-            [],
-            [ListedFile('other', 10, b'')],
-            [ListedFile('root', 10, b'')],
-            [ListedFile('é, "x" | 1', 10, b'')],
+            (0, '1', 10, b''),
+            (0, '10', 10, b''),
+            (0, '2', 10, b'\x00/\xff'),
+            (2, 'other', 10, b''),
+            (3, 'root', 10, b''),
+            (4, 'é, "x" | 1', 10, b''),
         ]
         assert await index.encode_folders([], list) == []
 
@@ -459,7 +459,7 @@ class TestListing:
         folders = [(share, folder) for folder in await index.folders(share)]
         listed = await index.encode_folders(folders, list)
 
-        assert [len(files) for files in listed] == [20] * 20
+        assert [position for position, *_ in listed] == [folder for folder in range(20) for _ in range(20)]
         # One more to see that there are no more folders
         assert rows == 3
 

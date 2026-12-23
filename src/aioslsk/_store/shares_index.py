@@ -42,7 +42,6 @@ from .tokenizer import fingerprint, tokenize
 __all__ = [
     'ChunkResult',
     'FileAttributes',
-    'ListedFile',
     'ScannedFile',
     'ShareCounts',
     'SharesIndex',
@@ -69,6 +68,9 @@ JOIN: str = '/'
 Python lets other threads go first at every row that it reads. While they are
 busy each row can take milliseconds, so a list of many files is not read by row
 """
+ListedFile = tuple[int, str, int, bytes]
+"""What others are told of a file: the position of its folder in what was asked
+for, the name, the size and the attributes. See :class:`StoredFile`"""
 META_LAYOUT: str = 'search_layout'
 META_FINGERPRINT: str = 'search_fingerprint'
 META_POSITION: str = 'search_position'
@@ -144,15 +146,6 @@ class StoredFile:
     def path(self) -> str:
         """The path inside the share as others see it"""
         return _join(self.folder, self.name)
-
-
-@dataclass(frozen=True, slots=True)
-class ListedFile:
-    """What others are told of a file, see :class:`StoredFile`"""
-
-    name: str
-    size: int
-    attributes: bytes
 
 
 @dataclass(frozen=True, slots=True)
@@ -669,13 +662,15 @@ class SharesIndex:
         return await self._read(read)
 
     async def encode_folders(
-        self, folders: Sequence[tuple[int, str]], encode: Callable[[Sequence[Sequence[ListedFile]]], T]
+        self, folders: Sequence[tuple[int, str]], encode: Callable[[Iterable[ListedFile]], T]
     ) -> T:
         """Give the files of folders to a function, in the thread that reads
         them. A folder that is not there any more has no files
 
         :param folders: the id of the share and the folder in it, some
             hundreds at most
+        :param encode: gets the files in the order of the folders, and by name
+            inside a folder. They can be gone through once
         """
         wanted = ', '.join(['(?, ?, ?)'] * len(folders))
         sql = f"""
@@ -691,13 +686,11 @@ class SharesIndex:
         values = [value for position, folder in enumerate(folders) for value in (position, *folder)]
 
         def read(connection: sqlite3.Connection) -> T:
-            contents: list[list[ListedFile]] = [[] for _ in folders]
             joined = connection.execute(sql, values).fetchone()[0] if folders else None
             fields = iter(() if joined is None else str(joined).split(JOIN))
-            for position, name, size, attributes in zip(fields, fields, fields, fields, strict=True):
-                contents[int(position)].append(ListedFile(name, int(size), bytes.fromhex(attributes)))
-
-            return encode(contents)
+            # Each takes the next field in turn. This is a loop over all files,
+            # and it has no Python code for every file
+            return encode(zip(map(int, fields), fields, map(int, fields), map(bytes.fromhex, fields), strict=True))
 
         return await self._read(read)
 

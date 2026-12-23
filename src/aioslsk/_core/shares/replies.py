@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 import struct
 import zlib
 
@@ -47,6 +48,7 @@ NO_FOLDER: Folder = (0, '')
 
 _UINT32 = struct.Struct('<I')
 _SIZE = struct.Struct('<Q')
+_FILE_START = struct.Struct('<BI')
 _NOTHING: bytes = _UINT32.pack(0)
 
 
@@ -272,13 +274,46 @@ async def _add_directories(index: SharesIndex, payload: _Payload, directories: d
     for start in range(0, len(paths), FOLDERS_PER_READ):
         batch = paths[start : start + FOLDERS_PER_READ]
 
-        def add(contents: Sequence[Sequence[ListedFile]], batch: list[str] = batch) -> None:
-            payload.add(b''.join(map(_directory, batch, contents)))
+        def add(files: Iterable[ListedFile], batch: list[str] = batch) -> None:
+            payload.add(_listed(batch, files))
 
         await index.encode_folders([directories[path] for path in batch], add)
 
 
-def _directory(path: str, files: Iterable[StoredFile | ListedFile]) -> bytes:
+def _listed(paths: Sequence[str], files: Iterable[ListedFile]) -> bytes:
+    """What :func:`_directory` gives for each of the directories. It makes
+    nothing but bytes, as a list can have millions of files
+    """
+    encoded: list[list[bytes]] = [[] for _ in paths]
+    for position, name, size, attributes in files:
+        name_bytes = name.encode('utf-8')
+        # As extension_of() does, which takes as long as all the rest here
+        stem, _, extension = name.rpartition('.')
+        encoded[position].append(
+            b''.join(
+                (
+                    _FILE_START.pack(1, len(name_bytes)),
+                    name_bytes,
+                    _SIZE.pack(size),
+                    _extension(extension) if stem.strip('.') else _NOTHING,
+                    attributes or _NOTHING,
+                )
+            )
+        )
+
+    parts: list[bytes] = []
+    for path, of_directory in zip(paths, encoded, strict=True):
+        parts += (_string(path), _UINT32.pack(len(of_directory)), *of_directory)
+
+    return b''.join(parts)
+
+
+@lru_cache(maxsize=256)
+def _extension(extension: str) -> bytes:
+    return _string(extension.lower())
+
+
+def _directory(path: str, files: Iterable[StoredFile]) -> bytes:
     encoded = [_file(file.name, file) for file in files]
     return b''.join([_string(path), _UINT32.pack(len(encoded)), *encoded])
 
@@ -288,7 +323,7 @@ def _found(files: Sequence[FoundFile]) -> bytes:
     return b''.join([_UINT32.pack(len(encoded)), *encoded])
 
 
-def _file(name: str, file: StoredFile | ListedFile) -> bytes:
+def _file(name: str, file: StoredFile) -> bytes:
     return b''.join(
         [
             b'\x01',
