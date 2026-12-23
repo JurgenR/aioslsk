@@ -16,6 +16,7 @@ import pytest
 import pytest_asyncio
 
 from aioslsk._core.session import SessionInfo
+from aioslsk._core.shares.source import NotSharedError
 from aioslsk._core.transfers import controller as controller_module
 from aioslsk._core.transfers.controller import SWEEP_INTERVAL, UploadAnswer
 from aioslsk._core.transfers.destination import DestinationPlanner
@@ -23,7 +24,7 @@ from aioslsk._core.transfers.record import TransferRecord
 from aioslsk._core.transfers.service import TransferService
 from aioslsk._core.transfers.upload_rules import DefaultUploadPolicy
 from aioslsk._core.transfers.uploads import CLOSE_TIMEOUT, REPLY_TIMEOUT
-from aioslsk._model.config import Config, Credentials, DownloadConfig, TransferConfig, UsersConfig
+from aioslsk._model.config import Config, Credentials, DownloadConfig, SharesConfig, TransferConfig, UsersConfig
 from aioslsk._model.enums import (
     BlockFlag,
     QueueWait,
@@ -597,7 +598,7 @@ class TestLimits:
         assert (s.ask(), s.ask()) == (UploadAnswer.QUEUED, UploadAnswer.QUEUED)
         await eventually(lambda: len(s.controller.uploads) == 1)
         await let_the_loop_run()
-        assert s.controller._creating == {}
+        assert (s.controller._creating, s.controller._creating_count) == ({}, 0)
 
     async def test_there_is_a_maximum_for_all_users(self, s: Setup, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(controller_module, 'MAX_ALL_QUEUED_UPLOADS', 2)
@@ -730,6 +731,67 @@ class TestSlots:
 
 
 class TestChecking:
+    """What was allowed when an upload started can be refused later"""
+
+    async def test_a_file_that_the_disk_refuses_before_it_is_sent(self, s: Setup, monkeypatch: pytest.MonkeyPatch):
+        s.share()
+        record = await s.upload()
+        end = await s.connected()
+        await end.reader.readexactly(4)
+
+        monkeypatch.setattr(s.shares, 'open_file', self.refuse)
+        end.writer.write(struct.pack('<Q', 0))
+        await eventually(lambda: record.state is S.FAILED)
+
+        assert await end.reader.read() == b''
+        assert record.data.failure is not None and record.data.failure.reason is F.FILE_NOT_SHARED
+        await eventually(lambda: s.refusals() == [('alice', 'File not shared.')])
+
+    @pytest.mark.parametrize('sending', [False, True])
+    async def test_a_file_that_the_disk_refuses_after_a_change(
+        self, s: Setup, monkeypatch: pytest.MonkeyPatch, sending: bool
+    ):
+        s.share(data=DATA * 2000)
+        record = await s.upload()
+        end = await s.connected()
+        await end.reader.readexactly(4)
+        if sending:
+            end.writer.write(struct.pack('<Q', 0))
+            await end.reader.readexactly(100)
+
+        monkeypatch.setattr(s.shares, 'open_file', self.refuse)
+        base = Config(Credentials('me', 'x'), data_dir=s.root)
+        s.controller.config_changed(base, replace(base, shares=SharesConfig(follow_symlinks=False)))
+        await eventually(lambda: record.state is S.FAILED)
+
+        assert record.data.failure is not None and record.data.failure.reason is F.FILE_NOT_SHARED
+        await eventually(lambda: s.refusals() == [('alice', 'File not shared.')])
+        await eventually(lambda: s.controller.attempts.uploads == 0)
+
+    async def test_a_disk_that_fails_ends_nothing(self, s: Setup, monkeypatch: pytest.MonkeyPatch):
+        s.share()
+        record = await s.upload()
+        await s.connected()
+        open_file = s.shares.open_file
+        monkeypatch.setattr(s.shares, 'open_file', self.fail)
+
+        s.controller.shares_changed()
+        base = Config(Credentials('me', 'x'), data_dir=s.root)
+        s.controller.config_changed(base, replace(base, shares=SharesConfig(follow_symlinks=False)))
+        await let_the_loop_run()
+        assert record.state is S.CONNECTING
+
+        monkeypatch.setattr(s.shares, 'open_file', open_file)
+        assert await s.take() == DATA
+
+    @staticmethod
+    async def refuse(located: object) -> None:
+        raise NotSharedError("it is excluded")
+
+    @staticmethod
+    async def fail(located: object) -> None:
+        raise OSError("the disk is gone")
+
     async def test_shares_that_change(self, s: Setup):
         s.set(upload_slots=0)
         s.share()
@@ -766,6 +828,28 @@ async def test_the_speed_is_told_to_the_server(s: Setup, monkeypatch: pytest.Mon
 
     assert s.server.sent == [m.SendUploadSpeed.Request(1000), m.SendUploadSpeed.Request(2**32 - 1)]
     assert s.controller.stats().average_upload_speed == (1000.7 + 2**40) / 2
+
+
+@pytest.mark.parametrize('seconds', [0, 2])
+async def test_the_speed_of_an_upload(s: Setup, monkeypatch: pytest.MonkeyPatch, seconds: int):
+    """What the user already had does not count. On Windows the clock can stand
+    still while a small file is sent, and then there is no speed to tell
+    """
+    send_from = FileConnection.send_from
+
+    async def slow(*args) -> None:
+        await send_from(*args)
+        await s.clock.advance(seconds)
+
+    monkeypatch.setattr(FileConnection, 'send_from', slow)
+    s.share()
+    record = await s.upload()
+    await s.take(offset=1000)
+    await eventually(lambda: record.state is S.COMPLETE)
+
+    speed = (len(DATA) - 1000) / 2 if seconds else 0
+    assert s.controller.stats().average_upload_speed == speed
+    assert s.server.sent == ([m.SendUploadSpeed.Request(int(speed))] if seconds else [])
 
 
 async def test_many_refusals_to_a_user_are_sent_together(s: Setup):

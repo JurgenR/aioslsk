@@ -61,6 +61,7 @@ from ..._util.timers import BackgroundTask, Timer
 from ...protocol import messages as m
 from ..session import SessionInfo
 from ..ask import ServerSender, send_if_connected
+from ..shares.source import NotSharedError
 from .attempts import REASON_CANCELLED, REASON_COMPLETE, REASON_QUEUED, AttemptOutcome, AttemptRunner, OutcomeKind
 from .attempts import TransferAttempt
 from .destination import DestinationPlanner
@@ -243,6 +244,7 @@ class TransferController:
         """The session that is up, work queued for another is dropped"""
         self._fanout: dict[int, tuple[TransferRecord, int, bool]] = {}
         self._draining: asyncio.Task[None] | None = None
+        self._creating_count: int = 0
         self._creating: dict[str, dict[str, int]] = {}
         """The sizes of the uploads that are being stored for the first time,
         by user and remote path
@@ -633,7 +635,7 @@ class TransferController:
         if files + len(coming) >= most:
             return RejectReason.TOO_MANY_FILES
 
-        if len(self.uploads) + sum(map(len, self._creating.values())) >= MAX_ALL_QUEUED_UPLOADS:
+        if len(self.uploads) + self._creating_count >= MAX_ALL_QUEUED_UPLOADS:
             logger.warning("there are too many uploads waiting, refusing one to %s", username)
             return RejectReason.TOO_MANY_FILES
 
@@ -652,11 +654,13 @@ class TransferController:
             return
 
         self._creating.setdefault(username, {})[request.remote_path] = request.size
+        self._creating_count += 1
         self._admit_task(task)
 
         def done(task: asyncio.Task[None]) -> None:
             coming = self._creating[username]
             del coming[request.remote_path]
+            self._creating_count -= 1
             if not coming:
                 del self._creating[username]
 
@@ -765,12 +769,15 @@ class TransferController:
 
         return False
 
-    def _fail_refused(self, record: TransferRecord, reason: RejectReason) -> None:
-        """An upload is not allowed any more"""
+    def _fail_refused(self, record: TransferRecord, reason: RejectReason, *, shared: bool = True) -> None:
+        """An upload is not allowed any more
+
+        :param shared: ``False`` when the disk says that the file is not
+        """
         failure = (
-            TransferFailure.FILE_NOT_SHARED
-            if not self._rules.has_access(record.username, record.remote_path)
-            else TransferFailure.BLOCKED
+            TransferFailure.BLOCKED
+            if shared and self._rules.has_access(record.username, record.remote_path)
+            else TransferFailure.FILE_NOT_SHARED
         )
         self._move(record, TransferState.FAILED, FailureInfo(failure, None, f"refused : {reason.value}"))
 
@@ -812,6 +819,8 @@ class TransferController:
             for record in tuple(self.attempts.transfers()):
                 if record.direction is TransferDirection.UPLOAD:
                     await self._check_running(record)
+                    # By itself, a disk that does not answer holds up no other
+                    self._scope.spawn(self._check_file(record), name=f'transfers/check-file/{record.id}')
 
             for number, record in enumerate(self.uploads, start=1):
                 if number % FANOUT_BATCH == 0:
@@ -835,10 +844,28 @@ class TransferController:
 
             request = self._rules.judge(record.username, record.remote_path)
             if isinstance(request, Reject):
-                self._fail_refused(record, request.reason)
-                self._tell_refused(record, request.reason)
-                self.attempts.drop_connection(record)
-                await self.attempts.stop(record)
+                await self._refuse_running(record, request.reason)
+
+    async def _check_file(self, record: TransferRecord) -> None:
+        """Refuse an upload when its file cannot be opened with the rules of
+        now: only the disk tells where a link leads to
+        """
+        try:
+            await self._rules.check(record.username, record.remote_path)
+
+        except (NotSharedError, FileNotFoundError):
+            async with self._service.lock(record):
+                if not self._stopped and not record.removed and record.state in ACTIVE:
+                    await self._refuse_running(record, RejectReason.FILE_NOT_SHARED, shared=False)
+
+        except OSError as exc:
+            logger.warning("cannot check the file of upload %s", record.id, exc_info=exc)
+
+    async def _refuse_running(self, record: TransferRecord, reason: RejectReason, *, shared: bool = True) -> None:
+        self._fail_refused(record, reason, shared=shared)
+        self._tell_refused(record, reason)
+        self.attempts.drop_connection(record)
+        await self.attempts.stop(record)
 
     def stats(self) -> TransferStats:
         """What all transfers do together"""

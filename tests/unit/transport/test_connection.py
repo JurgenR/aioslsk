@@ -54,6 +54,24 @@ async def close_by_timeout(conn: MessageConnection | FileConnection, clock: Manu
         await task
 
 
+async def times_out(sending: asyncio.Future[None], clock: ManualClock, seconds: float) -> None:
+    """Wait until sending to a peer that does not read is given up. The system
+    can go on taking a little for a while, which counts as progress
+    """
+    for _ in range(100):
+        await let_the_loop_run()
+        await clock.advance(seconds)
+        if sending.done():
+            break
+
+    else:
+        sending.cancel()
+
+    with pytest.raises(ConnectionLost) as info:
+        await sending
+    assert info.value.reason is CloseReason.TIMEOUT
+
+
 async def collect(conn: MessageConnection, count: int) -> list:
     messages = []
     async for message in conn.messages():
@@ -346,13 +364,7 @@ class TestBackPressure:
                 while True:
                     await conn.send(message)
 
-            task = asyncio.create_task(flood())
-            await clock.settle()
-            await clock.advance(5)
-
-            with pytest.raises(ConnectionLost) as info:
-                await task
-            assert info.value.reason is CloseReason.TIMEOUT
+            await times_out(asyncio.create_task(flood()), clock, 5)
             await close_by_timeout(conn, clock)
 
 
@@ -395,20 +407,7 @@ class TestSlowPeer:
                 while True:
                     await conn.send_serialized(self.DATA)
 
-            sending = asyncio.ensure_future(flood())
-            # The system can go on taking a little for a while, which counts
-            for _ in range(100):
-                await let_the_loop_run()
-                await clock.advance(61)
-                if sending.done():
-                    break
-
-            else:
-                sending.cancel()
-
-            with pytest.raises(ConnectionLost) as info:
-                await sending
-            assert info.value.reason is CloseReason.TIMEOUT
+            await times_out(asyncio.ensure_future(flood()), clock, 61)
             await close_by_timeout(conn, clock)
 
 

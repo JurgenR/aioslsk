@@ -14,7 +14,7 @@ import sys
 from typing import BinaryIO
 
 from .scanner import ScanTarget
-from .walk import is_link
+from .walk import is_hidden, is_link
 
 __all__ = ['NotSharedError', 'open_shared']
 
@@ -36,15 +36,16 @@ def open_shared(target: ScanTarget, path: Path) -> BinaryIO:
     :raise NotSharedError: a scan would not share it
     :raise OSError: it is not there, or cannot be read
     """
-    file = os.fdopen(os.open(path, OPEN_FLAGS), 'rb')
+    opened = os.open(path, OPEN_FLAGS)
     try:
-        _check(target, path, os.fstat(file.fileno()))
+        # Before there is a file object: making one of a directory fails, and
+        # that does not close it
+        _check(target, path, os.fstat(opened))
+        return os.fdopen(opened, 'rb')
 
     except BaseException:
-        file.close()
+        os.close(opened)
         raise
-
-    return file
 
 
 def _check(target: ScanTarget, path: Path, opened: os.stat_result) -> None:
@@ -56,9 +57,15 @@ def _check(target: ScanTarget, path: Path, opened: os.stat_result) -> None:
 
     exclusions = target.exclusions()
     parts = path.relative_to(target.path).parts
-    reason = exclusions.why(parts)
+    reason, linked = None, False
+    for length in range(1, len(parts) + 1):
+        place = target.path.joinpath(*parts[:length])
+        info = place.lstat()
+        linked = linked or is_link(info)
+        reason = reason or exclusions.why_entry(parts[:length], place, hidden=is_hidden(info))
+
     real = path
-    if any(is_link(target.path.joinpath(*parts[:length]).lstat()) for length in range(1, len(parts) + 1)):
+    if linked:
         if not target.follow_symlinks:
             raise NotSharedError(f"{path} is behind a link")
 

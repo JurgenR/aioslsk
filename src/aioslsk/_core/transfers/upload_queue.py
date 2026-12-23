@@ -49,6 +49,7 @@ class UploadQueue:
         self._rank: Callable[[TransferRecord], int] = rank
         self._clock: Clock = clock
         self._lines: dict[str, _Line] = {}
+        self._count: int = 0
         self._turns: dict[int, int] = {}
         """When each upload came, of those that wait and those being sent"""
         self._counter: itertools.count[int] = itertools.count(1)
@@ -56,7 +57,7 @@ class UploadQueue:
         self._places_at: float = 0.0
 
     def __len__(self) -> int:
-        return sum(len(line.waiting) for line in self._lines.values())
+        return self._count
 
     def __iter__(self) -> Iterator[TransferRecord]:
         return iter([record for line in self._lines.values() for record, _ in line.waiting.values()])
@@ -73,6 +74,7 @@ class UploadQueue:
         size = record.data.size or 0
         line.waiting[record.id] = (record, size)
         line.size += size
+        self._count += 1
         if (turn, record.id) not in line.ordered:
             line.ordered.add((turn, record.id))
             heapq.heappush(line.order, (turn, record.id))
@@ -87,6 +89,7 @@ class UploadQueue:
             return
 
         line.size -= entry[1]
+        self._count -= 1
         if not line.waiting:
             del self._lines[record.username]
 
