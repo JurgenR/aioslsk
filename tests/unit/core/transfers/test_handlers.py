@@ -96,6 +96,8 @@ class TestOwners:
             m.PeerTransferQueueFailed.Request,
             m.PeerUploadFailed.Request,
             m.PeerPlaceInQueueReply.Request,
+            m.PeerPlaceInQueueRequest.Request,
+            m.PeerTransferQueue.Request,
         ):
             assert owners[message] == 'transfers'
 

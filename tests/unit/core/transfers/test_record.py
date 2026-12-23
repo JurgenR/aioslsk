@@ -1,5 +1,6 @@
 """The state table of a transfer and what a change of state does to a record"""
 
+from pathlib import Path
 from datetime import datetime, timezone
 
 import pytest
@@ -91,14 +92,24 @@ def test_the_table_has_no_other_entries() -> None:
     assert {(a, b) for a, targets in TRANSITIONS.items() for b in targets} == ALLOWED
 
 
-@pytest.mark.parametrize('previous', [S.COMPLETE, S.ABORTED])
-def test_an_upload_does_not_start_over(previous: TransferState) -> None:
-    record = make(previous, D.UPLOAD)
+def test_an_upload_that_was_aborted_does_not_start_over() -> None:
+    record = make(S.ABORTED, D.UPLOAD)
 
     with pytest.raises(InvalidTransition, match='start over'):
         go(record, S.QUEUED)
 
-    assert record.state is previous
+    assert record.state is S.ABORTED
+
+
+def test_a_complete_upload_that_starts_over_keeps_its_file() -> None:
+    record = make(S.COMPLETE, D.UPLOAD)
+    record.data.local_path, record.data.size = Path('/shared/file'), 5
+    record.activity.bytes_transferred = 5
+
+    go(record, S.QUEUED)
+
+    assert (record.state, record.data.local_path, record.data.size) == (S.QUEUED, Path('/shared/file'), 5)
+    assert record.activity.bytes_transferred == 0 and record.data.finished_at is None
 
 
 def test_a_failed_upload_can_be_queued_again() -> None:

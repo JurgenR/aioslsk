@@ -1,4 +1,4 @@
-"""What peers are told when they ask about us: what we share
+"""What peers are told when they ask about us: what we share and who we are
 
 Making a reply and sending it takes as long as it takes, so each one has a task
 of its own. It goes back over the connection that the question came from
@@ -13,10 +13,14 @@ import logging
 from typing import Protocol
 from weakref import WeakKeyDictionary
 
+from .._model.config import UserInfoConfig
+from .._model.enums import UploadPermission
 from .._model.errors import StoreError
+from .._model.transfers import TransferStats
 from .._transport.connection import MessageConnection
 from .._transport.errors import ConnectionLost
 from .._transport.router import Router
+from .._util.config_view import ConfigView
 from .._util.tasks import TaskScope
 from ..protocol import messages as m
 from .shares.replies import Reply
@@ -39,10 +43,21 @@ class PeerInfo:
     """Answers peers that look at our shares
 
     :param shares: makes the replies, and decides who sees what
+    :param info: what we say about ourselves
+    :param stats: tells how busy the uploads are
     :param pool: owns the connections
     """
 
-    def __init__(self, shares: SharesReplies, pool: Connections, scope: TaskScope) -> None:
+    def __init__(
+        self,
+        shares: SharesReplies,
+        info: ConfigView[UserInfoConfig],
+        stats: Callable[[], TransferStats],
+        pool: Connections,
+        scope: TaskScope,
+    ) -> None:
+        self._info: ConfigView[UserInfoConfig] = info
+        self._stats: Callable[[], TransferStats] = stats
         self._shares: SharesReplies = shares
         self._pool: Connections = pool
         self._scope: TaskScope = scope
@@ -52,6 +67,7 @@ class PeerInfo:
     def register_handlers(self, router: Router) -> None:
         router.register(m.PeerSharesRequest.Request, self._on_shares_request, owner='peer_info')
         router.register(m.PeerDirectoryContentsRequest.Request, self._on_directory_request, owner='peer_info')
+        router.register(m.PeerUserInfoRequest.Request, self._on_info_request, owner='peer_info')
 
     def _on_shares_request(self, message: m.PeerSharesRequest.Request, connection: MessageConnection) -> None:
         username = connection.username
@@ -68,6 +84,23 @@ class PeerInfo:
                 'directory',
                 lambda: self._shares.directory_reply(username, message.ticket, message.directory),
             )
+
+    def _on_info_request(self, message: m.PeerUserInfoRequest.Request, connection: MessageConnection) -> None:
+        self._answer(connection, 'info', self._info_reply)
+
+    async def _info_reply(self) -> Reply:
+        info, stats = self._info(), self._stats()
+        reply = m.PeerUserInfoReply.Request(
+            description=info.description,
+            has_picture=info.picture is not None,
+            picture=info.picture,
+            upload_slots=stats.upload_slots,
+            queue_size=stats.queued_uploads,
+            has_slots_free=stats.free_upload_slots > 0,
+            # A file that we did not ask for is refused
+            upload_permissions=UploadPermission.NO_ONE.value,
+        )
+        return Reply(reply.serialize(), lambda: True)
 
     def _answer(self, connection: MessageConnection, what: str, make: Callable[[], Awaitable[Reply | None]]) -> None:
         if not self._scope.closing:

@@ -23,23 +23,24 @@ from ..._transport.router import Router
 from ..._util.clock import Clock
 from ..._util.config_view import ConfigView
 from ..._util.tasks import TaskScope
-from .controller import TransferController
+from .controller import TransferController, UploadPorts
+from .controller import TransferUsers as ControllerUsers
 from .destination import DestinationPlanner
 from .handlers import TransferHandlers
 from .progress import ProgressReporter
 from .record import TransferRecord
-from .requester import PeerSender, Users
+from .requester import PeerSender
 from .service import Follower, TransferService
 
 __all__ = ['TransferUsers', 'Transfers']
 
 
-class TransferUsers(Follower, Users, Protocol):
+class TransferUsers(Follower, ControllerUsers, Protocol):
     """What the transfers need of the users: their status and following them"""
 
 
 class Transfers:
-    """The downloads, from the request to the finished file
+    """The downloads, from the request to the finished file, and the uploads
 
     It builds the parts and hands the operations that the handles of the API
     are made of to the controller, which decides what happens to a transfer
@@ -59,6 +60,7 @@ class Transfers:
         users: TransferUsers,
         peers: PeerSender,
         requests: RequestRegistry,
+        uploads: UploadPorts,
         storage: DownloadStorage,
         policy: DestinationPolicy | None = None,
     ) -> None:
@@ -72,7 +74,7 @@ class Transfers:
             self.service, publish, config.select(lambda c: c.progress_interval), scope, clock
         )
         self.controller: TransferController = TransferController(
-            self.service, storage, self.planner, config, users, peers, requests, self.progress, scope, clock
+            self.service, storage, self.planner, config, users, peers, requests, uploads, self.progress, scope, clock
         )
         self.handlers: TransferHandlers = TransferHandlers(self.service, self.controller)
 

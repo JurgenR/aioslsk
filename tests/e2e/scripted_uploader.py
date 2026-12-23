@@ -53,6 +53,8 @@ class ScriptedUploader:
 
     def __post_init__(self) -> None:
         router = self.client._run.router
+        # It answers in place of the client, which would look at its shares
+        del router._handlers[m.PeerTransferQueue.Request]
         router.register(m.PeerTransferQueue.Request, self._on_queue, owner='scripted-uploader')
         router.register(m.PeerTransferReply.Request, self._on_reply, owner='scripted-uploader')
 

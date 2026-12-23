@@ -25,7 +25,7 @@ from aioslsk import (
     UserInfo,
     UserStatus,
 )
-from aioslsk._model.config import InterestsConfig, NetworkConfig, Reconnect, RoomsConfig, UsersConfig
+from aioslsk._model.config import InterestsConfig, NetworkConfig, Reconnect, RoomsConfig, UserInfoConfig, UsersConfig
 from aioslsk._transport.connection import MessageConnection
 from aioslsk._transport.errors import ConnectionLost
 from aioslsk._util.clock import ManualClock
@@ -221,28 +221,19 @@ class TestWatching:
     async def test_the_info_of_a_user_comes_from_the_user(self, start):
         bob = await start('bob')
         alice = await start('alice')
-        asked: list[str | None] = []
-
-        def answer(message: m.PeerUserInfoRequest.Request, connection: MessageConnection) -> None:
-            asked.append(connection.username)
-            connection.send_nowait(
-                m.PeerUserInfoReply.Request(
-                    'Hello there', True, b'picture', 2, 5, True, UploadPermission.EVERYONE.value
-                )
-            )
-
-        bob.client._run.router.register(m.PeerUserInfoRequest.Request, answer, owner='scripted-peer')
+        config = UserInfoConfig('Hello there', b'picture')
+        await bob.client.update_config(replace(bob.client.config, info=config))
 
         info = await alice.client.users.get_info('bob')
 
-        assert asked == ['alice']
-        assert info == UserInfo('bob', 'Hello there', b'picture', 2, 5, True, UploadPermission.EVERYONE)
+        assert info == UserInfo('bob', 'Hello there', b'picture', 2, 0, True, UploadPermission.NO_ONE)
         assert alice.of(UserInfoReceived) == [UserInfoReceived('bob', info)]
 
     async def test_stopping_ends_a_question_to_a_peer_that_does_not_answer(self, start):
         bob = await start('bob')
         alice = await start('alice')
         received: list[str | None] = []
+        del bob.client._run.router._handlers[m.PeerUserInfoRequest.Request]
         bob.client._run.router.register(
             m.PeerUserInfoRequest.Request,
             lambda message, connection: received.append(connection.username),

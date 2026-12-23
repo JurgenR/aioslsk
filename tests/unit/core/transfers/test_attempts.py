@@ -821,7 +821,7 @@ class TestEndsOnce:
         await eventually(lambda: world.ended)
 
         with pytest.raises(StaleTransferError):
-            world.registry._own(attempt)
+            world.registry.own(attempt)
 
 
 class TestAcceptorCancelled:

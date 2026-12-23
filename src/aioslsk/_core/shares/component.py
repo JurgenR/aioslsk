@@ -96,8 +96,9 @@ class SharedDirectories:
             clock,
         )
         self.service.set_rescan_listener(self._scan_changed)
-        self.service.set_update_listener(self._tell)
-        self.scanner.set_status_listener(self._tell)
+        self.service.set_update_listener(self._changed)
+        self._on_change: Callable[[], None] = lambda: None
+        self.scanner.set_status_listener(self._changed)
 
     async def start(self) -> None:
         """Open the index and start the scan of the start
@@ -349,6 +350,16 @@ class SharedDirectories:
         return await run_uninterruptible(None, _why_excluded, target, path)
 
     # What the application is told
+
+    def set_change_listener(self, listener: Callable[[], None]) -> None:
+        """Call ``listener`` when what is shared can be different. It is called
+        often during a scan and does not raise
+        """
+        self._on_change = listener
+
+    def _changed(self) -> None:
+        self._on_change()
+        self._tell()
 
     def _tell(self) -> None:
         """Tell what is different from the last time"""

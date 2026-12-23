@@ -10,7 +10,7 @@ import pytest_asyncio
 
 from aioslsk._core.session import SessionInfo
 from aioslsk._core.transfers.attempts import AttemptOutcome
-from aioslsk._core.transfers.record import TransferRecord
+from aioslsk._core.transfers.record import InvalidTransition, TransferRecord
 from aioslsk._core.transfers.controller import SWEEP_INTERVAL, _Phase
 from aioslsk._core.transfers.destination import DestinationPlanner
 from aioslsk._core.transfers.service import TransferService, to_stored
@@ -56,6 +56,7 @@ class Harness:
         self.clock = clock
         self.scope = scope
         self.policy = RetryPolicy()
+        self.slots = 2
         self.users = FakeUsers()
         self.events: list[Event] = []
         self.store = MemoryStore()
@@ -66,7 +67,7 @@ class Harness:
             self.service,
             MemoryStorage(),
             DestinationPlanner(ConfigView.fixed(DownloadConfig())),
-            ConfigView(lambda: TransferConfig(retry=self.policy)),
+            ConfigView(lambda: TransferConfig(retry=self.policy, upload_slots=self.slots)),
             scope,
             clock,
             users=self.users,
@@ -97,7 +98,7 @@ class Harness:
 
     async def end_try(self, record: TransferRecord, outcome: AttemptOutcome) -> None:
         """A try of the transfer ended as ``outcome`` says"""
-        attempt = SimpleNamespace(transfer=record)
+        attempt = SimpleNamespace(transfer=record, is_upload=False)
         self.controller._run(record).attempt = attempt  # type: ignore[assignment]
         await self.controller._attempt_ended(attempt, outcome)  # type: ignore[arg-type]
 
@@ -716,7 +717,7 @@ class TestOutcomeOfAnOlderTry:
         record = await h.download()
         await h.settle()
         h.controller._move(record, S.CONNECTING)
-        attempt = SimpleNamespace(transfer=record)
+        attempt = SimpleNamespace(transfer=record, is_upload=False)
         h.controller._run(record).attempt = attempt  # type: ignore[assignment]
 
         async with h.service.lock(record):
@@ -745,7 +746,7 @@ class TestOutcomeOfAnOlderTry:
         record = await h.download()
         await h.settle()
         h.controller._move(record, S.CONNECTING)
-        attempt = SimpleNamespace(transfer=record)
+        attempt = SimpleNamespace(transfer=record, is_upload=False)
         h.controller._run(record).attempt = attempt  # type: ignore[assignment]
 
         h.controller._move(record, S.PAUSED)
@@ -945,7 +946,13 @@ class TestAdmissionThatFails:
 
 
 class TestUploads:
-    """The peer asks for an upload, so there is nothing that we ask the peer"""
+    """The peer asks for an upload, so there is nothing that we ask the peer.
+    There are no slots here, see ``test_uploads.py`` for the ones that start
+    """
+
+    @pytest.fixture(autouse=True)
+    def no_slots(self, h: Harness) -> None:
+        h.slots = 0
 
     async def test_a_peer_that_comes_online_is_not_asked(self, h: Harness):
         record = await h.upload()
@@ -957,6 +964,7 @@ class TestUploads:
         assert h.peers.sent == []
         assert h.controller.in_flight() == 0
         assert record.state is S.QUEUED
+        assert record.activity.queue == QueueInfo(QueueLocation.LOCAL, waiting_for=QueueWait.SLOT)
 
     async def test_a_peer_that_goes_away_leaves_the_place_in_our_queue(self, h: Harness):
         record = await h.upload()
@@ -967,16 +975,16 @@ class TestUploads:
         h.online('alice', UserStatus.OFFLINE)
         await h.settle()
 
-        assert record.activity.queue == place
+        assert record.activity.queue == replace(place, waiting_for=QueueWait.PEER_ONLINE)
 
-    async def test_a_resumed_upload_does_not_ask(self, h: Harness):
+    async def test_an_upload_does_not_resume(self, h: Harness):
         h.users.statuses['alice'] = UserStatus.ONLINE
         record = await h.upload(S.PAUSED)
 
-        await h.controller.resume(record)
-        await h.settle()
+        with pytest.raises(InvalidTransition, match='only a download'):
+            await h.controller.resume(record)
 
-        assert record.state is S.QUEUED
+        assert record.state is S.PAUSED
         assert h.peers.sent == []
 
     async def test_an_upload_that_is_queued_again_does_not_ask(self, h: Harness):

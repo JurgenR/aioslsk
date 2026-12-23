@@ -8,22 +8,24 @@ nothing: what the transfer does next is up to whoever it reports to. An
 attempt is never stored: after a restart a transfer that was in progress is
 queued again
 
-The runner keeps the attempts by the user and the ticket that the peer chose
+The runner keeps the downloads by the user and the ticket that the peer chose
 for them. A connection that carries a file is given to the attempt that waits
-for it, and closed when there is none
+for it, and closed when there is none. The ticket of an upload is ours, and we
+make its connection, so nothing that a peer opens is for an upload
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 import enum
 import errno
 import logging
 from typing import Protocol
 
-from ..._model.enums import AttemptStep, TransferFailure
+from ..._model.enums import AttemptStep, TransferDirection, TransferFailure
 from ..._model.errors import PeerError
 from ..._model.storage import DownloadStorage, PartialWriter
 from ..._transport.connection import FileConnection, MessageConnection
@@ -67,7 +69,9 @@ class _Handover:
 
 class OutcomeKind(enum.Enum):
     COMPLETED = 'completed'
-    """The file is in and the transfer is ``COMPLETE``"""
+    """The file is in and the download is ``COMPLETE``, or the file is sent
+    and the upload is still to become it
+    """
     CANCELLED = 'cancelled'
     """Somebody else took care of the transfer: it was aborted, paused or
     removed, or the client stopped
@@ -107,7 +111,8 @@ class TransferAttempt:
 
     transfer: TransferRecord
     ticket: int
-    peer_connection: MessageConnection
+    peer_connection: MessageConnection | None
+    """Where the offer of a download came in"""
     file_connection: asyncio.Future[FileConnection]
     size: int
     task: asyncio.Task[None] | None = None
@@ -115,12 +120,18 @@ class TransferAttempt:
     """How the try ended, set once"""
     released: bool = False
     """The slot and the ticket are given back and the outcome is told"""
-    received: int = 0
-    """Bytes that arrived during this try"""
+    moved: int = 0
+    """Bytes that were received or sent during this try"""
+    speed: float = 0.0
+    """Of an upload that was sent, in bytes per second"""
 
     @property
     def key(self) -> AttemptKey:
         return self.transfer.username, self.ticket
+
+    @property
+    def is_upload(self) -> bool:
+        return self.transfer.direction is TransferDirection.UPLOAD
 
 
 class AttemptHooks(Protocol):
@@ -144,14 +155,21 @@ class AttemptHooks(Protocol):
         """The attempt is over, nothing of it is open and its slot is free"""
 
 
+class Sender(Protocol):
+    """Sends the file of an upload"""
+
+    async def send(self, attempt: TransferAttempt, runner: AttemptRunner) -> AttemptOutcome: ...
+
+
 class AttemptRunner:
     """The attempts that are running, and who they wait for
 
+    :param sender: does the uploads
     :param hooks: told when the file is coming in, asked to finalise it and
         told how every attempt ended
-    :param max_active: the attempts that run at the same time, ``None`` for
+    :param max_active: the downloads that run at the same time, ``None`` for
         no limit. File connections and writers are what it limits
-    :param max_per_user: the same, for the attempts with one peer
+    :param max_per_user: the same, for the downloads from one peer
     """
 
     def __init__(
@@ -162,23 +180,39 @@ class AttemptRunner:
         scope: TaskScope,
         clock: Clock,
         *,
+        sender: Sender | None = None,
         max_active: int | None = None,
         max_per_user: int | None = None,
     ) -> None:
         self._service: TransferService = service
         self._storage: DownloadStorage = storage
         self._hooks: AttemptHooks = hooks
+        self._sender: Sender | None = sender
         self._scope: TaskScope = scope
         self._clock: Clock = clock
         self._attempts: dict[AttemptKey, TransferAttempt] = {}
         self._by_transfer: dict[int, TransferAttempt] = {}
         self._per_user: Counter[str] = Counter()
+        self._uploads: Counter[str] = Counter()
+        """The uploads that hold a slot, by user"""
         self._max_active: int | None = max_active
         self._max_per_user: int | None = max_per_user
         self._closed: bool = False
 
     def __len__(self) -> int:
-        return len(self._attempts)
+        return len(self._by_transfer)
+
+    @property
+    def uploads(self) -> int:
+        """The slots that uploads hold"""
+        return self._uploads.total()
+
+    def transfers(self) -> Iterator[TransferRecord]:
+        """The transfers that have an attempt"""
+        return iter([attempt.transfer for attempt in self._by_transfer.values()])
+
+    def is_uploading(self, username: str) -> bool:
+        return self._uploads[username] > 0
 
     def get(self, record: TransferRecord) -> TransferAttempt | None:
         """The attempt of a transfer, if one is running"""
@@ -192,7 +226,7 @@ class AttemptRunner:
         self._closed = True
 
     def has_room(self, username: str) -> bool:
-        """Whether an attempt with ``username`` may start now. Advice only:
+        """Whether a download from ``username`` may start now. Advice only:
         :meth:`reserve` decides
         """
         if self._closed:
@@ -206,19 +240,24 @@ class AttemptRunner:
     # Starting and stopping
 
     def reserve(
-        self, record: TransferRecord, ticket: int, size: int, connection: MessageConnection
+        self, record: TransferRecord, ticket: int, size: int, connection: MessageConnection | None = None
     ) -> TransferAttempt | None:
         """Reserve the room for an attempt: the ticket of the peer, the slots
         and the one attempt a transfer has. Nothing awaits between this and
         the check of the room, so there is no way for two offers to take the
-        same slot or ticket
+        same slot or ticket. How many uploads run is up to the caller
 
+        :param connection: where the offer of a download came in
         :return: the attempt, ``None`` when the ticket or the transfer is
             taken or there is no room for an attempt. It does not run
             before :meth:`launch`
         """
         key = (record.username, ticket)
-        if not self.has_room(record.username) or key in self._attempts or record.id in self._by_transfer:
+        if self._closed or record.id in self._by_transfer:
+            return None
+
+        is_upload = record.direction is TransferDirection.UPLOAD
+        if not is_upload and (not self.has_room(record.username) or key in self._attempts):
             return None
 
         attempt = TransferAttempt(
@@ -241,7 +280,7 @@ class AttemptRunner:
             and is given back with :meth:`abandon`
         """
         attempt.task = self._scope.spawn(
-            self._run(attempt), name=f'transfers/download/{attempt.transfer.id}', owning=True
+            self._run(attempt), name=f'transfers/{attempt.transfer.direction.value}/{attempt.transfer.id}', owning=True
         )
         attempt.task.add_done_callback(lambda task: self._on_task_done(attempt, task))
 
@@ -263,12 +302,21 @@ class AttemptRunner:
             self._unregister(attempt)
 
     def _register(self, attempt: TransferAttempt) -> None:
-        self._attempts[attempt.key] = attempt
         self._by_transfer[attempt.transfer.id] = attempt
+        if attempt.is_upload:
+            self._uploads[attempt.transfer.username] += 1
+            return
+
+        self._attempts[attempt.key] = attempt
         self._per_user[attempt.transfer.username] += 1
 
     def _unregister(self, attempt: TransferAttempt) -> None:
-        if self._attempts.get(attempt.key) is attempt:
+        if attempt.is_upload:
+            self._uploads[attempt.transfer.username] -= 1
+            if self._uploads[attempt.transfer.username] <= 0:
+                del self._uploads[attempt.transfer.username]
+
+        elif self._attempts.get(attempt.key) is attempt:
             del self._attempts[attempt.key]
             self._per_user[attempt.transfer.username] -= 1
             if self._per_user[attempt.transfer.username] <= 0:
@@ -344,18 +392,18 @@ class AttemptRunner:
         record = attempt.transfer
         outcome = AttemptOutcome.cancelled()
         try:
-            outcome = await self._download(attempt)
+            outcome = await (self._upload(attempt) if attempt.is_upload else self._download(attempt))
 
         except asyncio.CancelledError:
-            outcome = AttemptOutcome.cancelled(progressed=attempt.received > 0)
+            outcome = AttemptOutcome.cancelled(progressed=attempt.moved > 0)
             raise
 
         except StaleTransferError:
-            outcome = AttemptOutcome.cancelled(progressed=attempt.received > 0)
+            outcome = AttemptOutcome.cancelled(progressed=attempt.moved > 0)
 
         except Exception as exc:
-            logger.exception("download of %s from %s failed", record.remote_path, record.username)
-            outcome = AttemptOutcome.failed(TransferFailure.INTERRUPTED, repr(exc), progressed=attempt.received > 0)
+            logger.exception("%s of %s with %s failed", record.direction.value, record.remote_path, record.username)
+            outcome = AttemptOutcome.failed(TransferFailure.INTERRUPTED, repr(exc), progressed=attempt.moved > 0)
             if self._scope.strict:
                 raise
 
@@ -435,12 +483,19 @@ class AttemptRunner:
             if self._scope.strict:
                 raise
 
+    async def _upload(self, attempt: TransferAttempt) -> AttemptOutcome:
+        if self._sender is None:
+            raise RuntimeError("there is nothing that sends files")
+
+        return await self._sender.send(attempt, self)
+
     async def _download(self, attempt: TransferAttempt) -> AttemptOutcome:
         record = attempt.transfer
         size = attempt.size
+        assert attempt.peer_connection is not None
 
         try:
-            self._own(attempt)
+            self.own(attempt)
             self._service.set_size(record, size)
         except ValueError as exc:
             await self._refuse(attempt, REASON_CANCELLED)
@@ -460,7 +515,7 @@ class AttemptRunner:
 
         return await self._receive(attempt, file)
 
-    def _own(self, attempt: TransferAttempt) -> None:
+    def own(self, attempt: TransferAttempt) -> None:
         """What an attempt writes of its transfer is its own only for as long
         as the transfer is the attempt's: after a cancellation the task can
         still run for a while, and must not touch what is not its any more
@@ -470,11 +525,23 @@ class AttemptRunner:
         if self._by_transfer.get(attempt.transfer.id) is not attempt:
             raise StaleTransferError(f"the attempt of transfer {attempt.transfer.id} is over")
 
-    def _step(self, attempt: TransferAttempt, step: AttemptStep) -> None:
-        self._own(attempt)
+    def step(self, attempt: TransferAttempt, step: AttemptStep) -> None:
+        self.own(attempt)
         self._service.set_step(attempt.transfer, step)
 
+    def transferring(self, attempt: TransferAttempt) -> None:
+        """The first byte can move: the transfer is ``TRANSFERRING``"""
+        self.own(attempt)
+        self._hooks.attempt_transferring(attempt)
+
+    def moved(self, attempt: TransferAttempt, count: int) -> None:
+        """Count bytes that were received or sent"""
+        attempt.moved += count
+        if self._by_transfer.get(attempt.transfer.id) is attempt:
+            self._service.add_progress(attempt.transfer, count)
+
     async def _refuse(self, attempt: TransferAttempt, reason: str) -> None:
+        assert attempt.peer_connection is not None
         try:
             await attempt.peer_connection.send(
                 m.PeerTransferReply.Request(ticket=attempt.ticket, allowed=False, reason=reason)
@@ -484,7 +551,7 @@ class AttemptRunner:
 
     async def _await_connection(self, attempt: TransferAttempt) -> FileConnection | None:
         if not attempt.file_connection.done():
-            self._step(attempt, AttemptStep.AWAITING_CONNECTION)
+            self.step(attempt, AttemptStep.AWAITING_CONNECTION)
 
         try:
             async with self._clock.timeout(FILE_CONNECTION_TIMEOUT):
@@ -495,7 +562,7 @@ class AttemptRunner:
     async def _receive(self, attempt: TransferAttempt, file: FileConnection) -> AttemptOutcome:
         record = attempt.transfer
         size = attempt.size
-        self._step(attempt, AttemptStep.EXCHANGING_OFFSET)
+        self.step(attempt, AttemptStep.EXCHANGING_OFFSET)
 
         try:
             writer = await self._open(record, size)
@@ -505,7 +572,7 @@ class AttemptRunner:
         try:
             # The identity of the partial data is on disk before a byte is
             # written to it
-            self._own(attempt)
+            self.own(attempt)
             self._service.set_partial(record, writer.incomplete_path, size, writer.offset)
             await self._service.save_durable(record)
 
@@ -514,22 +581,15 @@ class AttemptRunner:
             except ConnectionLost as exc:
                 return AttemptOutcome.failed(TransferFailure.CONNECTION_FAILED, f"the offset was not sent : {exc}")
 
-            self._own(attempt)
-            self._hooks.attempt_transferring(attempt)
-
-            def progressed(count: int) -> None:
-                attempt.received += count
-                if self._by_transfer.get(record.id) is attempt:
-                    self._service.add_progress(record, count)
-
+            self.transferring(attempt)
             try:
-                await file.receive_into(writer, size - writer.offset, progressed)
+                await file.receive_into(writer, size - writer.offset, lambda count: self.moved(attempt, count))
                 await writer.flush()
             except ConnectionLost as exc:
-                return AttemptOutcome.failed(TransferFailure.INTERRUPTED, str(exc), progressed=attempt.received > 0)
+                return AttemptOutcome.failed(TransferFailure.INTERRUPTED, str(exc), progressed=attempt.moved > 0)
 
         except OSError as exc:
-            return _local_failure(exc, progressed=attempt.received > 0)
+            return _local_failure(exc, progressed=attempt.moved > 0)
 
         finally:
             await run_to_completion(_close(writer))
@@ -537,7 +597,7 @@ class AttemptRunner:
         try:
             await self._hooks.finalise(record)
         except OSError as exc:
-            return _local_failure(exc, progressed=attempt.received > 0)
+            return _local_failure(exc, progressed=attempt.moved > 0)
 
         return AttemptOutcome.completed()
 

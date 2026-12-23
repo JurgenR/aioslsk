@@ -79,6 +79,20 @@ class UploadPermission(enum.Enum):
     PERMITTED_LIST = 3
 
 
+class RejectReason(enum.StrEnum):
+    """Why a file is not sent to a user who asks for it
+
+    The value is what the user is told. These are the texts that the clients
+    on the network know, there are no others
+    """
+
+    FILE_NOT_SHARED = 'File not shared.'
+    BANNED = 'Banned'
+    TOO_MANY_FILES = 'Too many files'
+    TOO_MANY_MEGABYTES = 'Too many megabytes'
+    CANCELLED = 'Cancelled'
+
+
 class RoomRole(enum.Enum):
     """What we are in a room"""
 

@@ -27,7 +27,7 @@ from aioslsk._util.config_view import ConfigView
 from aioslsk._util.tasks import TaskScope
 from aioslsk.protocol import messages as m
 from aioslsk.protocol.codec import Channel
-from tests.unit.core.transfers.helpers import Crash, FaultyOps, MemoryStore
+from tests.unit.core.transfers.helpers import Crash, FakeUsers, FaultyOps, MemoryStore, make_ports
 from tests.unit.transport.helpers import FakeConnection
 from tests.waiting import let_the_loop_run, until_reached
 
@@ -35,17 +35,6 @@ S = TransferState
 INSTALL = 'abc123'
 REMOTE = '@@m\\Artist\\Album\\track.flac'
 DATA = bytes(range(256)) * 8
-
-
-class FakeUsers:
-    def status(self, username: str) -> UserStatus | None:
-        return None  # the server has not said anything, so nothing is asked
-
-    def follow(self, username: str, reason: object) -> None:
-        pass
-
-    def unfollow(self, username: str, reason: object) -> None:
-        pass
 
 
 class FakePeers:
@@ -87,6 +76,7 @@ class Rig:
             FakeUsers(),
             FakePeers(),
             self.requests,
+            make_ports(),
             self.storage,  # type: ignore[arg-type]
         )
 

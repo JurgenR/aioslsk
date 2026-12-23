@@ -58,7 +58,9 @@ RECOVERABLE_COMPLETE: frozenset[TransferState] = frozenset({S.PAUSED, S.FAILED})
 This is not a move of the user: the state only catches up with the disk
 """
 RESTARTABLE: frozenset[TransferState] = frozenset({S.COMPLETE, S.ABORTED})
-"""The states that go back to ``QUEUED`` by starting over, for downloads only"""
+"""The states that go back to ``QUEUED`` by starting over. An upload only does
+that when it is complete and the user asks for the file again
+"""
 ACTIVE: frozenset[TransferState] = frozenset({S.CONNECTING, S.TRANSFERRING})
 FINISHED: frozenset[TransferState] = frozenset({S.COMPLETE, S.FAILED, S.ABORTED})
 
@@ -202,8 +204,8 @@ def transition(
     if to not in TRANSITIONS[previous] and not caught_up:
         raise InvalidTransition(record, to)
 
-    if previous in RESTARTABLE and data.direction is not TransferDirection.DOWNLOAD:
-        raise InvalidTransition(record, to, "only a download can start over")
+    if previous is S.ABORTED and data.direction is TransferDirection.UPLOAD:
+        raise InvalidTransition(record, to, "an upload that was aborted does not start over")
 
     if (to is S.FAILED) != (failure is not None):
         raise ValueError("a failure is given when the transfer goes to FAILED, and only then")
@@ -246,14 +248,17 @@ def transition(
 def _start_over(record: TransferRecord) -> None:
     """Forget what the previous run left: the data of a restart is new"""
     data = record.data
-    data.size = None
     data.started_at = None
     data.failure = None
     data.retry = RetryInfo(attempts=0)
     data.incomplete_path = None
     data.partial_size = None
     data.finalisation = None
-    data.local_path = None
+    if data.direction is TransferDirection.DOWNLOAD:
+        # Of an upload these are of the shared file, which is ours
+        data.size = None
+        data.local_path = None
+
     record.activity.bytes_transferred = 0
 
 

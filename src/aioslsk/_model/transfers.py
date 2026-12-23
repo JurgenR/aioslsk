@@ -18,6 +18,7 @@ __all__ = [
     'QueueInfo',
     'RetryInfo',
     'TransferSnapshot',
+    'TransferStats',
 ]
 
 
@@ -85,3 +86,22 @@ class TransferSnapshot:
     """The step of the try in progress, while ``CONNECTING`` or
     ``TRANSFERRING``
     """
+
+
+@dataclass(frozen=True, slots=True)
+class TransferStats:
+    """What all transfers do together at one moment, speeds are in bytes per
+    second
+
+    :param average_upload_speed: of the uploads that were completed, which is
+        also what others see with our search results
+    :param free_upload_slots: uploads that can start now
+    :param queued_uploads: files of ours that others wait for
+    """
+
+    download_speed: float
+    upload_speed: float
+    average_upload_speed: float
+    upload_slots: int
+    free_upload_slots: int
+    queued_uploads: int

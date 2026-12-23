@@ -51,7 +51,7 @@ from ._model.shares import (
     SharesListing,
     ShareStats,
 )
-from ._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnapshot
+from ._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnapshot, TransferStats
 from ._model.types import SearchId, ShareId, TransferId
 from ._model.users import PeerAddress, UserInfo, UserInterests, UserSnapshot, UserStats, UserStatusInfo
 from .client import Client
@@ -110,6 +110,7 @@ __all__ = [
     'TransferId',
     'TransferSnapshot',
     'TransferState',
+    'TransferStats',
     'Transfers',
     'UploadPermission',
     'UserInfo',

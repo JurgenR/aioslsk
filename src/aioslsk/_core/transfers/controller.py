@@ -14,6 +14,9 @@ asynchronous and was started for a transfer carries a token, and a result
 whose token is not the current one is ignored: a request, a timer or an
 attempt that the transfer has left behind cannot change what it does now
 
+A download waits until its peer offers the file. An upload waits in our own queue
+until it is its turn and there is a slot, and then it is us who offer it
+
 An operation that the application asked for is a task of the scope and not of
 the caller: a caller that goes away does not leave it half done, and stopping
 waits for it
@@ -22,7 +25,7 @@ waits for it
 from __future__ import annotations
 
 import asyncio
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, replace
 import enum
@@ -30,42 +33,50 @@ import itertools
 import logging
 import random
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from typing import Any, Protocol, TypeVar, cast
 
-from ..._model.config import TransferConfig
+from ..._model.config import Config, TransferConfig
 from ..._model.enums import (
     AttemptStep,
     QueueLocation,
     QueueWait,
+    RejectReason,
     TransferDirection,
     TransferFailure,
     TransferState,
     UserStatus,
 )
 from ..._model.errors import ClientStoppedError
+from ..._model.hooks import Reject, UploadPolicy, UploadRequest
 from ..._model.storage import DownloadStorage, RecoveryKind
-from ..._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnapshot
+from ..._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnapshot, TransferStats
+from ..._model.users import UserSnapshot
 from ..._transport.connection import MessageConnection
 from ..._transport.requests import RequestRegistry
 from ..._util.clock import Clock
 from ..._util.config_view import ConfigView
+from ..._util.tickets import TicketGenerator
 from ..._util.tasks import ScopeClosedError, TaskScope
 from ..._util.timers import BackgroundTask, Timer
 from ...protocol import messages as m
 from ..session import SessionInfo
-from ..ask import send_if_connected
+from ..ask import ServerSender, send_if_connected
 from .attempts import REASON_CANCELLED, REASON_COMPLETE, REASON_QUEUED, AttemptOutcome, AttemptRunner, OutcomeKind
 from .attempts import TransferAttempt
 from .destination import DestinationPlanner
 from .finisher import StorageFinisher
+from .notices import RefusalNotices
 from .progress import ProgressReporter
 from .record import ACTIVE, FINISHED, InvalidTransition, TransferRecord
 from .requester import PeerSender, QueueRequester, Users
 from .retry import GivingUp, decide_failure, failure_for_reason, sample_jitter
 from .schedule import Next, SchedulingFacts, decide
 from .service import KEEP, Keep, StaleTransferError, TransferService
+from .upload_queue import UploadQueue
+from .upload_rules import SharedFiles, UploadRules
+from .uploads import FileConnector, UploadSender
 
-__all__ = ['TransferController']
+__all__ = ['TransferController', 'TransferUsers', 'UploadAnswer', 'UploadPorts']
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +91,20 @@ RESUMABLE: frozenset[TransferState] = frozenset({TransferState.PAUSED, TransferS
 PAUSABLE: frozenset[TransferState] = frozenset(
     {TransferState.QUEUED, TransferState.CONNECTING, TransferState.TRANSFERRING}
 )
+
+MAX_QUEUED_UPLOADS: int = 10_000
+"""Files that one user can have waiting whatever the settings say, each of them
+is a row in the database
+"""
+MAX_SPEEDS: int = 50
+"""Uploads that the average speed is taken of, the last ones"""
+MAX_UINT32: int = 2**32 - 1
+
+# What a user is told when an upload fails for good
+FAILURE_REASONS: dict[TransferFailure, str] = {
+    TransferFailure.FILE_NOT_SHARED: RejectReason.FILE_NOT_SHARED,
+    TransferFailure.LOCAL_IO_ERROR: 'File read error.',
+}
 
 # What a peer is told when it is ready to send a file in a state of ours
 REFUSALS: dict[TransferState, str] = {
@@ -118,6 +143,34 @@ class _Runtime:
     """
 
 
+class TransferUsers(Users, Protocol):
+    """What is known of the users"""
+
+    def describe(self, username: str) -> UserSnapshot: ...
+
+    @property
+    def username(self) -> str | None: ...
+
+
+class UploadAnswer(enum.Enum):
+    """What becomes of a request for a file of ours that is not refused"""
+
+    QUEUED = 'queued'
+    BUSY = 'busy'
+    """It is being offered or sent already, there is nothing to say"""
+
+
+@dataclass(frozen=True, slots=True)
+class UploadPorts:
+    """What only the uploads need of the rest of the client"""
+
+    shares: SharedFiles
+    policy: UploadPolicy
+    connector: FileConnector
+    server: ServerSender
+    tickets: TicketGenerator
+
+
 class TransferController:
     """Decides what happens to the transfers, see the module docstring
 
@@ -135,9 +188,10 @@ class TransferController:
         storage: DownloadStorage,
         planner: DestinationPlanner,
         config: ConfigView[TransferConfig],
-        users: Users,
+        users: TransferUsers,
         peers: PeerSender,
         requests: RequestRegistry,
+        uploads: UploadPorts,
         progress: ProgressReporter,
         scope: TaskScope,
         clock: Clock,
@@ -148,17 +202,30 @@ class TransferController:
         max_per_user: int | None = None,
     ) -> None:
         self._service: TransferService = service
-        self._users: Users = users
+        self._users: TransferUsers = users
         self._progress: ProgressReporter = progress
         self._scope: TaskScope = scope
         self._clock: Clock = clock
+        self._config: ConfigView[TransferConfig] = config
         self._retry = config.select(lambda c: c.retry)
+        self._server: ServerSender = uploads.server
+        self._tickets: TicketGenerator = uploads.tickets
+        self._rules: UploadRules = UploadRules(uploads.shares, uploads.policy, users.describe)
+        self.uploads: UploadQueue = UploadQueue(lambda record: self._rules.rank(service.snapshot(record)), clock)
+        self._refusals: RefusalNotices = RefusalNotices(peers, scope)
         self._rng: random.Random = rng if rng is not None else random.Random()
         self.finisher: StorageFinisher = StorageFinisher(
             service, storage, planner, config.select(lambda c: c.download), self
         )
         self.attempts: AttemptRunner = AttemptRunner(
-            service, storage, self, scope, clock, max_active=max_active, max_per_user=max_per_user
+            service,
+            storage,
+            self,
+            scope,
+            clock,
+            sender=UploadSender(service, self._rules.locate, peers, uploads.connector, requests, clock),
+            max_active=max_active,
+            max_per_user=max_per_user,
         )
         self.queue: QueueRequester = QueueRequester(peers, requests, scope, max_requests=max_requests)
 
@@ -174,6 +241,20 @@ class TransferController:
         """The session that is up, work queued for another is dropped"""
         self._fanout: dict[int, tuple[TransferRecord, int, bool]] = {}
         self._draining: asyncio.Task[None] | None = None
+        self._creating: dict[str, list[int]] = {}
+        """The sizes of the uploads that are being stored for the first time,
+        by user
+        """
+        self._asked: set[str] = set()
+        """Who asked for a file in this session: they are there, also when the
+        server did not tell yet
+        """
+        self._uploads_held: bool = False
+        """Starting an upload went wrong here, the sweep tries again"""
+        self._unchecked: bool = False
+        """The shares changed: uploads that wait may not be allowed any more"""
+        self._checking: asyncio.Task[None] | None = None
+        self._speeds: deque[float] = deque(maxlen=MAX_SPEEDS)
         self._sweep: BackgroundTask = BackgroundTask(
             scope, SWEEP_INTERVAL, self._reconcile, name='transfers/sweep', preempt_wait=True
         )
@@ -192,6 +273,9 @@ class TransferController:
         self._stopped = False
         await self.finisher.recover()
         await self.finisher.cleanup()
+        for record in self._service:
+            self._sync_upload(record)
+
         self._progress.start()
 
     async def stop(self) -> None:
@@ -320,7 +404,9 @@ class TransferController:
         """Told once for every transfer that is created, and not for the ones
         that were there or were created by somebody else first
         """
+        self._sync_upload(record)
         self._schedule(record)
+        self._start_uploads()
 
     async def pause(self, record: TransferRecord) -> None:
         """Stop a transfer and keep what was received
@@ -339,16 +425,20 @@ class TransferController:
 
             self._move(record, TransferState.PAUSED)
             await self.attempts.stop(record)
+            self._tell_cancelled(record)
 
     async def resume(self, record: TransferRecord) -> None:
         """Continue a paused or failed transfer from what was received
 
         :raise InvalidTransition: the transfer is complete or aborted, which
-            start over
+            start over, or it is an upload, which the user has to ask for
         """
         await self.owned('resume', self._resume(record))
 
     async def _resume(self, record: TransferRecord) -> None:
+        if record.direction is not TransferDirection.DOWNLOAD:
+            raise InvalidTransition(record, TransferState.QUEUED, "only a download resumes")
+
         async with self._service.lock(record):
             if record.state in PAUSABLE:
                 return
@@ -382,12 +472,25 @@ class TransferController:
 
     async def _abort(self, record: TransferRecord) -> None:
         async with self._service.lock(record):
-            first = record.state is not TransferState.ABORTED
-            if first:
-                self._move(record, TransferState.ABORTED)
+            await self._abort_locked(record)
 
-            await self.attempts.stop(record)
+    async def _abort_locked(self, record: TransferRecord) -> None:
+        previous = record.state
+        first = previous is not TransferState.ABORTED
+        if first:
+            self._move(record, TransferState.ABORTED)
+
+        await self.attempts.stop(record)
+        if record.direction is TransferDirection.DOWNLOAD:
             await self.finisher.discard_aborted(record, force=first)
+
+        elif previous in PAUSABLE:
+            self._tell_cancelled(record)
+
+    def _tell_cancelled(self, record: TransferRecord) -> None:
+        """Whoever waits for an upload does not have to wait any more"""
+        if record.direction is TransferDirection.UPLOAD:
+            self._tell_refused(record, RejectReason.CANCELLED)
 
     async def remove(self, record: TransferRecord) -> None:
         """Forget a transfer. One that is not over is aborted first, a
@@ -401,13 +504,8 @@ class TransferController:
         try:
             async with self._service.lock(record):
                 if record.state is not TransferState.COMPLETE:
-                    first = record.state is not TransferState.ABORTED
-                    if first:
-                        self._move(record, TransferState.ABORTED)
-
-                    await self.attempts.stop(record)
                     # The transfer is not forgotten before its data is gone
-                    await self.finisher.discard_aborted(record, force=first)
+                    await self._abort_locked(record)
 
                 self._service.remove(record)
                 self._removed(record)
@@ -468,6 +566,277 @@ class TransferController:
             waiting.discard(future)
             if not waiting:
                 self._waiting.pop(record.id, None)
+
+    # What users ask of us
+
+    def upload_requested(self, username: str, remote_path: str) -> UploadAnswer | RejectReason:
+        """A user asks for a file of ours, for the first time or again
+
+        :return: what becomes of it, or why it is refused
+        """
+        record = self._service.find(username, remote_path, TransferDirection.UPLOAD)
+        if self._stopped or (record is not None and record.state in ACTIVE):
+            return UploadAnswer.BUSY
+
+        if record is not None and record.state in (TransferState.PAUSED, TransferState.ABORTED):
+            return RejectReason.CANCELLED
+
+        request = self._rules.judge(username, remote_path)
+        if isinstance(request, Reject):
+            if record is not None and record.state is TransferState.QUEUED:
+                self._fail_refused(record, request.reason)
+
+            return request.reason
+
+        self._asked.add(username)
+        if record is not None and record.state is TransferState.QUEUED:
+            self._user_is_there(username)
+            return UploadAnswer.QUEUED
+
+        refusal = self._over_limit(username, request.size)
+        if refusal is not None:
+            return refusal
+
+        if record is None:
+            self._create_upload(request)
+
+        else:
+            self._service.set_upload(record, request.local_path, request.size)
+            self._move(record, TransferState.QUEUED, retry=RetryInfo(attempts=0))
+            self._start_uploads()
+
+        return UploadAnswer.QUEUED
+
+    def _user_is_there(self, username: str) -> None:
+        """The user asks for a file that waits: there is no reason to wait for
+        a delay after a failure
+        """
+        first = self.uploads.first(username)
+        if first is not None and first.data.retry.next_attempt_at is not None:
+            self._service.set_retry(first, replace(first.data.retry, next_attempt_at=None))
+            self._schedule(first)
+
+        self._start_uploads()
+
+    def _over_limit(self, username: str, size: int) -> RejectReason | None:
+        """Whether one more file is too much for a user"""
+        config = self._config()
+        files, waiting = self.uploads.of(username)
+        coming = self._creating.get(username, ())
+        limit = config.max_queued_files_per_user
+        most = MAX_QUEUED_UPLOADS if limit is None else min(limit, MAX_QUEUED_UPLOADS)
+        if files + len(coming) >= most:
+            return RejectReason.TOO_MANY_FILES
+
+        limit = config.max_queued_bytes_per_user
+        if limit is not None and waiting + sum(coming) + size > limit:
+            return RejectReason.TOO_MANY_MEGABYTES
+
+        return None
+
+    def _create_upload(self, request: UploadRequest) -> None:
+        username = request.username
+        try:
+            task = self._scope.spawn(self._add_upload(request), name=f'transfers/upload/{username}', owning=True)
+
+        except ScopeClosedError:
+            return
+
+        self._creating.setdefault(username, []).append(request.size)
+        self._admit_task(task)
+
+        def done(task: asyncio.Task[None]) -> None:
+            coming = self._creating[username]
+            coming.remove(request.size)
+            if not coming:
+                del self._creating[username]
+
+        task.add_done_callback(done)
+
+    async def _add_upload(self, request: UploadRequest) -> None:
+        try:
+            await self._service.add_upload(
+                request.username, request.remote_path, request.local_path, request.size, created=self._created
+            )
+
+        except ScopeClosedError:
+            pass
+
+        except Exception:
+            logger.exception("the upload of %s to %s could not be queued", request.remote_path, request.username)
+            self._refusals.tell(request.username, request.remote_path, RejectReason.CANCELLED)
+
+    def place_of_upload(self, username: str, remote_path: str) -> int | None:
+        """The place in our queue of a file that a user waits for, 1 is next.
+        ``None`` when it does not wait
+        """
+        record = self._service.find(username, remote_path, TransferDirection.UPLOAD)
+        return None if record is None else self.uploads.place(record)
+
+    # The uploads that wait
+
+    def _sync_upload(self, record: TransferRecord) -> None:
+        """Keep the queue of the uploads in line with the state of one"""
+        if record.direction is not TransferDirection.UPLOAD:
+            return
+
+        if record.state is TransferState.QUEUED:
+            self.uploads.add(record)
+
+        elif record.state in ACTIVE:
+            self.uploads.take(record)
+
+        else:
+            self.uploads.forget(record)
+
+    def _can_upload(self, record: TransferRecord) -> bool:
+        """Whether an upload whose turn it is can start. A user gets one file
+        at a time, and waits as a whole after a failure: it is the user who
+        could not be reached
+        """
+        if self.attempts.is_uploading(record.username) or self.attempts.get(record) is not None:
+            return False
+
+        next_at = record.data.retry.next_attempt_at
+        if next_at is not None and next_at.timestamp() > self._clock.time():
+            return False
+
+        status = self._users.status(record.username)
+        return status is not UserStatus.OFFLINE and (status is not None or record.username in self._asked)
+
+    def _start_uploads(self) -> int:
+        """Give the free slots to the uploads whose turn it is
+
+        :return: how many were started
+        """
+        started = 0
+        while (
+            self._online
+            and not self._stopped
+            and not self._uploads_held
+            and self.attempts.uploads < self._config().upload_slots
+        ):
+            record = self.uploads.select(self._can_upload)
+            if record is None:
+                break
+
+            if not self._start_upload(record):
+                # Not again at once: it would go wrong again
+                self._uploads_held = True
+                break
+
+            started += 1
+
+        return started
+
+    def _start_upload(self, record: TransferRecord) -> bool:
+        """Take a slot for an upload and start it, in one step like an offer
+        that is taken
+        """
+        attempt = self.attempts.reserve(record, self._tickets.next(), record.data.size or 0)
+        if attempt is None:
+            return False
+
+        run = self._run(record)
+        try:
+            self.attempts.launch(attempt)
+            run.attempt = attempt
+            self._move(record, TransferState.CONNECTING, step=AttemptStep.NEGOTIATING)
+            return True
+
+        except ScopeClosedError:
+            run.attempt = None
+            self.attempts.abandon(attempt)
+
+        except Exception:
+            logger.exception("the upload of %s to %s could not start", record.remote_path, record.username)
+            run.attempt = None
+            self.attempts.abandon(attempt)
+            self._recover_admission(record)
+
+        return False
+
+    def _fail_refused(self, record: TransferRecord, reason: RejectReason) -> None:
+        """An upload that waits is not allowed any more"""
+        failure = (
+            TransferFailure.FILE_NOT_SHARED
+            if self._rules.locate(record.username, record.remote_path) is None
+            else TransferFailure.BLOCKED
+        )
+        self._move(record, TransferState.FAILED, FailureInfo(failure, None, f"refused : {reason.value}"))
+
+    def _tell_refused(self, record: TransferRecord, reason: RejectReason | str) -> None:
+        if self._online and self._users.status(record.username) is not UserStatus.OFFLINE:
+            self._refusals.tell(record.username, record.remote_path, reason)
+
+    def shares_changed(self) -> None:
+        """What is shared or who may see it can be different: the next sweep
+        looks at the uploads that wait. An upload that starts looks itself
+        """
+        self._unchecked = True
+
+    def config_changed(self, old: Config, new: Config) -> None:
+        self.uploads.invalidate()
+        if old.users != new.users or old.shares != new.shares:
+            self._check_uploads()
+
+        if old.transfers.upload_slots != new.transfers.upload_slots:
+            self._start_uploads()
+
+    def _check_uploads(self) -> None:
+        self._unchecked = True
+        if self._stopped or (self._checking is not None and not self._checking.done()):
+            return
+
+        try:
+            self._checking = self._scope.spawn(self._check_waiting(), name='transfers/check-uploads')
+
+        except ScopeClosedError:
+            pass
+
+    async def _check_waiting(self) -> None:
+        """Refuse the uploads that wait and are not allowed any more"""
+        while self._unchecked:
+            self._unchecked = False
+            for number, record in enumerate(self.uploads, start=1):
+                if number % FANOUT_BATCH == 0:
+                    await self._clock.sleep(0)
+
+                if self._stopped:
+                    return
+
+                if record.removed or record.state is not TransferState.QUEUED:
+                    continue
+
+                request = self._rules.judge(record.username, record.remote_path)
+                if isinstance(request, Reject):
+                    self._fail_refused(record, request.reason)
+                    self._tell_refused(record, request.reason)
+
+    def stats(self) -> TransferStats:
+        """What all transfers do together"""
+        speeds = {TransferDirection.DOWNLOAD: 0.0, TransferDirection.UPLOAD: 0.0}
+        for record in self.attempts.transfers():
+            speeds[record.direction] += record.activity.speed
+
+        slots = self._config().upload_slots
+        return TransferStats(
+            download_speed=speeds[TransferDirection.DOWNLOAD],
+            upload_speed=speeds[TransferDirection.UPLOAD],
+            average_upload_speed=self._average_speed(),
+            upload_slots=slots,
+            free_upload_slots=max(slots - self.attempts.uploads, 0),
+            queued_uploads=len(self.uploads),
+        )
+
+    def _average_speed(self) -> float:
+        if self._speeds:
+            return sum(self._speeds) / len(self._speeds)
+
+        # Nothing was sent since the start: the server knows of the past
+        username = self._users.username
+        stats = None if username is None else self._users.describe(username).stats
+        return 0.0 if stats is None else float(stats.avg_speed)
 
     # What the peers say
 
@@ -616,6 +985,15 @@ class TransferController:
         self._admit_task(task)
 
     async def _attempt_ended(self, attempt: TransferAttempt, outcome: AttemptOutcome) -> None:
+        try:
+            await self._settle_attempt(attempt, outcome)
+
+        finally:
+            # Whatever became of it, an upload gave its slot back
+            if attempt.is_upload:
+                self._start_uploads()
+
+    async def _settle_attempt(self, attempt: TransferAttempt, outcome: AttemptOutcome) -> None:
         record = attempt.transfer
         async with self._service.lock(record):
             run = self._runtime.get(record.id)
@@ -636,6 +1014,20 @@ class TransferController:
                     remote_reason=outcome.remote_reason,
                     progressed=outcome.progressed,
                 )
+
+            elif outcome.kind is OutcomeKind.COMPLETED and attempt.is_upload:
+                self._move(record, TransferState.COMPLETE, retry=RetryInfo(attempts=0))
+                self._report_speed(attempt.speed)
+
+    def _report_speed(self, speed: float) -> None:
+        """The server keeps the average that others see of us"""
+        if speed <= 0:
+            return  # nothing had to be sent, the user had it all
+
+        self._speeds.append(speed)
+        send_if_connected(
+            self._server, m.SendUploadSpeed.Request(min(int(speed), MAX_UINT32)), what="the speed of an upload"
+        )
 
     async def finalise(self, record: TransferRecord) -> None:
         """Put the file of a download in its place and complete the transfer,
@@ -719,6 +1111,7 @@ class TransferController:
         # left: a pause is answered with "Cancelled" and the peer drops the
         # file, and a transfer that comes back is a new request
         self._forget_request(record)
+        self._sync_upload(record)
         try:
             if record.state is TransferState.QUEUED:
                 self._schedule(record)
@@ -734,6 +1127,7 @@ class TransferController:
 
     def _removed(self, record: TransferRecord) -> None:
         self.attempts.cancel(record)
+        self.uploads.forget(record)
         self._forget_request(record)
         self._runtime.pop(record.id, None)
         self._progress.forget(record)
@@ -768,7 +1162,7 @@ class TransferController:
         self._online = True
         self._generation += 1
         self._sweep.start()
-        for record in self._queued():
+        for record in (*self._queued(), *self.uploads):
             self._enqueue(record)
 
     def session_ended(self) -> None:
@@ -779,21 +1173,25 @@ class TransferController:
         self._sweep.cancel()
         self._fanout.clear()
         self.queue.cancel_all()
+        self._asked.clear()
         for record in self._queued():
             self._forget_request(record)
             self._lose_place(record)
 
+        for record in self.uploads:
+            self._forget_request(record)
+
     def user_status_changed(self, username: str, status: UserStatus | None, previous: UserStatus | None) -> None:
         """The status of a followed user changed: the downloads of a user who
-        is online are asked for, the ones of a user who is offline wait. An
-        upload waits in our own queue, which this says nothing about
+        is online are asked for and the uploads to them can start, and all of
+        them wait for a user who is offline
         """
         if self._stopped:
             return
 
-        downloads = [
-            record for record in self._service.unfinished(username) if record.direction is TransferDirection.DOWNLOAD
-        ]
+        self.uploads.invalidate()
+        unfinished = self._service.unfinished(username)
+        downloads = [record for record in unfinished if record.direction is TransferDirection.DOWNLOAD]
         if status is UserStatus.OFFLINE or previous is UserStatus.OFFLINE:
             # A peer drops what it holds for a user who goes away, also for
             # the transfers that are paused: they ask again when they resume
@@ -803,7 +1201,7 @@ class TransferController:
 
         # The failures from before are no reason to wait for a peer that is back
         back = previous is UserStatus.OFFLINE and status is not None and status is not UserStatus.OFFLINE
-        for record in downloads:
+        for record in unfinished:
             if record.state is TransferState.QUEUED:
                 self._enqueue(record, clear_delay=back)
 
@@ -849,6 +1247,7 @@ class TransferController:
 
                 self._schedule(record)
 
+            self._start_uploads()
             await self._clock.sleep(0)
 
     def _is_back(self, username: str) -> bool:
@@ -870,23 +1269,25 @@ class TransferController:
     # Deciding what a queued transfer does
 
     def _schedule(self, record: TransferRecord) -> None:
-        """Decide what a queued download does now: ask, wait for a time, or
-        wait for the peer. The peer asks for an upload, so there is nothing to
-        ask for one
+        """Decide what a queued transfer does now: ask, wait for a time, or
+        wait for the peer. The peer asks for an upload, which then waits for
+        a slot: whoever calls this also gives out the slots
         """
-        if record.direction is not TransferDirection.DOWNLOAD:
-            return
-
         if self._stopped or record.removed or record.state is not TransferState.QUEUED:
             return
 
         run = self._run(record)
+        is_upload = record.direction is TransferDirection.UPLOAD
+        status = self._users.status(record.username)
+        if is_upload and status is None and record.username in self._asked:
+            status = UserStatus.ONLINE
+
         next_at = record.data.retry.next_attempt_at
         decision = decide(
             SchedulingFacts(
                 session=self._online,
                 requested=run.phase is not _Phase.NONE,
-                status=self._users.status(record.username),
+                status=status,
                 retry_at=None if next_at is None else next_at.timestamp(),
                 now=self._clock.time(),
             )
@@ -901,7 +1302,10 @@ class TransferController:
 
         elif decision.next is Next.ASK:
             self._stop_timer(run)
-            self._ask(record, run)
+            if is_upload:
+                self._waiting_for(record, QueueWait.SLOT)
+            else:
+                self._ask(record, run)
 
     def _waiting_for(self, record: TransferRecord, waiting_for: QueueWait) -> None:
         queue = record.activity.queue or QueueInfo(QueueLocation.REMOTE)
@@ -938,6 +1342,7 @@ class TransferController:
 
         self._service.set_retry(record, replace(record.data.retry, next_attempt_at=None))
         self._schedule(record)
+        self._start_uploads()
 
     def _ask(self, record: TransferRecord, run: _Runtime) -> None:
         run.request = next(self._tokens)
@@ -1005,6 +1410,9 @@ class TransferController:
         try:
             if isinstance(decision, GivingUp):
                 self._move(record, TransferState.FAILED, decision.failure)
+                reason = FAILURE_REASONS.get(failure)
+                if record.direction is TransferDirection.UPLOAD and remote_reason is None and reason is not None:
+                    self._tell_refused(record, reason)
 
             elif record.state in ACTIVE:
                 self._move(record, TransferState.QUEUED, retry=decision.retry)
@@ -1038,3 +1446,11 @@ class TransferController:
 
             logger.warning("transfer %d was waiting and no trigger was set, starting it", record.id)
             self._schedule(record)
+
+        if self._unchecked:
+            self._check_uploads()
+
+        held, self._uploads_held = self._uploads_held, False
+        started = self._start_uploads()
+        if started and not held:
+            logger.warning("%d uploads were waiting while there were free slots, started them", started)

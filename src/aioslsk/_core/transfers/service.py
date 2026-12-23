@@ -283,14 +283,8 @@ class TransferService:
         :param created: told once when the download was created, and not when
             it exists already or another caller created it first
         """
-        key: TransferKey = (username, remote_path, TransferDirection.DOWNLOAD)
-        existing = self._primary(key)
-        if existing is not None:
-            return existing
-
-        creating = self._creating.get(key)
-        if creating is None:
-            data = TransferData(
+        return await self._add(
+            TransferData(
                 id=TransferId(0),
                 direction=TransferDirection.DOWNLOAD,
                 username=username,
@@ -300,7 +294,45 @@ class TransferService:
                 directory_override=directory_override,
                 filename_override=filename_override,
                 layout_dir=layout_dir,
-            )
+            ),
+            created,
+        )
+
+    async def add_upload(
+        self,
+        username: str,
+        remote_path: str,
+        local_path: Path,
+        size: int,
+        *,
+        created: Callable[[TransferRecord], None] | None = None,
+    ) -> TransferRecord:
+        """Create an upload, or return the one that exists for this file and
+        this user without changing it
+
+        :param created: see :meth:`add_download`
+        """
+        return await self._add(
+            TransferData(
+                id=TransferId(0),
+                direction=TransferDirection.UPLOAD,
+                username=username,
+                remote_path=remote_path,
+                created_at=self._clock.time(),
+                size=size,
+                local_path=local_path,
+            ),
+            created,
+        )
+
+    async def _add(self, data: TransferData, created: Callable[[TransferRecord], None] | None) -> TransferRecord:
+        key: TransferKey = (data.username, data.remote_path, data.direction)
+        existing = self._primary(key)
+        if existing is not None:
+            return existing
+
+        creating = self._creating.get(key)
+        if creating is None:
             record = TransferRecord(data)
             creating = asyncio.get_running_loop().create_future()
             creating.add_done_callback(_retrieved)
@@ -309,7 +341,7 @@ class TransferService:
             # it, and a caller that goes away does not stop it
             try:
                 task = self._scope.spawn(
-                    self._create(key, record, creating, created), name=f'transfers/create/{username}', owning=True
+                    self._create(key, record, creating, created), name=f'transfers/create/{data.username}', owning=True
                 )
             except BaseException as exc:
                 self._settle(key, creating, error=exc)
@@ -482,7 +514,7 @@ class TransferService:
         self._publish(TransferStateChanged(self.snapshot(record), previous))
 
     def set_size(self, record: TransferRecord, size: int) -> None:
-        """Set the size that the peer announced
+        """Set the size that the peer announced, or the one of our file
 
         :raise ValueError: the size is not one that can be stored. The record
             is left as it was
@@ -509,8 +541,21 @@ class TransferService:
         record.data.partial_size = size
         record.activity.bytes_transferred = received
 
+    def set_upload(self, record: TransferRecord, local_path: Path, size: int) -> None:
+        """Set the shared file that an upload is of, as it is now. Stored with
+        the next change of the state
+        """
+        self._require_owned(record)
+        record.data.local_path = local_path
+        self.set_size(record, size)
+
+    def set_transferred(self, record: TransferRecord, count: int) -> None:
+        """Set how much of the file the peer has. Not stored"""
+        self._require_owned(record)
+        record.activity.bytes_transferred = count
+
     def add_progress(self, record: TransferRecord, count: int) -> None:
-        """Count bytes that were received and written. Not stored"""
+        """Count bytes that were received and written, or sent. Not stored"""
         self._require_owned(record)
         record.activity.bytes_transferred += count
 

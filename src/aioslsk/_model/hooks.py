@@ -5,15 +5,23 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
+from .enums import RejectReason
 from .paths import StrPath
 from .shares import AudioAttributes
+from .transfers import TransferSnapshot
+from .users import UserSnapshot
 
 __all__ = [
+    'Allow',
     'AttributeExtractor',
     'Destination',
     'DestinationPolicy',
     'DestinationRequest',
+    'Reject',
+    'UploadPolicy',
+    'UploadRequest',
 ]
 
 
@@ -54,3 +62,49 @@ called in a thread
 When it raises the file is shared without attributes. It can have a ``version``,
 a ``str``: when that is another than the last time, all files are read again
 """
+
+
+@dataclass(frozen=True, slots=True)
+class UploadRequest:
+    """A file that a user asks for and has access to
+
+    :param size: in bytes, when it was scanned
+    """
+
+    username: str
+    remote_path: str
+    local_path: Path
+    size: int
+
+
+@dataclass(frozen=True, slots=True)
+class Allow:
+    """The user can have the file"""
+
+
+@dataclass(frozen=True, slots=True)
+class Reject:
+    """The user cannot have the file, and is told why"""
+
+    reason: RejectReason = RejectReason.FILE_NOT_SHARED
+
+
+class UploadPolicy(Protocol):
+    """Decides who gets our files, and who gets them first
+
+    Both methods are called on the event loop, for every request and every time
+    that an upload can start, so they have to be fast. The status and the
+    statistics of a user are ``None`` as long as the server has not told them,
+    which is common for somebody who asks for the first time
+    """
+
+    def allow(self, request: UploadRequest, user: UserSnapshot) -> Allow | Reject:
+        """Whether the user can have a file. It is asked again for the files
+        that wait, when the shares or the blocked users change. The user is
+        refused when it raises
+        """
+
+    def rank(self, upload: TransferSnapshot, user: UserSnapshot) -> int:
+        """The highest goes first, and with the same rank whoever waits the
+        longest. It is asked for the first upload of every user that waits
+        """

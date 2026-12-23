@@ -1,0 +1,93 @@
+"""Who may have which of our files, and who goes first"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+import logging
+from pathlib import Path
+from typing import Protocol
+
+from ..._model.enums import BlockFlag, RejectReason, UserStatus
+from ..._model.hooks import Allow, Reject, UploadPolicy, UploadRequest
+from ..._model.transfers import TransferSnapshot
+from ..._model.users import UserSnapshot
+from ..shares.service import LocatedFile
+
+__all__ = ['DefaultUploadPolicy', 'SharedFiles', 'UploadRules']
+
+logger = logging.getLogger(__name__)
+
+RANK_PRIVILEGED: int = 100
+RANK_FRIEND: int = 5
+RANK_ONLINE: int = 1
+
+
+class SharedFiles(Protocol):
+    def resolve(self, remote_path: str, username: str) -> LocatedFile | None:
+        """The file, ``None`` when it is not shared with the user"""
+
+
+class UploadRules:
+    """The access to the shares and the policy of the application together
+
+    :param describe: tells what is known about a user
+    """
+
+    def __init__(self, shares: SharedFiles, policy: UploadPolicy, describe: Callable[[str], UserSnapshot]) -> None:
+        self._shares: SharedFiles = shares
+        self._policy: UploadPolicy = policy
+        self._describe: Callable[[str], UserSnapshot] = describe
+
+    def locate(self, username: str, remote_path: str) -> Path | None:
+        """Where a file is that the user has access to"""
+        found = self._shares.resolve(remote_path, username)
+        return None if found is None else found.local_path
+
+    def judge(self, username: str, remote_path: str) -> UploadRequest | Reject:
+        """What the user asks for, or why it is refused. The policy is not
+        asked about a file that the user has no access to
+        """
+        found = self._shares.resolve(remote_path, username)
+        if found is None:
+            return Reject(RejectReason.FILE_NOT_SHARED)
+
+        request = UploadRequest(username, remote_path, found.local_path, found.file.size)
+        try:
+            answer = self._policy.allow(request, self._describe(username))
+
+        except Exception:
+            logger.exception("the upload policy failed for %s, refusing %s", username, remote_path)
+            return Reject(RejectReason.FILE_NOT_SHARED)
+
+        return answer if isinstance(answer, Reject) else request
+
+    def rank(self, upload: TransferSnapshot) -> int:
+        try:
+            return self._policy.rank(upload, self._describe(upload.username))
+
+        except Exception:
+            logger.exception("the upload policy could not rank an upload to %s", upload.username)
+            return 0
+
+
+class DefaultUploadPolicy:
+    """Everybody who is not blocked can have what they have access to. Users
+    with privileges go first, then friends, then who is known to be online
+    """
+
+    def allow(self, request: UploadRequest, user: UserSnapshot) -> Allow | Reject:
+        # Somebody who is blocked is not told that they are
+        return Reject(RejectReason.FILE_NOT_SHARED) if BlockFlag.UPLOADS in user.blocked else Allow()
+
+    def rank(self, upload: TransferSnapshot, user: UserSnapshot) -> int:
+        rank = 0
+        if user.privileged:
+            rank += RANK_PRIVILEGED
+
+        if user.friend:
+            rank += RANK_FRIEND
+
+        if user.status in (UserStatus.ONLINE, UserStatus.AWAY):
+            rank += RANK_ONLINE
+
+        return rank
