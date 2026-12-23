@@ -10,6 +10,7 @@ import pytest
 from aioslsk._core.shares import source
 from aioslsk._core.shares.scanner import ScanTarget
 from aioslsk._core.shares.source import NotSharedError, open_shared, why_excluded
+from aioslsk._core.shares.walk import walk
 from aioslsk._model.config import ExcludeRules
 
 DATA = b'the contents'
@@ -184,6 +185,43 @@ def test_a_folder_that_is_gone_after_the_file_is_opened(share: Path, monkeypatch
         open_shared(target, share / 'folder' / 'song')
 
     assert why_excluded(target, share / 'folder' / 'song') is None
+
+
+@pytest.mark.parametrize('kind', ['excluded', 'shared', 'neither'])
+def test_a_link_behind_another_one(share: Path, tmp_path: Path, kind: str):
+    """A scan, an upload and what the application is told have to agree on
+    what is between the two links
+    """
+    between, other = tmp_path / 'between', tmp_path / 'other'
+    between.mkdir()
+    other.mkdir()
+    (other / 'song').write_bytes(DATA)
+    link(between / 'second', other)
+    link(share / 'first', between)
+    target = ScanTarget(
+        1,
+        share,
+        (),
+        ExcludeRules(paths=(between,) if kind == 'excluded' else ()),
+        True,
+        frozenset({between} if kind == 'shared' else ()),
+        None,
+    )
+    path = share / 'first' / 'second' / 'song'
+
+    folders = walk(share, target.others, target.exclusions(), follow_symlinks=True, stopped=lambda: False)
+    scanned = {file.name for folder in folders for file in folder.files if folder.folder.startswith('first')}
+
+    if kind == 'neither':
+        assert scanned == {'song'}
+        assert why_excluded(target, path) is None
+        open_shared(target, path).close()
+        return
+
+    assert scanned == set()
+    assert why_excluded(target, path) is not None
+    with pytest.raises(NotSharedError):
+        open_shared(target, path)
 
 
 class TestWhyExcluded:

@@ -127,8 +127,10 @@ class UploadSender:
             return AttemptOutcome.failed(TransferFailure.LOCAL_IO_ERROR, str(exc))
 
         try:
-            source = _Source(file, os.fstat(file.fileno()))
+            info = os.fstat(file.fileno())
+            source = _Source(file, info)
             runner.own(attempt)
+            attempt.source = info
             attempt.size = source.size
             self._service.set_upload(record, request.local_path, source.size)
             return await self._offer_and_send(attempt, runner, source)
@@ -165,7 +167,9 @@ class UploadSender:
         # The user took their time, this is the last moment before the contents
         try:
             await source.seek(offset)
-            await self._rules.check(record.username, record.remote_path)
+            assert attempt.source is not None
+            if not await self._rules.check(record.username, record.remote_path, attempt.source):
+                return AttemptOutcome.failed(TransferFailure.INTERRUPTED, "the file was replaced after it was offered")
 
         except (NotSharedError, FileNotFoundError) as exc:
             return AttemptOutcome.failed(TransferFailure.FILE_NOT_SHARED, str(exc))

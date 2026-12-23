@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import logging
+import os
 from typing import BinaryIO, Protocol
 
 from ..._model.enums import BlockFlag, RejectReason, UserStatus
@@ -63,15 +64,22 @@ class UploadRules:
 
         return await self._shares.open_file(found)
 
-    async def check(self, username: str, remote_path: str) -> None:
+    async def check(self, username: str, remote_path: str, source: os.stat_result) -> bool:
         """Look on the disk whether the user could still open a file. The rules
         can be stricter than when it was opened, for what a link leads to too
 
+        :param source: the file that was opened before
+        :return: whether that is the file on this place. If not, this says
+            nothing about it
         :raise NotSharedError: it is not shared with them any more
         :raise OSError: it is not there, or cannot be read
         """
         file = await run_to_completion(self.open(username, remote_path), discard=lambda file: file.close())
-        await run_to_completion(run_uninterruptible(None, file.close))
+        try:
+            return os.path.samestat(os.fstat(file.fileno()), source)
+
+        finally:
+            await run_to_completion(run_uninterruptible(None, file.close))
 
     def judge(self, username: str, remote_path: str) -> UploadRequest | Reject:
         """What the user asks for, or why it is refused. The policy is not
