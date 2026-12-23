@@ -7,7 +7,7 @@ until its time is over or it is closed
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from datetime import datetime
 import logging
 from typing import Protocol
@@ -26,11 +26,10 @@ from ..._util.tasks import TaskScope, run_uninterruptible
 from ..._util.tickets import TicketGenerator
 from ..._util.timers import BackgroundTask, Timer
 from ...protocol import messages as m
-from ...protocol.primitives import FileData, MessageDataclass
+from ...protocol.primitives import MessageDataclass
 from ..ask import ServerSender, not_connected, send_if_connected
 from ..session import SessionInfo
-from ..shares.layout import SEPARATOR, extension_of
-from ..shares.metadata import audio_attributes
+from ..remote_files import remote_files
 from .outgoing import OutgoingSearch
 
 __all__ = ['SearchService']
@@ -162,7 +161,9 @@ class SearchService:
         username = connection.username
         if search is not None and username is not None and search.username in (None, username):
             if len(message.results) + len(message.locked_results or ()) <= MAX_FILES_ON_LOOP:
-                self._add(search, username, message, _files(message.results), _files(message.locked_results))
+                self._add(
+                    search, username, message, remote_files(message.results), remote_files(message.locked_results)
+                )
 
             elif not self._scope.closing:
                 self._scope.spawn(self._read(search, username, message), name=f'search-result-{username}')
@@ -173,8 +174,8 @@ class SearchService:
             self._pool.close_if_idle(connection)
 
     async def _read(self, search: OutgoingSearch, username: str, message: m.PeerSearchReply.Request) -> None:
-        files = await run_uninterruptible(None, _files, message.results)
-        locked = await run_uninterruptible(None, _files, message.locked_results)
+        files = await run_uninterruptible(None, remote_files, message.results)
+        locked = await run_uninterruptible(None, remote_files, message.locked_results)
         self._add(search, username, message, files, locked)
 
     def _add(
@@ -223,15 +224,3 @@ class SearchService:
             ticket = self._tickets.next()
             if send_if_connected(self._link, m.WishlistSearch.Request(ticket, entry.query), what="a wishlist search"):
                 self._keep(OutgoingSearch(SearchId(ticket), entry.query, SearchKind.WISHLIST, self._now()))
-
-
-def _files(files: Sequence[FileData] | None) -> tuple[RemoteFile, ...]:
-    return tuple(
-        RemoteFile(
-            file.filename,
-            file.filesize,
-            extension_of(file.filename.rpartition(SEPARATOR)[2]),
-            audio_attributes({attribute.key: attribute.value for attribute in file.attributes}),
-        )
-        for file in files or ()
-    )

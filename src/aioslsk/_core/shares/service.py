@@ -45,6 +45,7 @@ from ..._util.coalescer import Coalescer
 from ..._util.tasks import TaskScope, run_to_completion, run_uninterruptible
 from ...protocol import messages as m
 from ..ask import ServerSender, send_if_connected
+from ..remote_files import extension_of
 from ..session import SessionInfo
 from .replies import (
     FoundFile,
@@ -58,7 +59,7 @@ from .replies import (
     encode_shares_reply,
 )
 from .scanner import CHECK_FILES, STORE_FILES, ScanTarget, excluded_files
-from .layout import SEPARATOR, SharedRoot, extension_of, local_path, login_name, plan_layout
+from .layout import SEPARATOR, SharedRoot, local_path, login_name, plan_layout
 from .metadata import decode_attributes
 
 __all__ = ['LocatedFile', 'Shares', 'VisibleShares']

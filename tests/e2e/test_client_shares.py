@@ -534,6 +534,45 @@ class TestAnswering:
             await bob.stop()
 
 
+async def test_looking_at_the_shares_of_another_client(make, music: Path, tmp_path: Path):
+    (tmp_path / 'secret').mkdir()
+    (tmp_path / 'secret' / 'hidden').write_text('x')
+    alice = make(
+        SharedDirectoryConfig(music),
+        SharedDirectoryConfig(tmp_path / 'secret', access=ShareAccess.FRIENDS),
+        extractor=lambda path: AudioAttributes(bitrate=320),
+        reveal_locked=True,
+    )
+    await alice.client.start()
+    await alice.idle()
+    config = replace(alice.client.config, credentials=Credentials('bob', 'secret'), data_dir=tmp_path / 'bob')
+    bob = type(alice.client)(replace(config, shares=SharesConfig()))
+    await bob.start()
+    try:
+        listing = await bob.users.browse('alice')
+
+        # The same as alice sees for bob
+        for directory in listing.directories:
+            assert directory == await alice.client.shares.list_directory(directory.directory, as_user='bob')
+            assert directory == await bob.users.get_directory('alice', directory.directory)
+
+        assert [directory.directory for directory in listing.directories] == ['Music', 'Music\\album']
+        assert listing.directories[1].files == (
+            RemoteFile('Music\\album\\song.mp3', 1, 'mp3', AudioAttributes(bitrate=320)),
+        )
+        assert [file.remote_path for directory in listing.locked for file in directory.files] == ['secret\\hidden']
+        assert (await bob.users.get_directory('alice', 'secret')).files == ()
+
+        with pytest.raises(ValueError, match='timeout'):
+            await bob.users.browse('alice', timeout=0)
+
+        await alice.client.users.add_friend('bob')
+        assert (await bob.users.browse('alice')).locked == ()
+
+    finally:
+        await bob.stop()
+
+
 async def test_how_soon_others_see_a_change_when_they_browse(make, music: Path, clock: ManualClock):
     alice = make(SharedDirectoryConfig(music), extractor=lambda path: AudioAttributes(bitrate=320))
     await alice.client.start()

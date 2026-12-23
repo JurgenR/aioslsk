@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from pathlib import Path
 import struct
 
@@ -21,9 +20,9 @@ from mutagen.wavpack import WavPack
 
 from ..._model.shares import AudioAttributes
 from ...protocol.primitives import AttributeKey
+from ..remote_files import audio_attributes
 
 __all__ = [
-    'audio_attributes',
     'decode_attributes',
     'encode_attributes',
     'mutagen_extractor',
@@ -101,18 +100,6 @@ def decode_attributes(data: bytes | None) -> AudioAttributes:
         return AudioAttributes()
 
     return audio_attributes(dict(_ATTRIBUTE.iter_unpack(data[_COUNT.size :])))
-
-
-def audio_attributes(values: Mapping[int, int]) -> AudioAttributes:
-    """The attributes from the numbers that the protocol gives them"""
-    vbr = values.get(AttributeKey.VBR.value)
-    return AudioAttributes(
-        bitrate=values.get(AttributeKey.BITRATE.value),
-        duration=values.get(AttributeKey.DURATION.value),
-        vbr=None if vbr is None else bool(vbr),
-        sample_rate=values.get(AttributeKey.SAMPLE_RATE.value),
-        bit_depth=values.get(AttributeKey.BIT_DEPTH.value),
-    )
 
 
 def _number(info: object, name: str, *, divisor: int = 1) -> int | None:

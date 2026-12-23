@@ -48,6 +48,7 @@ from ._model.shares import (
     SharedDirectorySnapshot,
     SharedFile,
     ShareScanResult,
+    SharesListing,
     ShareStats,
 )
 from ._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnapshot
@@ -99,6 +100,7 @@ __all__ = [
     'SharedDirectorySnapshot',
     'SharedFile',
     'Shares',
+    'SharesListing',
     'SimilarUser',
     'StateReason',
     'StrPath',

@@ -186,7 +186,7 @@ class _ClientRun:
         self.tracker: Tracker = Tracker(self.link, self.requests, users_scope, clock)
         self.users: UserRegistry = UserRegistry(self.tracker, users_config, publish, clock)
         self.user_service: UserService = UserService(
-            self.users, self.link, self.pool, self.requests, publish, users_scope, clock
+            self.users, self.link, self.pool, self.requests, self.tickets, publish, users_scope, clock
         )
         self.shares: SharedDirectories = SharedDirectories(
             SharesIndex(self.database),

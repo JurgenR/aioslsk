@@ -20,6 +20,7 @@ __all__ = [
     'ShareStats',
     'SharedDirectorySnapshot',
     'SharedFile',
+    'SharesListing',
 ]
 
 
@@ -176,6 +177,19 @@ class DirectoryListing:
 
     directory: str
     files: tuple[RemoteFile, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SharesListing:
+    """Everything that a user shares, as far as the user tells us
+
+    :param directories: also the ones that only have other directories in them
+    :param locked: directories that we are told about, but have no access to
+    """
+
+    username: str
+    directories: tuple[DirectoryListing, ...]
+    locked: tuple[DirectoryListing, ...]
 
 
 @dataclass(frozen=True, slots=True)

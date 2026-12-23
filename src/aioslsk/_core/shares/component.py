@@ -37,7 +37,8 @@ from ..._util.clock import Clock, TimerHandle, epoch_to_datetime
 from ..._util.config_view import ConfigView
 from ..._util.tasks import TaskScope, run_uninterruptible
 from ..ask import ServerSender
-from .layout import SharedRoot, extension_of
+from ..remote_files import extension_of
+from .layout import SharedRoot
 from .metadata import decode_attributes
 from .scanner import Scanner, ScanTarget
 from .service import Shares, VisibleShares

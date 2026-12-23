@@ -17,7 +17,8 @@ from ..._store.shares_index import SharesIndex, StoredFile
 from ..._util.tasks import run_uninterruptible
 from ...protocol import messages as m
 from ...protocol.primitives import MessageDataclass
-from .layout import SEPARATOR, extension_of
+from ..remote_files import extension_of
+from .layout import SEPARATOR
 
 __all__ = [
     'FoundFile',
