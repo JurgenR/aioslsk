@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import replace
-import os
 from pathlib import Path
 
 from ..._model.config import Config, DownloadConfig, SearchConfig, SharesConfig, UsersConfig, incomplete_directory
@@ -40,9 +39,9 @@ from ..ask import ServerSender
 from ..remote_files import extension_of
 from .layout import SharedRoot
 from .metadata import decode_attributes
-from .scanner import Scanner, ScanTarget
+from .scanner import Scanner
 from .service import Shares, VisibleShares
-from .walk import is_hidden
+from .source import why_excluded
 
 __all__ = ['SharedDirectories']
 
@@ -347,7 +346,7 @@ class SharedDirectories:
         if target is None:
             return "it is not in a shared directory"
 
-        return await run_uninterruptible(None, _why_excluded, target, path)
+        return await run_uninterruptible(None, why_excluded, target, path)
 
     # What the application is told
 
@@ -387,22 +386,3 @@ class SharedDirectories:
 def _settings(directory: SharedDirectorySnapshot) -> SharedDirectorySnapshot:
     """A directory without what a scan changes"""
     return replace(directory, status=ShareStatus.READY, folders=0, files=0, size=0, last_scan=None, last_error=None)
-
-
-def _why_excluded(target: ScanTarget, path: Path) -> str | None:
-    exclusions = target.exclusions()
-    parts = path.relative_to(target.path).parts
-    for length in range(1, len(parts) + 1):
-        inside = target.path.joinpath(*parts[:length])
-        try:
-            hidden = is_hidden(os.lstat(inside))
-
-        except OSError:
-            # The rules say something about what is not there as well
-            hidden = False
-
-        reason = exclusions.why_entry(parts[:length], inside, hidden=hidden)
-        if reason is not None:
-            return reason
-
-    return None

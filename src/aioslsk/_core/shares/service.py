@@ -61,7 +61,7 @@ from .replies import (
     encode_search_reply,
     encode_shares_reply,
 )
-from .scanner import CHECK_FILES, STORE_FILES, ScanTarget, excluded_files
+from .scanner import STORE_FILES, ScanTarget
 from .exclude import Exclusions
 from .layout import SEPARATOR, SharedRoot, local_path, login_name, plan_layout
 from .metadata import decode_attributes
@@ -70,6 +70,9 @@ from .source import NotSharedError, open_shared
 __all__ = ['LocatedFile', 'Shares', 'VisibleShares']
 
 logger = logging.getLogger(__name__)
+
+CHECK_FILES: int = 2000
+"""Files that are compared with new rules in one go"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,32 +210,26 @@ class Shares:
 
     def scan_targets(self) -> dict[int, ScanTarget]:
         """What a scan has to read, by the id of the share"""
+        roots = {self._ids[root.path]: root for root in self._layout if root.path in self._ids}
+        return {share_id: self._target(share_id, root) for share_id, root in roots.items()}
+
+    def _target(self, share_id: int, root: SharedRoot) -> ScanTarget:
         config = self._config()
-        incomplete = incomplete_directory(self._downloads())
-        paths = {root.path for root in self._layout}
-        targets = {}
-        for root in self._layout:
-            share_id = self._ids.get(root.path)
-            if share_id is None:
-                continue
-
-            # A link can lead to any of the others
-            others = {
-                path
-                for path in paths
-                if path != root.path and (config.follow_symlinks or path.is_relative_to(root.path))
-            }
-            targets[share_id] = ScanTarget(
-                share_id,
-                root.path,
-                tuple(Path(path) for path in root.directory.exclude),
-                config.exclude,
-                config.follow_symlinks,
-                frozenset(others),
-                incomplete,
-            )
-
-        return targets
+        # A link can lead to any of the others
+        others = frozenset(
+            other.path
+            for other in self._layout
+            if other.path != root.path and (config.follow_symlinks or other.path.is_relative_to(root.path))
+        )
+        return ScanTarget(
+            share_id,
+            root.path,
+            tuple(Path(path) for path in root.directory.exclude),
+            config.exclude,
+            config.follow_symlinks,
+            others,
+            incomplete_directory(self._downloads()),
+        )
 
     async def open(self) -> frozenset[int]:
         """Bring the index up to date with the configuration, before anything
@@ -525,10 +522,12 @@ class Shares:
             any more
         :raise OSError: it is not there, or cannot be read
         """
-        target = self.scan_targets().get(located.file.share_id)
-        if target is None or not located.local_path.is_relative_to(target.path):
+        share_id = located.file.share_id
+        root = next((root for root in self._layout if self._ids.get(root.path) == share_id), None)
+        if root is None or not located.local_path.is_relative_to(root.path):
             raise NotSharedError(f"{located.local_path} is not in a shared directory")
 
+        target = self._target(share_id, root)
         return await run_uninterruptible(None, open_shared, target, located.local_path)
 
     def _is_of_another(self, root: SharedRoot, remote_path: str) -> bool:
@@ -542,7 +541,7 @@ class Shares:
         share_id = self._ids[root.path]
         exclusions = self._exclusions.get(share_id)
         if exclusions is None:
-            exclusions = self._exclusions[share_id] = self.scan_targets()[share_id].exclusions(follow=False)
+            exclusions = self._exclusions[share_id] = self._target(share_id, root).exclusions(follow=False)
 
         return exclusions.why(path.relative_to(root.path).parts) is not None
 
@@ -739,6 +738,28 @@ class Shares:
 
 def _remote_file(prefix: str, file: StoredFile) -> RemoteFile:
     return RemoteFile(prefix + file.path, file.size, extension_of(file.name), decode_attributes(file.attributes))
+
+
+def excluded_files(exclusions: Exclusions, directory: Path, files: Collection[StoredFile]) -> list[int]:
+    """The ids of the files that the rules exclude, by where they are
+
+    :param directory: the shared directory that they are in
+    """
+    excluded: list[int] = []
+    # Files of the same folder come together, the folder is looked at once
+    folders: dict[tuple[str, str | None], tuple[str, ...] | None] = {}
+    for file in files:
+        path = local_path(directory, file)
+        key = file.folder, file.local_folder
+        if key not in folders:
+            folder = path.parent.relative_to(directory).parts
+            folders[key] = folder if exclusions.why(folder) is None else None
+
+        parts = folders[key]
+        if parts is None or exclusions.why_entry((*parts, path.name), path) is not None:
+            excluded.append(file.id)
+
+    return excluded
 
 
 def _nested(layout: Collection[SharedRoot]) -> set[tuple[Path, Path]]:

@@ -13,8 +13,7 @@ from aioslsk._core.session import SessionInfo
 from aioslsk._core.shares import service
 from aioslsk._core.shares.exclude import Exclusions
 from aioslsk._core.shares.layout import local_path
-from aioslsk._core.shares.scanner import excluded_files
-from aioslsk._core.shares.service import Shares, VisibleShares
+from aioslsk._core.shares.service import Shares, VisibleShares, excluded_files
 from aioslsk._model.config import (
     Config,
     Credentials,

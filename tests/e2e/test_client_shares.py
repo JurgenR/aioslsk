@@ -12,6 +12,7 @@ import threading
 import pytest
 import pytest_asyncio
 
+from aioslsk._core.shares import scanner
 from aioslsk import (
     AudioAttributes,
     Client,
@@ -461,6 +462,35 @@ class TestScanning:
         assert 'album' in await why(music / 'album' / 'song.mp3')
         assert 'Thumbs.db' in await why(music / 'x' / 'thumbs.db')
         assert 'not in a shared directory' in await why(tmp_path)
+
+    async def test_new_rules_count_before_the_walk(self, make, music: Path, monkeypatch: pytest.MonkeyPatch):
+        alice = make(SharedDirectoryConfig(music))
+        shares = alice.client.shares
+        await alice.client.start()
+        await alice.idle()
+        assert len((await shares.search('song')).files) > 0
+        reached, release = threading.Event(), threading.Event()
+        next_folders = scanner._next_folders
+
+        def blocked(folders):
+            reached.set()
+            assert release.wait(10)
+            return next_folders(folders)
+
+        monkeypatch.setattr(scanner, '_next_folders', blocked)
+        try:
+            config = alice.client.config
+            rules = replace(config.shares.exclude, names=('*song*',))
+            await alice.client.update_config(replace(config, shares=replace(config.shares, exclude=rules)))
+            await eventually(reached.is_set)
+            await alice.client._run.shares.service.updated()
+
+            assert (await shares.search('song')).files == ()
+
+        finally:
+            release.set()
+
+        await alice.idle()
 
 
 class TestAnswering:
