@@ -337,6 +337,15 @@ class AttemptRunner:
         if attempt is not None and attempt.task is not None and not attempt.task.done():
             attempt.task.cancel()
 
+    def drop_connection(self, record: TransferRecord) -> None:
+        """Send nothing more of a file, also not what waits to be sent.
+        Closing a connection sends that first, which takes long when the peer
+        does not read
+        """
+        attempt = self._by_transfer.get(record.id)
+        if attempt is not None and attempt.file_connection.done() and not attempt.file_connection.cancelled():
+            attempt.file_connection.result().drop()
+
     async def stop(self, record: TransferRecord) -> None:
         """Stop the attempt of a transfer and wait until it is over, and what
         it holds is closed

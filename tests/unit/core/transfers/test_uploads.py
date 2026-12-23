@@ -8,6 +8,7 @@ from contextlib import AsyncExitStack
 from dataclasses import replace
 import os
 from pathlib import Path
+import socket
 import struct
 import sys
 
@@ -36,6 +37,7 @@ from aioslsk._model.errors import PeerError
 from aioslsk._model.events import Event
 from aioslsk._model.hooks import Allow, Reject, UploadRequest
 from aioslsk._model.users import UserSnapshot
+from aioslsk._transport.connection import FileConnection
 from aioslsk._transport.requests import RequestRegistry
 from aioslsk._transport.types import PeerKind
 from aioslsk._util.clock import ManualClock
@@ -101,6 +103,7 @@ class Connector:
         self.clock = clock
         self.stack = AsyncExitStack()
         self.ends: list[Streams] = []
+        self.made: list[FileConnection] = []
         self.error: Exception | None = None
 
     async def connect(self, username: str, kind: PeerKind):
@@ -110,8 +113,14 @@ class Connector:
 
         # A test can end while this runs, the sockets are closed in any case
         ours, theirs = await run_to_completion(self.stack.enter_async_context(socket_pair()))
+        for streams in (ours, theirs):
+            # Small, so a test does not depend on how much the system holds
+            for option in (socket.SO_SNDBUF, socket.SO_RCVBUF):
+                streams.writer.get_extra_info('socket').setsockopt(socket.SOL_SOCKET, option, 32_768)
+
         self.ends.append(theirs)
-        return file_connection(ours, self.clock)
+        self.made.append(file_connection(ours, self.clock))
+        return self.made[-1]
 
 
 class Setup:
@@ -406,6 +415,20 @@ class TestPermission:
         end.writer.write(struct.pack('<Q', 0))
         await end.reader.readexactly(100)
         assert record.state is S.TRANSFERRING
+        # They stop reading, until the system takes nothing more of us
+        [connection] = s.connector.made
+        transport = connection._writer.transport
+        sizes: list[int] = []
+
+        def is_stalled() -> bool:
+            size = transport.get_write_buffer_size() if connection._writer._protocol._paused else 0
+            if not size or sizes[-1:] != [size]:
+                sizes.clear()
+
+            sizes.append(size)
+            return len(sizes) > 500
+
+        await eventually(is_stalled)
         s.users.blocked['alice'] = BlockFlag.UPLOADS
 
         base = Config(Credentials('me', 'x'), data_dir=s.root)
@@ -414,6 +437,7 @@ class TestPermission:
         await eventually(lambda: s.controller.attempts.uploads == 0)
 
         assert record.data.failure is not None and record.data.failure.reason is F.BLOCKED
+        assert transport.get_write_buffer_size() == 0
 
 
 class TestTheAnswerToAnOffer:

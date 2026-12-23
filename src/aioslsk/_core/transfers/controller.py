@@ -836,8 +836,9 @@ class TransferController:
             request = self._rules.judge(record.username, record.remote_path)
             if isinstance(request, Reject):
                 self._fail_refused(record, request.reason)
-                await self.attempts.stop(record)
                 self._tell_refused(record, request.reason)
+                self.attempts.drop_connection(record)
+                await self.attempts.stop(record)
 
     def stats(self) -> TransferStats:
         """What all transfers do together"""

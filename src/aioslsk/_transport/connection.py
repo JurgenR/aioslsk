@@ -600,6 +600,10 @@ class FileConnection:
         if not self._writer.is_closing():
             self._writer.close()
 
+    def drop(self) -> None:
+        """Close the connection at once, what is buffered is not sent"""
+        self._writer.transport.abort()
+
     async def close(self, reason: CloseReason = CloseReason.REQUESTED) -> None:
         self.abort()
         await _finish_closing(self, self._writer, self._clock)
