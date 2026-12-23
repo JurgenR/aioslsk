@@ -25,7 +25,7 @@ import errno
 import logging
 from typing import Protocol
 
-from ..._model.enums import AttemptStep, TransferDirection, TransferFailure
+from ..._model.enums import AttemptStep, RejectReason, TransferDirection, TransferFailure
 from ..._model.errors import PeerError
 from ..._model.storage import DownloadStorage, PartialWriter
 from ..._transport.connection import FileConnection, MessageConnection
@@ -89,6 +89,8 @@ class AttemptOutcome:
     message: str = ''
     progressed: bool = False
     """At least one byte moved during the try"""
+    refusal: RejectReason | None = None
+    """The user may not have the file of an upload, and is to be told why"""
 
     @classmethod
     def completed(cls) -> AttemptOutcome:
@@ -103,6 +105,10 @@ class AttemptOutcome:
         cls, failure: TransferFailure, message: str = '', *, remote_reason: str | None = None, progressed: bool = False
     ) -> AttemptOutcome:
         return cls(OutcomeKind.FAILED, failure, remote_reason, message, progressed)
+
+    @classmethod
+    def refused(cls, reason: RejectReason) -> AttemptOutcome:
+        return cls(OutcomeKind.FAILED, refusal=reason)
 
 
 @dataclass(slots=True, eq=False)

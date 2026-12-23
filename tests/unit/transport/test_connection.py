@@ -565,6 +565,24 @@ class TestWholeWrites:
                 await task
             assert info.value.reason is CloseReason.TIMEOUT
 
+    async def test_there_is_an_end_to_what_waits_for_a_large_message(self, conn: MessageConnection):
+        sending = asyncio.ensure_future(conn.send_serialized(self.DATA))
+        await let_the_loop_run()
+        waiting = []
+        with pytest.raises(ConnectionOverloaded):
+            for _ in range(100):
+                task = asyncio.ensure_future(conn.send(PeerPlaceInQueueRequest.Request('x' * 100_000)))
+                waiting.append(task)
+                await let_the_loop_run()
+                if task.done():
+                    await task
+
+        assert 5 < len(waiting) < 20
+        for task in (sending, *waiting):
+            task.cancel()
+
+        await asyncio.gather(sending, *waiting, return_exceptions=True)
+
     async def test_half_a_message_ends_the_connection(self, conn: MessageConnection, writer: WholeWrites):
         sending = asyncio.ensure_future(conn.send_serialized(self.DATA))
         await let_the_loop_run()

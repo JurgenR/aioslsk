@@ -31,6 +31,8 @@ class _Line:
     """The uploads and their sizes, by id"""
     order: list[tuple[int, int]] = field(default_factory=list)
     """A heap of turns and ids, also of uploads that do not wait any more"""
+    ordered: set[tuple[int, int]] = field(default_factory=set)
+    """What is in the heap: an upload that waits again can still be there"""
     size: int = 0
 
 
@@ -71,7 +73,10 @@ class UploadQueue:
         size = record.data.size or 0
         line.waiting[record.id] = (record, size)
         line.size += size
-        heapq.heappush(line.order, (turn, record.id))
+        if (turn, record.id) not in line.ordered:
+            line.ordered.add((turn, record.id))
+            heapq.heappush(line.order, (turn, record.id))
+
         self.invalidate()
 
     def take(self, record: TransferRecord) -> None:
@@ -109,7 +114,7 @@ class UploadQueue:
             if entry is not None and self._turns.get(transfer_id) == turn:
                 return turn, entry[0]
 
-            heapq.heappop(line.order)
+            line.ordered.discard(heapq.heappop(line.order))
 
     def select(self, can_start: Callable[[TransferRecord], bool]) -> TransferRecord | None:
         """The upload that goes next, ``None`` when no user can be served"""

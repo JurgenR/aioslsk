@@ -231,7 +231,12 @@ class MessageConnection:
 
         :raise ConnectionLost: the connection is closed, writing failed, or the
             peer took nothing for the write timeout
+        :raise ConnectionOverloaded: too much waits for a large message to end
         """
+        held = sum(map(len, self._held))
+        if held > self._high_water:
+            raise ConnectionOverloaded(held, self._high_water)
+
         self._write(self._encode(messages))
         waits = self._large.locked()
         async with self._large:

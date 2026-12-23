@@ -35,7 +35,7 @@ from aioslsk._util.config_view import ConfigView
 from aioslsk._util.tasks import TaskScope
 from aioslsk.protocol import messages as m
 from tests.unit.core.wire import Wire
-from tests.waiting import eventually
+from tests.waiting import eventually, let_the_loop_run
 
 INFO = SessionInfo('me', 'hello', '127.0.0.1', None)
 FRIEND = 'alice'
@@ -395,6 +395,115 @@ class TestRescanning:
         await h.settle()
 
         assert asked == [{await h.id_of('/a')}]
+
+
+class TestBeforeTheIndexIsUpToDate:
+    """A change that shares less counts at once, also for what is asked while
+    the index still has the files of before
+    """
+
+    @pytest.fixture
+    def held(self, h: Harness, monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
+        """Nothing is taken out of the index until this is set"""
+        go_on = asyncio.Event()
+        remove_files, remove_folder = h.index.remove_files, h.index.remove_folder
+
+        async def files(*args) -> int | None:
+            await go_on.wait()
+            return await remove_files(*args)
+
+        async def folder(*args) -> None:
+            await go_on.wait()
+            await remove_folder(*args)
+
+        monkeypatch.setattr(h.index, 'remove_files', files)
+        monkeypatch.setattr(h.index, 'remove_folder', folder)
+        return go_on
+
+    async def seen(self, h: Harness) -> int:
+        found = await h.shares.search('mp3', h.shares.visible(STRANGER), 10)
+        return len(found.files) + len(found.locked)
+
+    @pytest.mark.parametrize('kind', ['directory', 'names', 'paths', 'incomplete', 'nested'])
+    async def test_what_is_not_shared_any_more(self, h: Harness, held: asyncio.Event, kind: str):
+        await h.open(shared('/a'))
+        await h.add('/a', 'x\\secret.mp3', 'open.mp3')
+        assert await self.seen(h) == 2
+
+        match kind:
+            case 'directory':
+                h.change(shared('/a', exclude=('/a/x',)))
+
+            case 'names':
+                h.change(shared('/a'), exclude=ExcludeRules(names=('x',)))
+
+            case 'paths':
+                h.change(shared('/a'), exclude=ExcludeRules(paths=('x/*.mp3',)))
+
+            case 'incomplete':
+                h.apply(replace(h.config, transfers=TransferConfig(DownloadConfig(incomplete_directory='/a/x'))))
+
+            case _:
+                h.change(shared('/a'), shared('/a/x', alias='Private', access=ShareAccess.FRIENDS))
+
+        for _ in range(2):
+            assert (h.finds('a\\x\\secret.mp3'), h.finds('a\\open.mp3')) == (False, True)
+            assert await self.seen(h) == 0
+            await let_the_loop_run(200)
+
+        held.set()
+        await h.settle()
+
+        assert (h.finds('a\\x\\secret.mp3'), h.finds('a\\open.mp3')) == (False, True)
+        assert await self.seen(h) == 1
+
+    async def test_a_change_during_the_check(self, h: Harness, held: asyncio.Event):
+        await h.open(shared('/a'))
+        await h.add('/a', 'x\\1.mp3', 'y\\2.mp3', '3.mp3')
+        h.change(shared('/a', exclude=('/a/x',)))
+        await let_the_loop_run(200)
+
+        h.change(shared('/a', exclude=('/a/y',)))
+        assert await self.seen(h) == 0
+        held.set()
+        await h.settle()
+
+        assert not h.finds('a\\y\\2.mp3')
+        assert h.finds('a\\3.mp3')
+
+    async def test_sharing_more_hides_nothing(self, h: Harness, held: asyncio.Event):
+        await h.open(shared('/a', exclude=('/a/x',)))
+        await h.settle()
+        await h.add('/a', '1.mp3')
+
+        h.change(shared('/a'))
+
+        assert await self.seen(h) == 1
+        await h.settle()
+
+    async def test_a_check_that_is_stopped_after_a_part(self, h: Harness, monkeypatch: pytest.MonkeyPatch):
+        await h.open(shared('/a'))
+        await h.add('/a', 'x\\1.mp3', '2.mp3')
+        remove_files, removed, go_on = h.index.remove_files, asyncio.Event(), asyncio.Event()
+
+        async def slow(*args) -> int | None:
+            count = await remove_files(*args)
+            removed.set()
+            await go_on.wait()
+            return count
+
+        monkeypatch.setattr(h.index, 'remove_files', slow)
+        rules = h.shares._rules
+        h.change(shared('/a', exclude=('/a/x',)))
+        await removed.wait()
+        worker = h.shares._worker
+        assert worker is not None
+        worker.cancel()
+        go_on.set()
+        await h.settle()
+
+        assert h.shares._rules == rules + 2
+        assert h.shares.counts_of(await h.id_of('/a')).files == 1
 
 
 class TestNewRules:

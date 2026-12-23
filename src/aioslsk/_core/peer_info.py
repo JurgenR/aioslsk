@@ -7,6 +7,7 @@ of its own. It goes back over the connection that the question came from
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager
 import logging
@@ -28,6 +29,11 @@ from .shares.replies import Reply
 __all__ = ['PeerInfo']
 
 logger = logging.getLogger(__name__)
+
+MAX_WAITING: dict[str, int] = {'shares': 1, 'info': 1, 'directory': 1000}
+"""Questions of one connection that wait for the reply to the one before. The
+answer to the same question is the same, but every directory is another one
+"""
 
 
 class SharesReplies(Protocol):
@@ -61,6 +67,8 @@ class PeerInfo:
         self._shares: SharesReplies = shares
         self._pool: Connections = pool
         self._scope: TaskScope = scope
+        self._waiting: WeakKeyDictionary[MessageConnection, Counter[str]] = WeakKeyDictionary()
+        """The requests that wait for the one before them"""
         self._turns: WeakKeyDictionary[MessageConnection, asyncio.Lock] = WeakKeyDictionary()
         """Held while a question that came over the connection is answered"""
 
@@ -103,7 +111,13 @@ class PeerInfo:
         return Reply(reply.serialize(), lambda: True)
 
     def _answer(self, connection: MessageConnection, what: str, make: Callable[[], Awaitable[Reply | None]]) -> None:
+        waiting = self._waiting.setdefault(connection, Counter())
+        if waiting[what] >= MAX_WAITING[what]:
+            logger.debug("%s asks for the %s again and again, ignoring it", connection.username, what)
+            return
+
         if not self._scope.closing:
+            waiting[what] += 1
             self._scope.spawn(self._reply(connection, what, make), name=f'reply-{what}-{connection.username}')
 
     async def _reply(
@@ -113,7 +127,13 @@ class PeerInfo:
         # One at a time: a peer that asks a lot and reads slowly does not make
         # us keep all the replies
         with self._pool.busy(connection):
-            async with turn:
+            try:
+                await turn.acquire()
+
+            finally:
+                self._waiting[connection][what] -= 1
+
+            try:
                 try:
                     while connection.close_reason is None and (reply := await make()) is not None:
                         if await connection.send_serialized(reply.data, valid=reply.is_current):
@@ -124,3 +144,6 @@ class PeerInfo:
 
                 except StoreError as exc:
                     logger.warning("cannot tell %s about the %s", connection.username, what, exc_info=exc)
+
+            finally:
+                turn.release()

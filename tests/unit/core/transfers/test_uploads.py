@@ -6,8 +6,10 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack
 from dataclasses import replace
+import os
 from pathlib import Path
 import struct
+import sys
 
 import pytest
 import pytest_asyncio
@@ -18,6 +20,7 @@ from aioslsk._core.transfers.controller import SWEEP_INTERVAL, UploadAnswer
 from aioslsk._core.transfers.destination import DestinationPlanner
 from aioslsk._core.transfers.record import TransferRecord
 from aioslsk._core.transfers.service import TransferService
+from aioslsk._core.transfers.upload_rules import DefaultUploadPolicy
 from aioslsk._core.transfers.uploads import CLOSE_TIMEOUT, REPLY_TIMEOUT
 from aioslsk._model.config import Config, Credentials, DownloadConfig, TransferConfig, UsersConfig
 from aioslsk._model.enums import (
@@ -31,6 +34,8 @@ from aioslsk._model.enums import (
 )
 from aioslsk._model.errors import PeerError
 from aioslsk._model.events import Event
+from aioslsk._model.hooks import Allow, Reject, UploadRequest
+from aioslsk._model.users import UserSnapshot
 from aioslsk._transport.requests import RequestRegistry
 from aioslsk._transport.types import PeerKind
 from aioslsk._util.clock import ManualClock
@@ -80,6 +85,15 @@ class Peers(FakePeers):
         return [(username, message) for username, message in self.sent if isinstance(message, kind)]
 
 
+class Policy(DefaultUploadPolicy):
+    """The default one, until a test sets the answer"""
+
+    answer: object = Allow()
+
+    def allow(self, request: UploadRequest, user: UserSnapshot) -> Allow | Reject:
+        return super().allow(request, user) if self.answer == Allow() else self.answer  # type: ignore[return-value]
+
+
 class Connector:
     """Makes the file connections, the other ends are for the test"""
 
@@ -114,6 +128,7 @@ class Setup:
         self.connector = Connector(clock)
         self.shares = FakeShares()
         self.server = FakePeerConnection()
+        self.policy = Policy()
         self.controller = make_controller(
             self.service,
             MemoryStorage(),
@@ -124,7 +139,7 @@ class Setup:
             users=self.users,
             peers=self.peers,
             requests=self.requests,
-            uploads=make_ports(shares=self.shares, connector=self.connector, server=self.server),
+            uploads=make_ports(shares=self.shares, connector=self.connector, server=self.server, policy=self.policy),
         )
 
     def share(self, name: str = 'song.flac', data: bytes = DATA, only_for: set[str] | None = None) -> Path:
@@ -257,6 +272,64 @@ class TestSending:
 
         assert await end.reader.read() == b''
 
+    async def test_a_file_that_is_written_again_with_the_same_size(self, s: Setup):
+        path = s.share()
+        record = await s.upload()
+        end = await s.connected()
+        await end.reader.readexactly(4)
+        path.write_bytes(bytes(len(DATA)))
+        os.utime(path, ns=(1, 1))
+        end.writer.write(struct.pack('<Q', 0))
+
+        await s.waits(record)
+
+        assert await end.reader.read() == b''
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason="an open file cannot be replaced there")
+    async def test_what_is_put_in_the_place_of_the_file_is_not_sent(self, s: Setup):
+        path = s.share()
+        record = await s.upload()
+        end = await s.connected()
+        (s.root / 'secret').write_bytes(bytes(len(DATA)))
+        path.unlink()
+        path.symlink_to(s.root / 'secret')
+
+        assert await s.take() == DATA
+        await eventually(lambda: record.state is S.COMPLETE)
+
+    async def test_a_file_that_changes_while_it_is_sent(self, s: Setup):
+        path = s.share(data=DATA * 2000)
+        record = await s.upload()
+        end = await s.connected()
+        end.writer.write(struct.pack('<Q', 0))
+        await end.reader.readexactly(100)
+
+        os.utime(path, ns=(1, 1))
+
+        assert len(await end.reader.read()) < len(DATA) * 2000
+        await s.waits(record)
+
+    async def test_a_file_that_was_being_opened_is_closed(self, s: Setup, monkeypatch: pytest.MonkeyPatch):
+        s.share()
+        opening, go_on, opened = asyncio.Event(), asyncio.Event(), []
+        open_file = s.shares.open_file
+
+        async def slow(located: object) -> object:
+            opening.set()
+            await go_on.wait()
+            opened.append(await open_file(located))  # type: ignore[arg-type]
+            return opened[0]
+
+        monkeypatch.setattr(s.shares, 'open_file', slow)
+        record = await s.upload()
+        await eventually(opening.is_set)
+        aborting = asyncio.ensure_future(s.controller.abort(record))
+        await let_the_loop_run()
+        go_on.set()
+        await aborting
+
+        assert opened[0].closed
+
     async def test_the_size_is_the_one_of_the_file_now(self, s: Setup):
         path = s.share()
         s.shares.add(SONG, path, 5)
@@ -282,6 +355,65 @@ class TestSending:
         s.connector.error = PeerError('alice', 'cannot connect')
 
         await s.waits(await s.upload())
+
+
+class TestPermission:
+    """Being allowed when asking is not enough, waiting can take hours"""
+
+    async def test_a_user_who_is_blocked_when_a_slot_comes_free(self, s: Setup):
+        s.set(upload_slots=0)
+        s.share()
+        record = await s.upload()
+        s.users.blocked['alice'] = BlockFlag.UPLOADS
+
+        s.set(upload_slots=1)
+        await eventually(lambda: record.state is S.FAILED and s.refusals())
+        await let_the_loop_run()
+
+        assert record.data.failure is not None and record.data.failure.reason is F.BLOCKED
+        assert s.refusals() == [('alice', 'File not shared.')]
+        assert (s.offers(), s.connector.ends, s.controller.attempts.uploads) == (0, [], 0)
+
+    @pytest.mark.parametrize('answer', [Reject(RejectReason.BANNED), None, True])
+    async def test_a_policy_that_changes_its_mind_before_the_contents(self, s: Setup, answer: object):
+        s.share()
+        record = await s.upload()
+        end = await s.connected()
+        await end.reader.readexactly(4)
+        s.policy.answer = answer
+
+        end.writer.write(struct.pack('<Q', 0))
+        await eventually(lambda: record.state is S.FAILED and s.refusals())
+
+        assert await end.reader.read() == b''
+        assert s.refusals() == [('alice', 'Banned' if isinstance(answer, Reject) else 'File not shared.')]
+
+    async def test_a_file_that_is_not_shared_any_more_before_the_contents(self, s: Setup):
+        s.share()
+        record = await s.upload()
+        end = await s.connected()
+        del s.shares.files[SONG]
+        end.writer.write(struct.pack('<Q', 0))
+
+        await eventually(lambda: record.state is S.FAILED)
+
+        assert await end.reader.read() == struct.pack('<I', s.peers.of(m.PeerTransferRequest.Request)[0][1].ticket)
+
+    async def test_a_user_who_is_blocked_while_the_file_is_sent(self, s: Setup):
+        s.share(data=DATA * 2000)
+        record = await s.upload()
+        end = await s.connected()
+        end.writer.write(struct.pack('<Q', 0))
+        await end.reader.readexactly(100)
+        assert record.state is S.TRANSFERRING
+        s.users.blocked['alice'] = BlockFlag.UPLOADS
+
+        base = Config(Credentials('me', 'x'), data_dir=s.root)
+        s.controller.config_changed(base, replace(base, users=UsersConfig(friends=frozenset({'x'}))))
+        await eventually(lambda: record.state is S.FAILED and s.refusals())
+        await eventually(lambda: s.controller.attempts.uploads == 0)
+
+        assert record.data.failure is not None and record.data.failure.reason is F.BLOCKED
 
 
 class TestTheAnswerToAnOffer:
@@ -433,6 +565,25 @@ class TestLimits:
 
         assert answers == [UploadAnswer.QUEUED, UploadAnswer.QUEUED, RejectReason.TOO_MANY_MEGABYTES]
         await eventually(lambda: len(s.controller.uploads) == 2)
+
+    async def test_asking_twice_at_once_is_one_file(self, s: Setup):
+        s.set(upload_slots=0, max_queued_files_per_user=1, max_queued_bytes_per_user=len(DATA))
+        s.share()
+
+        assert (s.ask(), s.ask()) == (UploadAnswer.QUEUED, UploadAnswer.QUEUED)
+        await eventually(lambda: len(s.controller.uploads) == 1)
+        await let_the_loop_run()
+        assert s.controller._creating == {}
+
+    async def test_there_is_a_maximum_for_all_users(self, s: Setup, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(controller_module, 'MAX_ALL_QUEUED_UPLOADS', 2)
+        s.set(upload_slots=0)
+        s.share()
+
+        assert [s.ask(user) for user in ('a', 'b', 'c')][1:] == [UploadAnswer.QUEUED, RejectReason.TOO_MANY_FILES]
+        await eventually(lambda: len(s.controller.uploads) == 2)
+        assert s.ask('c') is RejectReason.TOO_MANY_FILES
+        assert s.ask('a') is UploadAnswer.QUEUED
 
     async def test_there_is_a_maximum_without_a_limit(self, s: Setup, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(controller_module, 'MAX_QUEUED_UPLOADS', 1)

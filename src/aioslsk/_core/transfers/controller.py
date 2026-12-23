@@ -96,6 +96,8 @@ MAX_QUEUED_UPLOADS: int = 10_000
 """Files that one user can have waiting whatever the settings say, each of them
 is a row in the database
 """
+MAX_ALL_QUEUED_UPLOADS: int = 100_000
+"""The same for all users together, whoever they say they are"""
 MAX_SPEEDS: int = 50
 """Uploads that the average speed is taken of, the last ones"""
 MAX_UINT32: int = 2**32 - 1
@@ -223,7 +225,7 @@ class TransferController:
             self,
             scope,
             clock,
-            sender=UploadSender(service, self._rules.locate, peers, uploads.connector, requests, clock),
+            sender=UploadSender(service, self._rules, peers, uploads.connector, requests, clock),
             max_active=max_active,
             max_per_user=max_per_user,
         )
@@ -241,9 +243,9 @@ class TransferController:
         """The session that is up, work queued for another is dropped"""
         self._fanout: dict[int, tuple[TransferRecord, int, bool]] = {}
         self._draining: asyncio.Task[None] | None = None
-        self._creating: dict[str, list[int]] = {}
+        self._creating: dict[str, dict[str, int]] = {}
         """The sizes of the uploads that are being stored for the first time,
-        by user
+        by user and remote path
         """
         self._asked: set[str] = set()
         """Who asked for a file in this session: they are there, also when the
@@ -593,6 +595,9 @@ class TransferController:
             self._user_is_there(username)
             return UploadAnswer.QUEUED
 
+        if remote_path in self._creating.get(username, {}):
+            return UploadAnswer.QUEUED
+
         refusal = self._over_limit(username, request.size)
         if refusal is not None:
             return refusal
@@ -622,14 +627,18 @@ class TransferController:
         """Whether one more file is too much for a user"""
         config = self._config()
         files, waiting = self.uploads.of(username)
-        coming = self._creating.get(username, ())
+        coming = self._creating.get(username, {})
         limit = config.max_queued_files_per_user
         most = MAX_QUEUED_UPLOADS if limit is None else min(limit, MAX_QUEUED_UPLOADS)
         if files + len(coming) >= most:
             return RejectReason.TOO_MANY_FILES
 
+        if len(self.uploads) + sum(map(len, self._creating.values())) >= MAX_ALL_QUEUED_UPLOADS:
+            logger.warning("there are too many uploads waiting, refusing one to %s", username)
+            return RejectReason.TOO_MANY_FILES
+
         limit = config.max_queued_bytes_per_user
-        if limit is not None and waiting + sum(coming) + size > limit:
+        if limit is not None and waiting + sum(coming.values()) + size > limit:
             return RejectReason.TOO_MANY_MEGABYTES
 
         return None
@@ -642,12 +651,12 @@ class TransferController:
         except ScopeClosedError:
             return
 
-        self._creating.setdefault(username, []).append(request.size)
+        self._creating.setdefault(username, {})[request.remote_path] = request.size
         self._admit_task(task)
 
         def done(task: asyncio.Task[None]) -> None:
             coming = self._creating[username]
-            coming.remove(request.size)
+            del coming[request.remote_path]
             if not coming:
                 del self._creating[username]
 
@@ -757,10 +766,10 @@ class TransferController:
         return False
 
     def _fail_refused(self, record: TransferRecord, reason: RejectReason) -> None:
-        """An upload that waits is not allowed any more"""
+        """An upload is not allowed any more"""
         failure = (
             TransferFailure.FILE_NOT_SHARED
-            if self._rules.locate(record.username, record.remote_path) is None
+            if not self._rules.has_access(record.username, record.remote_path)
             else TransferFailure.BLOCKED
         )
         self._move(record, TransferState.FAILED, FailureInfo(failure, None, f"refused : {reason.value}"))
@@ -771,7 +780,7 @@ class TransferController:
 
     def shares_changed(self) -> None:
         """What is shared or who may see it can be different: the next sweep
-        looks at the uploads that wait. An upload that starts looks itself
+        looks at the uploads. An upload that starts looks itself
         """
         self._unchecked = True
 
@@ -795,9 +804,15 @@ class TransferController:
             pass
 
     async def _check_waiting(self) -> None:
-        """Refuse the uploads that wait and are not allowed any more"""
+        """Refuse the uploads that are not allowed any more, also the ones that
+        are being sent
+        """
         while self._unchecked:
             self._unchecked = False
+            for record in tuple(self.attempts.transfers()):
+                if record.direction is TransferDirection.UPLOAD:
+                    await self._check_running(record)
+
             for number, record in enumerate(self.uploads, start=1):
                 if number % FANOUT_BATCH == 0:
                     await self._clock.sleep(0)
@@ -812,6 +827,17 @@ class TransferController:
                 if isinstance(request, Reject):
                     self._fail_refused(record, request.reason)
                     self._tell_refused(record, request.reason)
+
+    async def _check_running(self, record: TransferRecord) -> None:
+        async with self._service.lock(record):
+            if self._stopped or record.removed or record.state not in ACTIVE:
+                return
+
+            request = self._rules.judge(record.username, record.remote_path)
+            if isinstance(request, Reject):
+                self._fail_refused(record, request.reason)
+                await self.attempts.stop(record)
+                self._tell_refused(record, request.reason)
 
     def stats(self) -> TransferStats:
         """What all transfers do together"""
@@ -1006,7 +1032,11 @@ class TransferController:
 
             self._forget_request(record)
 
-            if outcome.kind is OutcomeKind.FAILED and outcome.failure is not None:
+            if outcome.refusal is not None:
+                self._fail_refused(record, outcome.refusal)
+                self._tell_refused(record, outcome.refusal)
+
+            elif outcome.kind is OutcomeKind.FAILED and outcome.failure is not None:
                 self._failed(
                     record,
                     outcome.failure,

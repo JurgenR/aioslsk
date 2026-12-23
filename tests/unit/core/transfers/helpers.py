@@ -8,7 +8,7 @@ import random
 from dataclasses import replace
 from pathlib import Path
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, BinaryIO
 
 from aioslsk._util.fileops import FileOps
 from aioslsk._core.shares.service import LocatedFile
@@ -346,6 +346,10 @@ class FakeShares:
 
         path, size = found
         return LocatedFile(StoredFile(1, 1, '', None, path.name, None, size, 0, None), remote_path, path)
+
+
+    async def open_file(self, located: LocatedFile) -> BinaryIO:
+        return open(located.local_path, 'rb')
 
 
 class NoConnector:

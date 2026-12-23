@@ -89,3 +89,14 @@ async def test_the_places_follow_a_rank_that_nobody_told_about(q: Setup, clock: 
     await clock.advance(MAX_PLACES_AGE + 1)
 
     assert q.places(first, second) == [2, 1]
+
+
+def test_trying_again_does_not_make_the_line_longer(q: Setup):
+    first, _ = q.add('alice'), q.add('alice')
+
+    for _ in range(100):
+        assert q.next() is first
+        q.queue.take(first)
+        q.queue.add(first)
+
+    assert len(q.queue._lines['alice'].order) == 2

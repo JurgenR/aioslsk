@@ -19,9 +19,17 @@ class Exclusions:
     """The rules for one shared directory
 
     :param internal: directories of the library itself, that are never shared
+    :param follow: also look on the disk where the excluded places lead to
     """
 
-    def __init__(self, rules: ExcludeRules, directory: SharedDirectoryConfig, internal: Iterable[Path] = ()) -> None:
+    def __init__(
+        self,
+        rules: ExcludeRules,
+        directory: SharedDirectoryConfig,
+        internal: Iterable[Path] = (),
+        *,
+        follow: bool = True,
+    ) -> None:
         self._dot_is_hidden: bool = rules.hidden and sys.platform != 'win32'
         self._hidden: bool = rules.hidden
         self._names: list[tuple[str, re.Pattern[str]]] = [(name, _pattern(name)) for name in rules.names]
@@ -34,7 +42,9 @@ class Exclusions:
         reasons = [(path, f"it is in {path}, which is excluded") for path in excluded]
         reasons += [(path, "it is in the directory of the incomplete downloads") for path in internal]
         self._places: list[tuple[tuple[str, ...], str]] = [
-            (_parts(place), reason) for path, reason in reasons for place in dict.fromkeys((path, path.resolve()))
+            (_parts(place), reason)
+            for path, reason in reasons
+            for place in dict.fromkeys((path, path.resolve()) if follow else (path,))
         ]
         """Directories and files, also under the path that links lead to"""
 

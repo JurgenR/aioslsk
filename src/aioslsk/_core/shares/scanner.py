@@ -101,15 +101,26 @@ class ScanTarget:
             ]
         )
 
-    @property
-    def excludes(self) -> tuple[object, ...]:
-        """The rules that only need the path of a file"""
-        return self.exclude, self.rules, self.incomplete
+    def is_stricter(self, before: ScanTarget) -> bool:
+        """Whether the path of a file can be excluded now and was not before"""
+        now, then = self.rules, before.rules
+        return (
+            not set(self.exclude) <= set(before.exclude)
+            or not set(now.names) <= set(then.names)
+            or not set(now.paths) <= set(then.paths)
+            or (now.hidden and not then.hidden)
+            or self.incomplete not in (None, before.incomplete)
+        )
 
-    def exclusions(self) -> Exclusions:
-        """The rules, made in a thread because it looks at the disk"""
+    def exclusions(self, *, follow: bool = True) -> Exclusions:
+        """The rules, made in a thread because it looks at the disk
+
+        :param follow: ``False`` does not look at the disk, and leaves out the
+            places that excluded links lead to
+        """
         internal = [] if self.incomplete is None else [self.incomplete]
-        return Exclusions(self.rules, SharedDirectoryConfig(self.path, exclude=self.exclude), internal)
+        directory = SharedDirectoryConfig(self.path, exclude=self.exclude)
+        return Exclusions(self.rules, directory, internal, follow=follow)
 
 
 @dataclass(slots=True)

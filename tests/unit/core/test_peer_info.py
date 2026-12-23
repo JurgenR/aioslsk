@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 
-from aioslsk._core.peer_info import PeerInfo
+from aioslsk._core.peer_info import MAX_WAITING, PeerInfo
 from aioslsk._model.config import UserInfoConfig, UsersConfig
 from aioslsk._model.enums import ShareAccess
 from aioslsk._model.transfers import TransferStats
@@ -129,3 +129,29 @@ async def test_who_we_are(h: Harness, clock: ManualClock, picture: bytes | None)
         await conn.close()
 
     assert reply == m.PeerUserInfoReply.Request('hello', picture is not None, picture, 3, 7, False, 0)
+
+
+async def test_the_same_question_over_and_over(h: Harness, clock: ManualClock, monkeypatch: pytest.MonkeyPatch):
+    await h.open(shared('/Music'))
+    await h.add('/Music', 'song')
+    monkeypatch.setitem(MAX_WAITING, 'directory', 3)
+    info = PeerInfo(h.shares, INFO, lambda: STATS, Pool(), h.scope)
+    async with socket_pair() as (a, b):
+        conn = connection(a, clock, username=FRIEND)
+        await conn._large.acquire()
+        for ticket in range(100):
+            info._on_shares_request(m.PeerSharesRequest.Request(), conn)
+            info._on_directory_request(m.PeerDirectoryContentsRequest.Request(ticket, 'Music'), conn)
+
+        assert info._waiting[conn] == {'shares': 1, 'directory': 3}
+        await let_the_loop_run()
+        info._on_shares_request(m.PeerSharesRequest.Request(), conn)
+        info._on_shares_request(m.PeerSharesRequest.Request(), conn)
+        assert info._waiting[conn] == {'shares': 1, 'directory': 3}
+
+        conn._large.release()
+        for _ in range(5):
+            await next_message(b.reader)
+
+        await h.settle()
+        await conn.close()

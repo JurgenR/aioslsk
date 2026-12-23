@@ -1,20 +1,22 @@
 """One try of an upload: offering a file to a user and sending it
 
-The size is read again for every try and exactly that many bytes are sent: a
-file that was changed since the last scan, or while it is being sent, does not
-become a mix of two on the other side
+The file is opened before it is offered, and that is the file that is sent: what
+is put on its place meanwhile does not matter. Its size is the one of then and
+exactly that many bytes are sent. When the file itself changes, the try ends
+
+A user who has a part of the file from an earlier try only tells how much. There
+is no way to know that it is a part of the file as it is now
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import logging
 import os
-from pathlib import Path
 from typing import BinaryIO, Protocol
 
 from ..._model.enums import AttemptStep, TransferFailure
 from ..._model.errors import PeerError
+from ..._model.hooks import Reject
 from ..._transport.connection import FileConnection
 from ..._transport.connector import PeerConnection
 from ..._transport.errors import ConnectionLost
@@ -23,10 +25,12 @@ from ..._transport.types import PeerKind
 from ..._util.clock import Clock
 from ..._util.tasks import run_to_completion, run_uninterruptible
 from ...protocol import messages as m
+from ..shares.source import NotSharedError
 from .attempts import REASON_QUEUED, AttemptOutcome, TransferAttempt
 from .requester import PeerSender
 from .retry import failure_for_reason
 from .service import TransferService
+from .upload_rules import UploadRules
 
 __all__ = ['FileConnector', 'UploadSender']
 
@@ -56,34 +60,50 @@ class RunningAttempt(Protocol):
 class _Source:
     """A shared file that is being read, in threads"""
 
-    def __init__(self, file: BinaryIO) -> None:
+    def __init__(self, file: BinaryIO, info: os.stat_result) -> None:
         self._file: BinaryIO = file
+        self._modified: int = info.st_mtime_ns
+        self.size: int = info.st_size
+
+    async def seek(self, offset: int) -> None:
+        """
+        :raise EOFError: the file is not the one that was offered any more
+        """
+        await run_uninterruptible(None, self._read, offset, 0)
 
     async def read(self, size: int, /) -> bytes:
-        return await run_uninterruptible(None, self._file.read, size)
+        """
+        :raise EOFError: the file is not the one that was offered any more
+        """
+        return await run_uninterruptible(None, self._read, None, size)
 
-    async def close(self) -> None:
-        await run_uninterruptible(None, self._file.close)
+    def _read(self, offset: int | None, size: int) -> bytes:
+        if offset is not None:
+            self._file.seek(offset)
+
+        data = self._file.read(size)
+        # After reading, so what was read is from before a change
+        info = os.fstat(self._file.fileno())
+        if (info.st_size, info.st_mtime_ns) != (self.size, self._modified):
+            raise EOFError("the file changed after it was offered")
+
+        return data
 
 
 class UploadSender:
-    """Sends files to users
-
-    :param locate: where the file is that a user asked for, ``None`` when it
-        is not shared with them any more
-    """
+    """Sends files to users"""
 
     def __init__(
         self,
         service: TransferService,
-        locate: Callable[[str, str], Path | None],
+        rules: UploadRules,
         peers: PeerSender,
         connector: FileConnector,
         requests: RequestRegistry,
         clock: Clock,
     ) -> None:
         self._service: TransferService = service
-        self._locate: Callable[[str, str], Path | None] = locate
+        self._rules: UploadRules = rules
         self._peers: PeerSender = peers
         self._connector: FileConnector = connector
         self._requests: RequestRegistry = requests
@@ -91,22 +111,35 @@ class UploadSender:
 
     async def send(self, attempt: TransferAttempt, runner: RunningAttempt) -> AttemptOutcome:
         record = attempt.transfer
-        path = self._locate(record.username, record.remote_path)
-        if path is None:
-            return AttemptOutcome.failed(TransferFailure.FILE_NOT_SHARED, "the file is not shared with the user")
+        # It can have waited for hours since the user was allowed to have it
+        request = self._rules.judge(record.username, record.remote_path)
+        if isinstance(request, Reject):
+            return AttemptOutcome.refused(request.reason)
 
+        opening = self._rules.open(record.username, record.remote_path)
         try:
-            attempt.size = await run_uninterruptible(None, os.path.getsize, path)
+            file = await run_to_completion(opening, discard=lambda file: file.close())
 
-        except FileNotFoundError as exc:
+        except (NotSharedError, FileNotFoundError) as exc:
             return AttemptOutcome.failed(TransferFailure.FILE_NOT_SHARED, str(exc))
 
         except OSError as exc:
             return AttemptOutcome.failed(TransferFailure.LOCAL_IO_ERROR, str(exc))
 
-        runner.own(attempt)
-        self._service.set_upload(record, path, attempt.size)
+        try:
+            source = _Source(file, os.fstat(file.fileno()))
+            runner.own(attempt)
+            attempt.size = source.size
+            self._service.set_upload(record, request.local_path, source.size)
+            return await self._offer_and_send(attempt, runner, source)
 
+        finally:
+            await run_to_completion(run_uninterruptible(None, file.close))
+
+    async def _offer_and_send(
+        self, attempt: TransferAttempt, runner: RunningAttempt, source: _Source
+    ) -> AttemptOutcome:
+        record = attempt.transfer
         refusal = await self._offer(attempt)
         if refusal is not None:
             return refusal
@@ -130,19 +163,20 @@ class UploadSender:
             )
 
         try:
-            source = _Source(await run_uninterruptible(None, _open, path, offset, attempt.size))
-
-        except OSError as exc:
-            return AttemptOutcome.failed(TransferFailure.LOCAL_IO_ERROR, str(exc))
+            await source.seek(offset)
 
         except EOFError as exc:
             return AttemptOutcome.failed(TransferFailure.INTERRUPTED, str(exc))
 
-        try:
-            return await self._send_from(attempt, runner, connection, source, offset)
+        except OSError as exc:
+            return AttemptOutcome.failed(TransferFailure.LOCAL_IO_ERROR, str(exc))
 
-        finally:
-            await run_to_completion(source.close())
+        # The user took their time, this is the last moment before the contents
+        request = self._rules.judge(record.username, record.remote_path)
+        if isinstance(request, Reject):
+            return AttemptOutcome.refused(request.reason)
+
+        return await self._send_from(attempt, runner, connection, source, offset)
 
     async def _offer(self, attempt: TransferAttempt) -> AttemptOutcome | None:
         """Tell the user that the file can come, ``None`` when they want it"""
@@ -204,22 +238,3 @@ class UploadSender:
             attempt.speed = attempt.moved / taken
 
         return AttemptOutcome.completed()
-
-
-def _open(path: Path, offset: int, size: int) -> BinaryIO:
-    """
-    :raise EOFError: the file is not the one that was offered any more
-    """
-    file = open(path, 'rb')
-    try:
-        found = os.fstat(file.fileno()).st_size
-        if found != size:
-            raise EOFError(f"the size of the file changed from {size} to {found}")
-
-        file.seek(offset)
-
-    except BaseException:
-        file.close()
-        raise
-
-    return file
