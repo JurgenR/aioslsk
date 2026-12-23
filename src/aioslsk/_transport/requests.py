@@ -23,11 +23,12 @@ import logging
 from types import TracebackType
 from typing import Any, Generic, Self, TypeVar, cast
 
-from .._util.clock import Clock
+from .._util.clock import Clock, SystemClock
 from .._util.waiters import Expectation, KeyedWaiters
 from ..protocol import messages as m
-from ..protocol.codec import Channel
+from ..protocol.codec import Channel, message_class
 from ..protocol.primitives import MessageDataclass
+from .bodies import BodyExpectation, BodyReceiver, BodySink, Skip
 from .connection import MessageConnection
 
 __all__ = [
@@ -71,6 +72,9 @@ KEYS: dict[type[MessageDataclass], tuple[str, ...]] = {
     m.RoomTickerAdded.Response: ('room', 'username', 'ticker'),
     m.TogglePrivateRoomInvites.Response: ('enabled',),
 }
+
+IN_PIECES: frozenset[type[MessageDataclass]] = frozenset({m.PeerSharesReply.Request})
+"""Messages that are large and that nobody handles but who asked for them"""
 
 _Scope = tuple[Hashable, ...]
 _Key = tuple[_Scope, type, Hashable]
@@ -142,13 +146,15 @@ class RequestRegistry:
 
     def __init__(self, clock: Clock | None = None, *, strict: bool = False) -> None:
         self._waiters: KeyedWaiters[_Key, MessageDataclass] = KeyedWaiters(clock, strict=strict)
+        self._clock: Clock = clock if clock is not None else SystemClock()
+        self._bodies: dict[tuple[str, type], BodyExpectation] = {}
         self._predicates: defaultdict[type, list[tuple[Callable[[Any], bool], _Key]]] = defaultdict(list)
         self._unique: itertools.count[int] = itertools.count()
         self._generation: int = 0
 
     def __len__(self) -> int:
         """Number of expectations, which is what has to be empty after a test"""
-        return len(self._waiters)
+        return len(self._waiters) + len(self._bodies)
 
     @property
     def generation(self) -> int:
@@ -183,6 +189,49 @@ class RequestRegistry:
 
         unique: _Key = (scope, msg_type, ('where', next(self._unique)))
         return RequestExpectation(self, self._waiters.expect(unique), (msg_type, where, unique))
+
+    def expect_body(self, msg_type: type[MessageDataclass], *, peer: str, receiver: BodyReceiver) -> BodyExpectation:
+        """Register the wish for a large reply that is taken in pieces, to be
+        used as an ``async with`` block. There is one at a time for a user: the
+        reply does not say what it is the answer to
+
+        :param msg_type: one of :data:`IN_PIECES`
+        """
+        if msg_type not in IN_PIECES:
+            raise ValueError(f"{msg_type.__qualname__} is not received in pieces")
+
+        return BodyExpectation(self, self._clock, msg_type, peer, receiver)
+
+    def body_sink(self, connection: MessageConnection, message_id: int) -> BodySink | None:
+        """Where the body of a message goes that begins to come in
+
+        :return: ``None`` for a message that is read as a whole
+        """
+        msg_type = message_class(connection.kind, message_id)
+        if msg_type is None or msg_type not in IN_PIECES or connection.username is None:
+            return None
+
+        expectation = self._bodies.get((connection.username, msg_type))
+        if expectation is not None:
+            return expectation.begin(connection)
+
+        scope: _Scope = ('peer', connection.username)
+        if any(key[0] == scope and key[1] is msg_type for key in self._waiters.keys()):
+            # Someone wants the message itself
+            return None
+
+        logger.debug("skipping %s of %s, nobody asked for it", msg_type.__qualname__, connection.username)
+        return Skip()
+
+    def _add_body(self, expectation: BodyExpectation) -> None:
+        key = expectation.peer, expectation.msg_type
+        if key in self._bodies:
+            raise RuntimeError(f"{expectation.peer} was already asked for {expectation.msg_type.__qualname__}")
+
+        self._bodies[key] = expectation
+
+    def _remove_body(self, expectation: BodyExpectation) -> None:
+        del self._bodies[expectation.peer, expectation.msg_type]
 
     def resolve(self, message: MessageDataclass, connection: MessageConnection) -> int:
         """Wake everyone who waits for ``message``
@@ -219,7 +268,8 @@ class RequestRegistry:
     def pending_for_peer(self, username: str) -> int:
         """Number of requests that wait for a reply from a peer"""
         scope: _Scope = ('peer', username)
-        return sum(1 for key in self._waiters.keys() if key[0] == scope)
+        waiting = sum(1 for key in self._waiters.keys() if key[0] == scope)
+        return waiting + sum(1 for peer, _ in self._bodies if peer == username)
 
     def fail_peers(self, exc: BaseException) -> int:
         """Fail every expectation of a reply from a peer
@@ -229,7 +279,11 @@ class RequestRegistry:
 
         :return: the number of expectations that were failed
         """
-        return sum(self._waiters.fail(key, exc) for key in self._waiters.keys() if key[0][0] == 'peer')
+        for expectation in self._bodies.values():
+            expectation.fail(exc)
+
+        failed = sum(self._waiters.fail(key, exc) for key in self._waiters.keys() if key[0][0] == 'peer')
+        return failed + len(self._bodies)
 
     def fail_server(self, generation: int, exc: BaseException) -> int:
         """Fail every expectation of a server session, all at once

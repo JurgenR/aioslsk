@@ -26,6 +26,7 @@ from ...protocol.primitives import DirectoryData, MessageDataclass
 from ..ask import REQUEST_TIMEOUT, ServerPort, ask, not_connected
 from ..remote_files import remote_files
 from .registry import FollowReason, UserRegistry, parse_status
+from .share_lists import PeerConnections, ShareLists
 
 __all__ = [
     'UserService',
@@ -41,7 +42,7 @@ NO_ADDRESS: str = '0.0.0.0'
 """What the server says for a user that is not online"""
 
 
-class PeerSender(Protocol):
+class PeerSender(PeerConnections, Protocol):
     async def send(self, username: str, *messages: MessageDataclass) -> None: ...
 
 
@@ -75,7 +76,8 @@ class UserService:
         self._publish: Callable[[Event], None] = publish
         self._clock: Clock = clock
         self._infos: Coalescer[str, UserInfo] = Coalescer(scope)
-        self._shares: Coalescer[tuple[str, float], SharesListing] = Coalescer(scope)
+        self._share_lists: ShareLists = ShareLists(pool, requests)
+        self._shares: Coalescer[tuple[str, float], SharesListing] = Coalescer(scope, cancel_unused=True)
         self._directories: Coalescer[tuple[str, str], DirectoryListing] = Coalescer(scope)
 
     def register_handlers(self, router: Router) -> None:
@@ -166,16 +168,10 @@ class UserService:
     async def browse(self, username: str, timeout: float) -> SharesListing:
         """Everything that the user shares, asked from the user
 
-        :raise PeerError: the user could not be reached
+        :raise PeerError: the user could not be reached, or did not send a
+            complete list
         """
-        return await self._shares.run((username, timeout), lambda: self._ask_shares(username, timeout))
-
-    async def _ask_shares(self, username: str, timeout: float) -> SharesListing:
-        reply = await self._ask_peer(
-            username, m.PeerSharesReply.Request, m.PeerSharesRequest.Request(), timeout=timeout
-        )
-        # There can be a million files in it
-        return await run_uninterruptible(None, to_shares_listing, username, reply)
+        return await self._shares.run((username, timeout), lambda: self._share_lists.browse(username, timeout))
 
     async def get_directory(self, username: str, directory: str) -> DirectoryListing:
         """The files directly in a directory of the user, asked from the user
@@ -257,10 +253,6 @@ def to_user_info(username: str, message: m.PeerUserInfoReply.Request) -> UserInf
         message.has_slots_free,
         permissions,
     )
-
-
-def to_shares_listing(username: str, message: m.PeerSharesReply.Request) -> SharesListing:
-    return SharesListing(username, _listings(message.directories), _listings(message.locked_directories))
 
 
 def _listings(directories: Iterable[DirectoryData] | None) -> tuple[DirectoryListing, ...]:

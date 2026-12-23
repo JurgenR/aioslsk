@@ -203,3 +203,37 @@ async def test_a_request_that_is_started_and_fails_is_no_error_for_the_scope(coa
     await let_the_loop_run()
 
     assert len(coalescer) == 0
+
+
+class TestUnused:
+    async def test_a_request_that_nobody_waits_for_is_stopped(self, scope: TaskScope):
+        coalescer: Coalescer[str, int] = Coalescer(scope, cancel_unused=True)
+        ended: list[int] = []
+        made: list[asyncio.Event] = []
+
+        async def request() -> int:
+            number, event = len(made), asyncio.Event()
+            made.append(event)
+            try:
+                await event.wait()
+                return number
+
+            finally:
+                ended.append(number)
+
+        callers = [asyncio.ensure_future(coalescer.run('a', request)) for _ in range(2)]
+        await let_the_loop_run()
+        callers[0].cancel()
+        await let_the_loop_run()
+        assert ended == []
+
+        callers[1].cancel()
+        await asyncio.wait(callers)
+        # A new one at once, that does not get the end of the one before it
+        again = asyncio.ensure_future(coalescer.run('a', request))
+        await let_the_loop_run()
+        assert ended == [0]
+
+        made[1].set()
+        assert await again == 1
+        assert len(coalescer) == 0

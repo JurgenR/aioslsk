@@ -100,11 +100,17 @@ def _create_keystream(key: bytes, length: int) -> bytes:
 
 def _xor(data: bytes, key: bytes) -> bytes:
     """XOR ``data`` with the repeating stream derived from the ``key``"""
+    return _xor_with(data, _create_keystream(key, min(len(data), _FULL_KEY_SIZE)))
+
+
+def _xor_with(data: bytes, block: bytes) -> bytes:
+    """XOR ``data`` with a block that repeats"""
     length = len(data)
     if length == 0:
         return b''
 
-    keystream = _create_keystream(key, min(length, CHUNK_SIZE))
+    size = min(length, CHUNK_SIZE)
+    keystream = (block * (size // len(block) + 1))[:size]
     if length <= CHUNK_SIZE:
         return (int.from_bytes(data, 'little') ^ int.from_bytes(keystream, 'little')).to_bytes(length, 'little')
 
@@ -126,6 +132,27 @@ def decode(data: bytes) -> bytes:
         raise ValueError("encoded data is too short to contain a key")
 
     return _xor(data[KEY_SIZE:], data[:KEY_SIZE])
+
+
+class PieceDecoder:
+    """De-obfuscates data that comes in pieces of any size
+
+    :param data: the beginning, with the key in the first four bytes. It is
+        not given back
+    """
+
+    def __init__(self, data: bytes) -> None:
+        if len(data) < KEY_SIZE:
+            raise ValueError("encoded data is too short to contain a key")
+
+        self._block: bytes = _create_keystream(data[:KEY_SIZE], _FULL_KEY_SIZE)
+        self._pos: int = len(data) - KEY_SIZE
+
+    def decode(self, data: bytes) -> bytes:
+        # The key repeats, a piece can begin anywhere in it
+        start = self._pos % _FULL_KEY_SIZE
+        self._pos += len(data)
+        return _xor_with(data, self._block[start:] + self._block[:start])
 
 
 def encode(data: bytes, key: bytes | None = None) -> bytes:

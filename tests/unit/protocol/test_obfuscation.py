@@ -1,7 +1,7 @@
 from math import ceil
 import random
 
-from aioslsk.protocol.obfuscation import KEY_SIZE, decode, encode, generate_key, rotate_key
+from aioslsk.protocol.obfuscation import KEY_SIZE, PieceDecoder, decode, encode, generate_key, rotate_key
 
 import pytest
 
@@ -131,3 +131,20 @@ class TestFunctions:
         decode(bytes(data))
 
         assert bytes.fromhex('99abcdef5b32f7b308') == bytes(data)
+
+
+@pytest.mark.parametrize('size', [1, 3, 100, 128, 129, 20_000])
+@pytest.mark.parametrize('begin', [4, 8, 12, 13])
+def test_decoding_in_pieces_is_the_same(size: int, begin: int):
+    data = bytes(range(256)) * 200
+    encoded = encode(data, b'\x01\xfe\x80\x33')
+
+    decoder = PieceDecoder(encoded[:begin])
+    decoded = b''.join(decoder.decode(encoded[pos : pos + size]) for pos in range(begin, len(encoded), size))
+
+    assert decoded == data[begin - 4 :]
+
+
+def test_decoding_in_pieces_needs_the_key():
+    with pytest.raises(ValueError):
+        PieceDecoder(b'abc')

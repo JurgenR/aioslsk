@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 import logging
 
 from .._model.errors import PeerError
@@ -224,6 +225,7 @@ class PeerPool:
             connection.abort()
             return False
 
+        connection.body_sink = partial(self._requests.body_sink, connection)
         self._states[connection] = _State(connection, opened_by_peer)
         self._by_user.setdefault(username, []).append(connection)
         return True

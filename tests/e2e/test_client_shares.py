@@ -26,7 +26,7 @@ from aioslsk import (
     ShareStatus,
 )
 from aioslsk.config import DownloadConfig, NetworkConfig, SharedDirectoryConfig, SharesConfig, TransferConfig
-from aioslsk.errors import ClientStoppedError, ShareError
+from aioslsk.errors import ClientStoppedError, PeerError, ShareError
 from aioslsk.events import (
     ConfigChanged,
     ScanFinished,
@@ -40,6 +40,9 @@ from aioslsk.events import (
     ShareEvent,
 )
 from aioslsk._core.shares.replies import MAX_REPLY_AGE
+from aioslsk._transport.connection import MessageConnection
+from aioslsk._transport.errors import ConnectionLost
+from aioslsk._transport.types import CloseReason
 from aioslsk._util.clock import ManualClock
 from aioslsk.protocol import messages as m
 from tests.e2e.mock.server import MockServer
@@ -601,6 +604,59 @@ async def test_looking_at_the_shares_of_another_client(make, music: Path, tmp_pa
 
     finally:
         await bob.stop()
+
+
+async def test_a_user_that_stops_while_we_look_at_its_shares(make, music: Path, tmp_path: Path, monkeypatch):
+    """The error comes at once, and the next question gets its own answer"""
+    alice = make(SharedDirectoryConfig(music), extractor=lambda path: None)
+    await alice.client.start()
+    await alice.idle()
+    config = replace(alice.client.config, credentials=Credentials('bob', 'secret'), data_dir=tmp_path / 'bob')
+    bob = type(alice.client)(replace(config, shares=SharesConfig()))
+    await bob.start()
+    try:
+        whole = MessageConnection.send_serialized
+
+        async def half(connection: MessageConnection, data: bytes, **options: object) -> bool:
+            connection._writer.write(data[: len(data) // 2])
+            await connection._writer.drain()
+            await connection.close()
+            raise ConnectionLost(CloseReason.REQUESTED)
+
+        monkeypatch.setattr(MessageConnection, 'send_serialized', half)
+        with pytest.raises(PeerError):
+            async with asyncio.timeout(10):
+                await bob.users.browse('alice')
+
+        monkeypatch.setattr(MessageConnection, 'send_serialized', whole)
+        listing = await bob.users.browse('alice')
+        assert [directory.directory for directory in listing.directories] == ['Music', 'Music\\album']
+
+    finally:
+        await bob.stop()
+
+
+async def test_a_client_that_stops_while_it_looks_at_shares(make, music: Path, tmp_path: Path, monkeypatch):
+    alice = make(SharedDirectoryConfig(music), extractor=lambda path: None)
+    await alice.client.start()
+    config = replace(alice.client.config, credentials=Credentials('bob', 'secret'), data_dir=tmp_path / 'bob')
+    bob = type(alice.client)(replace(config, shares=SharesConfig()))
+    await bob.start()
+    asked = asyncio.Event()
+
+    async def nothing(*args: object, **options: object) -> bool:
+        asked.set()
+        await asyncio.Event().wait()
+        return False
+
+    monkeypatch.setattr(MessageConnection, 'send_serialized', nothing)
+    browsing = asyncio.ensure_future(bob.users.browse('alice'))
+    await asyncio.wait_for(asked.wait(), 10)
+
+    await bob.stop()
+
+    with pytest.raises(ClientStoppedError):
+        await browsing
 
 
 async def test_how_soon_others_see_a_change_when_they_browse(make, music: Path, clock: ManualClock):
