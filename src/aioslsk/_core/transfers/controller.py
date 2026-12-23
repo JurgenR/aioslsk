@@ -789,7 +789,7 @@ class TransferController:
         """What is shared or who may see it can be different: the next sweep
         looks at the uploads. An upload that starts looks itself
         """
-        self._unchecked = True
+        self._rules_changed()
 
     def config_changed(self, old: Config, new: Config) -> None:
         self.uploads.invalidate()
@@ -799,8 +799,18 @@ class TransferController:
         if old.transfers.upload_slots != new.transfers.upload_slots:
             self._start_uploads()
 
-    def _check_uploads(self) -> None:
+    def _rules_changed(self) -> None:
+        """What the checks that are running find is about the rules of before.
+        That is noted at once and not by the sweep, which can be late
+        """
         self._unchecked = True
+        for record in self.attempts.transfers():
+            attempt = self.attempts.get(record)
+            if attempt is not None:
+                attempt.unchecked = True
+
+    def _check_uploads(self) -> None:
+        self._rules_changed()
         if self._stopped or (self._checking is not None and not self._checking.done()):
             return
 

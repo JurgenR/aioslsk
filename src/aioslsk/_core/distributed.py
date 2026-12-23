@@ -53,6 +53,15 @@ CANDIDATE_TIMEOUT: float = 30
 MAX_LEVEL: int = 10_000
 """No branch is this long, whoever says so is not a parent"""
 MAX_DEPTH: int = 2**32 - 1
+MAX_SEARCH_SIZE: int = 16 * 1024
+"""Bytes of a search that is passed on. The server can send more than a child
+accepts, and a query of a user is nowhere near it
+"""
+MAX_CONNECTIONS: int = 2
+"""Connections that a child can have. One that connects in two ways at once
+has two until it closes the one that it does not use, and only the child knows
+which one that is
+"""
 SEARCH_CODE: int = 0x03
 """The only message that is packed in one of the server"""
 SEARCH_UNKNOWN: int = 0x31
@@ -138,11 +147,12 @@ class Distributed:
         self._peers: dict[MessageConnection, _Peer] = {}
         """Everybody that is being read from"""
         self._parent: _Peer | None = None
-        self._children: dict[str, _Peer] = {}
+        self._children: dict[MessageConnection, _Peer] = {}
         self._tries: dict[str, asyncio.Task[None]] = {}
         """The connects to users that can be a parent"""
         self._max_children: int = DEFAULT_MAX_CHILDREN
-        self._told_server: tuple[Position, bool] | None = None
+        self._told_server: Position | None = None
+        self._told_looking: bool | None = None
         self._told_children: Position | None = None
 
     @property
@@ -153,7 +163,7 @@ class Distributed:
     @property
     def children(self) -> tuple[str, ...]:
         """The users that we pass searches on to"""
-        return tuple(self._children)
+        return tuple(dict.fromkeys(peer.username for peer in self._children.values()))
 
     @property
     def max_children(self) -> int:
@@ -193,7 +203,7 @@ class Distributed:
     def session_started(self, info: SessionInfo) -> None:
         self._name = info.username
         self._online = True
-        self._told_server = None
+        self._told_server = self._told_looking = None
         self._tell_position()
 
     def session_ended(self) -> None:
@@ -266,10 +276,10 @@ class Distributed:
         if self._parent is not None or not self._online or self._closing:
             return
 
-        candidates = self._candidates()
+        candidates, children = self._candidates(), self.children
         for entry in message.entries:
             username = entry.username
-            if username == self._name or username in self._children or username in candidates:
+            if username == self._name or username in children or username in candidates:
                 continue
 
             if len(candidates) >= MAX_TRIES:
@@ -318,8 +328,11 @@ class Distributed:
         await self._read(peer)
 
     def _stop_looking(self) -> None:
-        for task in list(self._tries.values()):
+        for task in self._tries.values():
             task.cancel()
+
+        # Not when they are over: the same users can be offered again before
+        self._tries.clear()
 
         for peer in list(self._peers.values()):
             if peer.role is _Role.CANDIDATE:
@@ -366,32 +379,46 @@ class Distributed:
     # Our place
 
     def _tell_position(self) -> None:
-        """Tell the server and the children where we are, when it is not what
-        they know
+        """Tell the server and the children what they do not know yet
+
+        The level and the root of the parent come one after the other. Only
+        what changed is told: with the new level, the root that is known here
+        can be one that is gone
         """
         position = self.position
         if position is None or self._closing:
             return
 
         looking = self._parent is None
-        if self._online and self._told_server != (position, looking):
-            if send_if_connected(
-                self._link,
-                m.BranchLevel.Request(position.level),
-                m.BranchRoot.Request(position.root),
-                m.ToggleParentSearch.Request(looking),
-                what="our place in the distributed network",
-            ):
-                self._told_server = position, looking
+        if self._online:
+            known = self._told_server
+            news: list[MessageDataclass] = []
+            if known is None or known.level != position.level:
+                news.append(m.BranchLevel.Request(position.level))
 
-        if self._told_children != position:
-            self._told_children = position
-            self._send_to_children(
-                m.DistributedBranchLevel.Request(position.level), m.DistributedBranchRoot.Request(position.root)
-            )
+            if known is None or known.root != position.root:
+                news.append(m.BranchRoot.Request(position.root))
+
+            if self._told_looking is not looking:
+                news.append(m.ToggleParentSearch.Request(looking))
+
+            if send_if_connected(self._link, *news, what="our place in the distributed network"):
+                self._told_server, self._told_looking = position, looking
+
+        known, self._told_children = self._told_children, position
+        updates: list[MessageDataclass] = []
+        if known is None or known.level != position.level:
+            updates.append(m.DistributedBranchLevel.Request(position.level))
+
+        if known is None or known.root != position.root:
+            updates.append(m.DistributedBranchRoot.Request(position.root))
+
+        if updates:
+            self._send_to_children(*updates)
 
     def _on_reset(self, message: m.ResetDistributed.Response, connection: MessageConnection) -> None:
         logger.info("the server resets our place in the distributed network")
+        self._stop_looking()
         for peer in list(self._children.values()):
             self._drop(peer)
 
@@ -416,13 +443,10 @@ class Distributed:
             connection.abort()
             return
 
-        before = self._children.get(username)
-        if before is not None:
-            # It lost the connection and we did not see it yet
-            self._drop(before)
-
-        if len(self._children) >= self._max_children:
-            logger.debug("%s cannot be a child, there are %d already", username, len(self._children))
+        children = self.children
+        connections = sum(peer.username == username for peer in self._children.values())
+        if connections >= MAX_CONNECTIONS or (not connections and len(children) >= self._max_children):
+            logger.debug("%s cannot be a child, there are %d already", username, len(children))
             connection.abort()
             return
 
@@ -435,7 +459,7 @@ class Distributed:
             del self._peers[connection]
             return
 
-        self._children[username] = peer
+        self._children[connection] = peer
         self._told_children = position
         messages: list[MessageDataclass] = [m.DistributedBranchLevel.Request(position.level)]
         if position.level:
@@ -485,7 +509,14 @@ class Distributed:
 
     def _pass_on(self, message: m.DistributedSearchRequest.Request, source: SearchSource) -> None:
         # The children first, what we do ourselves does not hold them up
-        self._send_to_children(message)
+        if self._children:
+            size = len(message.serialize())
+            if size <= MAX_SEARCH_SIZE:
+                self._send_to_children(message)
+
+            else:
+                logger.debug("a search of %s is not passed on, it has %d bytes", message.username, size)
+
         self._responder.handle(IncomingSearch(message.username, message.ticket, message.query, source))
 
     # The connections
@@ -539,8 +570,8 @@ class Distributed:
         role, peer.role = peer.role, _Role.GONE
         self._cancel_timer(peer)
         peer.connection.abort(reason)
-        if role is _Role.CHILD and self._children.get(peer.username) is peer:
-            del self._children[peer.username]
+        if role is _Role.CHILD:
+            self._children.pop(peer.connection, None)
 
         if self._parent is peer:
             logger.info("%s is not our parent any more", peer.username)

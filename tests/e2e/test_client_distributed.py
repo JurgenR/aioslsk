@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
 
 import pytest
 
 from aioslsk._core.distributed import Distributed, Position
+from aioslsk._transport.types import PeerKind
+from aioslsk.config import Config, NetworkConfig
 from aioslsk.events import SearchRequestReceived
+from aioslsk.protocol import messages as m
 from tests.e2e.mock.server import MockServer
 from tests.e2e.test_client_downloads import (
     StrictClient,
@@ -82,6 +87,71 @@ class TestDistributed:
         expected = [SearchRequestReceived('searcher', 'bogus', 0)]
         assert received == {'alice': expected, 'bob': expected, 'carol': expected}
 
+    async def test_the_default_way_to_connect(self, world: World, mock_server, monkeypatch: pytest.MonkeyPatch):
+        """A request to connect that is late does not cost the connection"""
+        server, _ = mock_server
+        config = world.config
+
+        def default(name: str, **kwargs: object) -> Config:
+            made = config(name, **kwargs)
+            return replace(made, network=replace(made.network, connect_mode=NetworkConfig().connect_mode))
+
+        monkeypatch.setattr(world, 'config', default)
+        alice, bob = await start(world, server, 'alice', 'bob')
+        await join(server, bob, 'bob', 'alice', Position('alice', 1))
+        [connection] = network(alice)._children
+
+        await server.on_connect_to_peer(
+            m.ConnectToPeer.Request(12345, 'alice', PeerKind.DISTRIBUTED.value), server.find_peer_by_name('bob')
+        )
+        # The second connection came, and bob closed it
+        await eventually(lambda: len(network(alice)._peers) == 2)
+        await eventually(lambda: len(network(alice)._peers) == 1)
+
+        assert list(network(alice)._children) == [connection]
+        assert network(alice).children == ('bob',)
+        assert network(bob).parent == 'alice'
+
+    async def test_a_parent_that_cannot_be_connected_to(self, world: World, mock_server):
+        """The parent connects to the child, because the server asks it to"""
+        server, _ = mock_server
+        alice, bob = await start(world, server, 'alice', 'bob')
+        closed = await asyncio.start_server(lambda reader, writer: None, '127.0.0.1', 0)
+        server.find_peer_by_name('alice').user.port = closed.sockets[0].getsockname()[1]
+        closed.close()
+        await closed.wait_closed()
+
+        await join(server, bob, 'bob', 'alice', Position('alice', 1))
+
+        assert network(alice).children == ('bob',)
+
+    async def test_the_root_leaves_a_deep_tree(self, world: World, mock_server, monkeypatch: pytest.MonkeyPatch):
+        """The others stay connected. The server does not know the root any
+        more, who still names it is reset
+        """
+        server, _ = mock_server
+        names = ('alice', 'bob', 'carol', 'dave')
+        alice, bob, carol, dave = await start(world, server, *names)
+        await join(server, bob, 'bob', 'alice', Position('alice', 1))
+        await join(server, carol, 'carol', 'bob', Position('alice', 2))
+        await join(server, dave, 'dave', 'carol', Position('alice', 3))
+        resets: list[object] = []
+        for name in names[1:]:
+            peer = server.find_peer_by_name(name)
+            monkeypatch.setattr(peer, 'send_message', _recording(peer.send_message, resets))
+
+        find = server.find_peer_by_name
+        monkeypatch.setattr(server, 'find_peer_by_name', lambda name: None if name == 'alice' else find(name))
+        for connection in list(network(alice)._children):
+            connection.abort()
+
+        await eventually(lambda: network(dave).position == Position('bob', 2))
+        await eventually(lambda: server.distributed_tree['dave'].root == 'bob')
+        assert network(carol).position == Position('bob', 1)
+        assert network(bob).children == ('carol',)
+        assert network(carol).children == ('dave',)
+        assert resets == []
+
     async def test_the_parent_stops(self, world: World, mock_server):
         server, _ = mock_server
         alice, bob, carol = await start(world, server, 'alice', 'bob', 'carol')
@@ -139,6 +209,16 @@ class TestDistributed:
         assert left == [0]
         listener.close()
         await listener.wait_closed()
+
+
+def _recording(send: Callable[[object], Awaitable[None]], resets: list[object]) -> Callable[[object], Awaitable[None]]:
+    async def send_message(message: object) -> None:
+        if isinstance(message, m.ResetDistributed.Response):
+            resets.append(message)
+
+        await send(message)
+
+    return send_message
 
 
 async def _share(client: StrictClient, world: World) -> None:
