@@ -220,7 +220,7 @@ class TestScanning:
         assert await h.files(music) == {}
 
     async def test_many_files_and_folders(self, h: Harness, music: int, monkeypatch: pytest.MonkeyPatch):
-        for name in ('STORE_FILES', 'READ_FOLDERS', 'READ_ATTRIBUTES', 'CHECK_FILES'):
+        for name in ('STORE_FILES', 'READ_FOLDERS', 'READ_ATTRIBUTES'):
             monkeypatch.setattr(scanner_module, name, 3)
 
         for folder in range(10):
@@ -695,22 +695,6 @@ class TestChanges:
         assert result.shares[0].status is ShareStatus.READY
         assert await h.files(music) == {'a': 1}
         assert result.excluded == 1
-
-    async def test_new_rules_count_before_the_walk(self, h: Harness, music: int, monkeypatch: pytest.MonkeyPatch):
-        h.write('music/a.nfo')
-        h.write('music/b')
-        await h.scanner.scan()
-        h.targets[music] = replace(h.targets[music], rules=ExcludeRules(names=('*.nfo',)))
-        gate = Gate()
-        next_folders = scanner_module._next_folders
-        monkeypatch.setattr(scanner_module, '_next_folders', lambda folders: (gate(), next_folders(folders))[1])
-
-        running = asyncio.ensure_future(h.scanner.scan())
-        await eventually(gate.reached.is_set)
-        assert set(await h.files(music)) == {'b'}
-        gate.release.set()
-
-        assert (await running).shares[0].removed == 1
 
     async def test_new_rules_after_a_restart(self, h: Harness, music: int, monkeypatch: pytest.MonkeyPatch):
         h.write('music/a.nfo')

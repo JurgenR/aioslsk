@@ -819,8 +819,7 @@ class TransferController:
             for record in tuple(self.attempts.transfers()):
                 if record.direction is TransferDirection.UPLOAD:
                     await self._check_running(record)
-                    # By itself, a disk that does not answer holds up no other
-                    self._scope.spawn(self._check_file(record), name=f'transfers/check-file/{record.id}')
+                    self._check_file(record)
 
             for number, record in enumerate(self.uploads, start=1):
                 if number % FANOUT_BATCH == 0:
@@ -846,20 +845,79 @@ class TransferController:
             if isinstance(request, Reject):
                 await self._refuse_running(record, request.reason)
 
-    async def _check_file(self, record: TransferRecord) -> None:
-        """Refuse an upload when its file cannot be opened with the rules of
-        now: only the disk tells where a link leads to
-        """
+    def _check_file(self, record: TransferRecord) -> None:
+        """Look on the disk whether the file of an upload may still be sent"""
+        attempt = self.attempts.get(record)
+        if attempt is None or attempt.source is None:
+            # It looks itself before it sends anything
+            return
+
+        attempt.unchecked = True
+        if attempt.checking:
+            return
+
         try:
-            await self._rules.check(record.username, record.remote_path)
+            # By itself, a disk that does not answer holds up no other
+            self._scope.spawn(self._check_attempt(attempt), name=f'transfers/check-file/{record.id}')
+            attempt.checking = True
 
-        except (NotSharedError, FileNotFoundError):
-            async with self._service.lock(record):
-                if not self._stopped and not record.removed and record.state in ACTIVE:
-                    await self._refuse_running(record, RejectReason.FILE_NOT_SHARED, shared=False)
+        except ScopeClosedError:
+            pass
 
-        except OSError as exc:
-            logger.warning("cannot check the file of upload %s", record.id, exc_info=exc)
+    async def _check_attempt(self, attempt: TransferAttempt) -> None:
+        """End an upload when its file cannot be opened with the rules of now:
+        only the disk tells where a link leads to
+
+        What is found for rules that changed meanwhile says nothing, then it is
+        looked at again
+        """
+        record = attempt.transfer
+        assert attempt.source is not None
+        try:
+            while attempt.unchecked and attempt.outcome is None:
+                attempt.unchecked = False
+                shared = same = True
+                try:
+                    same = await self._rules.check(record.username, record.remote_path, attempt.source)
+
+                except (NotSharedError, FileNotFoundError):
+                    shared = False
+
+                except OSError as exc:
+                    logger.warning("cannot check the file of upload %s", record.id, exc_info=exc)
+
+                if shared and same:
+                    continue
+
+                async with self._service.lock(record):
+                    if not self._counts_for(attempt):
+                        continue
+
+                    if shared:
+                        # Another file is there. This one may not be shared any
+                        # more, and the next try sends the other one
+                        logger.info("the file of upload %s was replaced, interrupting it", record.id)
+                        self.attempts.drop_connection(record)
+
+                    else:
+                        await self._refuse_running(record, RejectReason.FILE_NOT_SHARED, shared=False)
+
+        finally:
+            attempt.checking = False
+
+    def _counts_for(self, attempt: TransferAttempt) -> bool:
+        """Whether what a check found still says something: the attempt is the
+        one that runs, and the rules did not change since
+        """
+        record = attempt.transfer
+        return (
+            not attempt.unchecked
+            and not self._stopped
+            and not record.removed
+            and record.state in ACTIVE
+            and attempt.outcome is None
+            and self.attempts.get(record) is attempt
+        )
 
     async def _refuse_running(self, record: TransferRecord, reason: RejectReason, *, shared: bool = True) -> None:
         self._fail_refused(record, reason, shared=shared)

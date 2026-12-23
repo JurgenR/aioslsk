@@ -9,7 +9,8 @@ import pytest
 
 from aioslsk._core.shares import source
 from aioslsk._core.shares.scanner import ScanTarget
-from aioslsk._core.shares.source import NotSharedError, open_shared
+from aioslsk._core.shares.source import NotSharedError, open_shared, why_excluded
+from aioslsk._core.shares.walk import walk
 from aioslsk._model.config import ExcludeRules
 
 DATA = b'the contents'
@@ -26,9 +27,26 @@ def share(tmp_path: Path) -> Path:
 
 def read(directory: Path, *parts: str, follow: bool = True, others: tuple[Path, ...] = (), **rules: object) -> bytes:
     exclude = rules.pop('exclude', ())
+    """Read a file as an upload does. What the application is told about it has
+    to be the same
+    """
     target = ScanTarget(1, directory, exclude, ExcludeRules(**rules), follow, frozenset(others), None)  # type: ignore[arg-type]
-    with open_shared(target, directory.joinpath(*parts)) as file:
-        return file.read()
+    path = directory.joinpath(*parts)
+    reason = why_excluded(target, path)
+    try:
+        with open_shared(target, path) as file:
+            data = file.read()
+
+    except NotSharedError as exc:
+        assert reason is None or reason in str(exc)
+        if reason is None:
+            # Not because of a rule
+            assert 'not a file' in str(exc) or 'replaced' in str(exc)
+
+        raise
+
+    assert reason is None
+    return data
 
 
 def link(path: Path, to: Path) -> None:
@@ -148,3 +166,89 @@ def test_a_file_that_is_replaced_while_it_opens(share: Path, monkeypatch: pytest
 
     with pytest.raises(NotSharedError, match='replaced'):
         read(share, 'other')
+
+
+def test_a_folder_that_is_gone_after_the_file_is_opened(share: Path, monkeypatch: pytest.MonkeyPatch):
+    # Whether it was a link is not known then
+    lstat = Path.lstat
+
+    def gone(path: Path) -> os.stat_result:
+        if path == share / 'folder':
+            raise FileNotFoundError(path)
+
+        return lstat(path)
+
+    monkeypatch.setattr(Path, 'lstat', gone)
+    target = ScanTarget(1, share, (), ExcludeRules(), True, frozenset(), None)
+
+    with pytest.raises(FileNotFoundError):
+        open_shared(target, share / 'folder' / 'song')
+
+    assert why_excluded(target, share / 'folder' / 'song') is None
+
+
+@pytest.mark.parametrize('kind', ['excluded', 'shared', 'neither'])
+def test_a_link_behind_another_one(share: Path, tmp_path: Path, kind: str):
+    """A scan, an upload and what the application is told have to agree on
+    what is between the two links
+    """
+    between, other = tmp_path / 'between', tmp_path / 'other'
+    between.mkdir()
+    other.mkdir()
+    (other / 'song').write_bytes(DATA)
+    link(between / 'second', other)
+    link(share / 'first', between)
+    target = ScanTarget(
+        1,
+        share,
+        (),
+        ExcludeRules(paths=(between,) if kind == 'excluded' else ()),
+        True,
+        frozenset({between} if kind == 'shared' else ()),
+        None,
+    )
+    path = share / 'first' / 'second' / 'song'
+
+    folders = walk(share, target.others, target.exclusions(), follow_symlinks=True, stopped=lambda: False)
+    scanned = {file.name for folder in folders for file in folder.files if folder.folder.startswith('first')}
+
+    if kind == 'neither':
+        assert scanned == {'song'}
+        assert why_excluded(target, path) is None
+        open_shared(target, path).close()
+        return
+
+    assert scanned == set()
+    assert why_excluded(target, path) is not None
+    with pytest.raises(NotSharedError):
+        open_shared(target, path)
+
+
+class TestWhyExcluded:
+    def why(self, path: Path, share: Path, *, follow: bool = True, others: tuple[Path, ...] = ()) -> str | None:
+        return why_excluded(ScanTarget(1, share, (), ExcludeRules(), follow, frozenset(others), None), path)
+
+    def test_what_is_not_there(self, share: Path):
+        assert self.why(share / 'gone' / 'song', share) is None
+        assert self.why(share / 'gone' / 'Thumbs.db', share) is not None
+
+    def test_the_share_itself(self, share: Path):
+        assert self.why(share, share) is None
+
+    def test_a_link_to_another_share(self, share: Path, tmp_path: Path):
+        other = tmp_path / 'other'
+        other.mkdir()
+        link(share / 'link', other)
+
+        for path in (share / 'link', share / 'link' / 'gone'):
+            assert 'shared itself' in (self.why(path, share, others=(other,)) or '')
+            assert self.why(path, share) is None
+            assert 'behind a link' in (self.why(path, share, follow=False) or '')
+
+    def test_links_that_lead_to_each_other(self, share: Path):
+        (share / 'gone').mkdir()
+        link(share / 'one', share / 'two')
+        link(share / 'two', share / 'one')
+
+        # What it says differs between versions of Python
+        self.why(share / 'one', share)

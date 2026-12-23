@@ -23,6 +23,7 @@ from dataclasses import dataclass
 import enum
 import errno
 import logging
+import os
 from typing import Protocol
 
 from ..._model.enums import AttemptStep, RejectReason, TransferDirection, TransferFailure
@@ -130,6 +131,12 @@ class TransferAttempt:
     """Bytes that were received or sent during this try"""
     speed: float = 0.0
     """Of an upload that was sent, in bytes per second"""
+    source: os.stat_result | None = None
+    """The file of an upload that is open, whatever is on its place later"""
+    unchecked: bool = False
+    """Whether the file may still be sent has to be looked at (again)"""
+    checking: bool = False
+    """A task is looking at it"""
 
     @property
     def key(self) -> AttemptKey:

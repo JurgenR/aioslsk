@@ -41,7 +41,7 @@ from .layout import SEPARATOR, local_path, remote_name
 from .metadata import encode_attributes
 from .walk import WalkedFolder, name_key, walk
 
-__all__ = ['CHECK_FILES', 'STORE_FILES', 'ScanTarget', 'Scanner', 'excluded_files']
+__all__ = ['STORE_FILES', 'ScanTarget', 'Scanner']
 
 logger = logging.getLogger(__name__)
 
@@ -54,8 +54,6 @@ READ_FOLDERS: int = 200
 """Folders that are read from disk in one go, when they have few files"""
 READ_ATTRIBUTES: int = 50
 """Files whose attributes are read in one go"""
-CHECK_FILES: int = 2000
-"""Files that are compared with new rules in one go"""
 MAX_ISSUES: int = 1000
 PROGRESS_INTERVAL: float = 1
 
@@ -234,8 +232,8 @@ class Scanner:
         self._scanning: set[int] = set()
         self._errors: dict[int, str] = {}
         """Why a share could not be read the last time"""
-        self._scanned: dict[int, tuple[float, str]] = {}
-        """When the shares were scanned and with which rules"""
+        self._scanned: dict[int, float] = {}
+        """When a scan got to the end of the shares"""
         self._on_status: Callable[[], None] = lambda: None
         self._told_at: float = -PROGRESS_INTERVAL
 
@@ -255,13 +253,12 @@ class Scanner:
     def load(self, shares: Iterable[StoredShare]) -> None:
         """Take over what the index knows about the scans before"""
         for share in shares:
-            if share.scanned_at is not None and share.scanned_with is not None:
-                self._scanned[share.id] = (share.scanned_at, share.scanned_with)
+            if share.scanned_at is not None:
+                self._scanned[share.id] = share.scanned_at
 
     def scanned_at(self, share_id: int) -> float | None:
         """When a scan got to the end of a share"""
-        scanned = self._scanned.get(share_id)
-        return None if scanned is None else scanned[0]
+        return self._scanned.get(share_id)
 
     def error(self, share_id: int) -> str | None:
         """Why the last scan could not read a share, ``None`` when it could"""
@@ -481,10 +478,6 @@ class Scanner:
         before = tally.added + tally.updated + tally.removed
         removed = tally.removed
         try:
-            _, rules = self._scanned.get(target.share_id, (None, None))
-            if tally.only is None and rules != target.fingerprint:
-                await self._apply_rules(tally, generation, exclusions)
-
             await self._store_walk(tally, generation, exclusions, tally.only)
 
         finally:
@@ -518,9 +511,9 @@ class Scanner:
                 tally.status = ShareStatus.READY if known else ShareStatus.PENDING_SCAN
                 return
 
-            moment, rules = self._clock.time(), tally.target.fingerprint
-            await self._index.set_scanned(share_id, moment, rules)
-            self._scanned[share_id] = (moment, rules)
+            moment = self._clock.time()
+            await self._index.set_scanned(share_id, moment, tally.target.fingerprint)
+            self._scanned[share_id] = moment
             tally.status = ShareStatus.READY
             return
 
@@ -534,14 +527,6 @@ class Scanner:
                 await self._read_files(tally, generation, files)
 
     # The files
-
-    async def _apply_rules(self, tally: _Tally, generation: int, exclusions: Exclusions) -> None:
-        """Take out what new rules exclude, which is faster than the walk"""
-        after = 0
-        while files := await self._index.files(tally.target.share_id, after=after, limit=CHECK_FILES):
-            excluded = await self._in_thread(excluded_files, exclusions, tally.target.path, files)
-            await self._remove(tally, generation, excluded)
-            after = files[-1].id
 
     async def _store_walk(
         self, tally: _Tally, generation: int, exclusions: Exclusions, only: frozenset[Parts] | None
@@ -726,28 +711,6 @@ def _next_folders(folders: Iterator[WalkedFolder]) -> list[WalkedFolder]:
         raise _UnavailableError(exc.strerror or str(exc)) from exc
 
     return batch
-
-
-def excluded_files(exclusions: Exclusions, directory: Path, files: Collection[StoredFile]) -> list[int]:
-    """The ids of the files that the rules exclude, by where they are
-
-    :param directory: the shared directory that they are in
-    """
-    excluded: list[int] = []
-    # Files of the same folder come together, the folder is looked at once
-    folders: dict[tuple[str, str | None], tuple[str, ...] | None] = {}
-    for file in files:
-        path = local_path(directory, file)
-        key = file.folder, file.local_folder
-        if key not in folders:
-            folder = path.parent.relative_to(directory).parts
-            folders[key] = folder if exclusions.why(folder) is None else None
-
-        parts = folders[key]
-        if parts is None or exclusions.why_entry((*parts, path.name), path) is not None:
-            excluded.append(file.id)
-
-    return excluded
 
 
 def _extract(

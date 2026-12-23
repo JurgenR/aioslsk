@@ -11,6 +11,7 @@ from pathlib import Path
 import socket
 import struct
 import sys
+from typing import Any
 
 import pytest
 import pytest_asyncio
@@ -58,7 +59,7 @@ from tests.unit.core.transfers.helpers import (
 )
 from tests.unit.transport.helpers import FakeConnection, Streams, socket_pair
 from tests.unit.transport.test_connection import file_connection
-from tests.waiting import eventually, let_the_loop_run
+from tests.waiting import eventually, let_the_loop_run, until_reached
 
 S = TransferState
 F = TransferFailure
@@ -303,9 +304,12 @@ class TestSending:
         (s.root / 'secret').write_bytes(bytes(len(DATA)))
         path.unlink()
         path.symlink_to(s.root / 'secret')
+        await end.reader.readexactly(4)
+        end.writer.write(struct.pack('<Q', 0))
 
-        assert await s.take() == DATA
-        await eventually(lambda: record.state is S.COMPLETE)
+        # Also not the one from before: nothing tells whether it is shared
+        await s.waits(record)
+        assert await end.reader.read() == b''
 
     async def test_a_file_that_changes_while_it_is_sent(self, s: Setup):
         path = s.share(data=DATA * 2000)
@@ -783,6 +787,128 @@ class TestChecking:
 
         monkeypatch.setattr(s.shares, 'open_file', open_file)
         assert await s.take() == DATA
+
+    def replace_file(self, s: Setup) -> None:
+        """As when a link leads to another file. A file that is open cannot be
+        moved on Windows
+        """
+        other = s.root / 'other'
+        other.write_bytes(DATA)
+        s.shares.add(SONG, other, len(DATA))
+
+    def change_rules(self, s: Setup) -> None:
+        base = Config(Credentials('me', 'x'), data_dir=s.root)
+        s.controller.config_changed(base, replace(base, shares=SharesConfig(follow_symlinks=False)))
+
+    @pytest.mark.parametrize('sending', [False, True])
+    async def test_a_file_that_was_replaced(self, s: Setup, sending: bool):
+        """What is checked is another file than the one that is being sent"""
+        old = DATA * 2000
+        s.share(data=old)
+        record = await s.upload()
+        end = await s.connected()
+        await end.reader.readexactly(4)
+        if sending:
+            end.writer.write(struct.pack('<Q', 0))
+            await end.reader.readexactly(100)
+
+        self.replace_file(s)
+        self.change_rules(s)
+        await s.waits(record)
+
+        assert len(await self.rest(end)) < len(old) - 100
+        assert s.refusals() == []
+        # The next try sends what is there now
+        s.ask()
+        assert await s.take(2) == DATA
+
+    async def test_a_file_that_was_replaced_before_it_is_sent(self, s: Setup):
+        s.share()
+        record = await s.upload()
+        end = await s.connected()
+        await end.reader.readexactly(4)
+        self.replace_file(s)
+
+        end.writer.write(struct.pack('<Q', 0))
+        await s.waits(record)
+
+        assert await self.rest(end) == b''
+
+    async def test_a_check_that_is_late_does_not_end_the_next_try(self, s: Setup, monkeypatch: pytest.MonkeyPatch):
+        s.share()
+        record = await s.upload()
+        await s.connected()
+        first = s.controller.attempts.get(record)
+        assert first is not None
+        open_file, asked, answer = s.shares.open_file, asyncio.Event(), asyncio.Event()
+
+        async def late(located: object) -> None:
+            asked.set()
+            await answer.wait()
+            raise NotSharedError("it was excluded")
+
+        monkeypatch.setattr(s.shares, 'open_file', late)
+        self.change_rules(s)
+        await until_reached(asked, first.task)
+        monkeypatch.setattr(s.shares, 'open_file', open_file)
+
+        s.connector.ends[0].writer.close()
+        await s.waits(record)
+        s.ask()
+        await s.connected(2)
+        second = s.controller.attempts.get(record)
+        assert second is not None and second is not first
+
+        answer.set()
+        await eventually(lambda: not first.checking)
+        await let_the_loop_run()
+
+        assert s.controller.attempts.get(record) is second
+        assert await s.take(2) == DATA
+
+    async def test_there_is_one_check_at_a_time(self, s: Setup, monkeypatch: pytest.MonkeyPatch):
+        s.share()
+        record = await s.upload()
+        await s.connected()
+        attempt = s.controller.attempts.get(record)
+        assert attempt is not None
+        open_file, asked, answer = s.shares.open_file, [], asyncio.Event()
+
+        async def slow(located: Any) -> Any:
+            asked.append(len(asked))
+            await answer.wait()
+            if len(asked) == 1:
+                # By rules that are not the ones any more
+                raise NotSharedError("it was excluded")
+
+            return await open_file(located)
+
+        monkeypatch.setattr(s.shares, 'open_file', slow)
+        for _ in range(5):
+            self.change_rules(s)
+            await let_the_loop_run()
+
+        assert len(asked) == 1
+        answer.set()
+        await eventually(lambda: not attempt.checking)
+
+        # Once more for all the changes since, and that one counts
+        assert len(asked) == 2
+        monkeypatch.setattr(s.shares, 'open_file', open_file)
+        assert await s.take() == DATA
+
+    @staticmethod
+    async def rest(end: Any) -> bytes:
+        """What still comes until the connection is closed or dropped"""
+        data = b''
+        try:
+            while part := await end.reader.read(100_000):
+                data += part
+
+        except ConnectionError:
+            pass
+
+        return data
 
     @staticmethod
     async def refuse(located: object) -> None:

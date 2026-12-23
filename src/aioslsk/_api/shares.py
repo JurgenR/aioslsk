@@ -240,8 +240,9 @@ class Shares:
         return await self._access.current().shares.search(query, as_user, limit)
 
     async def why_excluded(self, path: StrPath) -> str | None:
-        """Why a file or directory is not shared, in words. ``None`` when no
-        rule excludes it. It does not have to exist
+        """Why a file or directory is not shared, in words. ``None`` when
+        nothing excludes it. It does not have to exist. When it is behind a
+        link, where that leads to counts as well
 
         :raise ClientStoppedError: the client is stopped
         """
