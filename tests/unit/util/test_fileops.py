@@ -7,7 +7,7 @@ import sys
 import pytest
 
 from aioslsk._util import fileops
-from aioslsk._util.fileops import LONG_PATH_LIMIT, FileOps, long_path
+from aioslsk._util.fileops import LONG_PATH_LIMIT, FileOps, long_path, volume_type
 
 LONG = Path('x' * 30).joinpath(*['folder-name-of-some-length'] * 10)
 """Longer than the limit that Windows has for a path"""
@@ -109,3 +109,19 @@ class TestFsync:
     def test_a_file_that_is_not_there_is_an_error(self, tmp_path: Path):
         with pytest.raises(FileNotFoundError):
             FileOps().fsync_path(tmp_path / 'nothing')
+
+
+class TestVolume:
+    @pytest.mark.skipif(sys.platform != 'win32', reason="only Windows is asked")
+    def test_windows_tells_what_it_is(self, tmp_path: Path):
+        assert volume_type(tmp_path) in ('NTFS', 'REFS')
+
+    @pytest.mark.parametrize(
+        ('name', 'renumbers'), [('FAT', True), ('FAT32', True), ('EXFAT', True), ('NTFS', False), ('', False)]
+    )
+    def test_where_a_moved_file_gets_another_number(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, renumbers: bool
+    ):
+        monkeypatch.setattr(fileops, 'volume_type', lambda path: name)
+
+        assert FileOps().renumbers(tmp_path) is renumbers

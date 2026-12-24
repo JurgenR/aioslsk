@@ -279,24 +279,16 @@ class StorageFinisher:
             verdict = await self._storage.recover(self._service.snapshot(record), record.data.partial_size, log)
 
         except OSError as exc:
-            if record.data.finalisation is None or not (resuming or record.state is TransferState.QUEUED):
-                # Nothing is lost by leaving it as it is
-                logger.warning("cannot look at the data of transfer %d : %s", record.id, exc)
-                return RecoveryKind.NOTHING
-
-            await self._fail(record, f"finalisation interrupted : {exc}", forget=False)
-            return RecoveryKind.FAILED
+            return await self._interrupted(record, exc, resuming)
 
         kind = verdict.kind
 
         if kind is RecoveryKind.COMPLETE:
-            # The file is there: a paused or a failed transfer catches up. A
-            # start of the client cleans up after it, otherwise nobody does
-            if resuming:
-                await self._try_to_end_locked(record)
-
-            if record.state is not TransferState.COMPLETE:
+            # The file is there: a paused or a failed transfer catches up
+            if record.data.finalisation is None:
                 await self._decisions.commit_locked(record, verdict.local_path, verdict.version, recovering=True)
+            else:
+                kind = await self._end_locked(record, resuming)
 
         elif kind is RecoveryKind.FINALISE:
             try:
@@ -312,15 +304,33 @@ class StorageFinisher:
 
         return kind
 
-    async def _try_to_end_locked(self, record: TransferRecord) -> None:
-        """Let the storage complete a transfer whose file is in its place, so
-        that it also removes what is left of the download
+    async def _end_locked(self, record: TransferRecord, resuming: bool) -> RecoveryKind:
+        """Let the storage complete a transfer whose file is in its place. It
+        looks again, makes sure that the name is on disk and removes what is
+        left of the download
+
+        What it saw before does not count any more when that fails. Only what
+        fails after the transfer was stored as complete does not matter
         """
         try:
-            await self.give_up_place_locked(record)
+            taken_back = await self.give_up_place_locked(record)
 
-        except OSError:
-            logger.warning("could not clean up after transfer %d", record.id, exc_info=True)
+        except OSError as exc:
+            return await self._interrupted(record, exc, resuming)
+
+        return RecoveryKind.NOTHING if taken_back else RecoveryKind.COMPLETE
+
+    async def _interrupted(self, record: TransferRecord, exc: OSError, resuming: bool) -> RecoveryKind:
+        """The disk failed while the data was looked at, a later try goes on
+        with it
+        """
+        if record.data.finalisation is None or not (resuming or record.state is TransferState.QUEUED):
+            # Nothing is lost by leaving it as it is
+            logger.warning("cannot look at the data of transfer %d : %s", record.id, exc)
+            return RecoveryKind.NOTHING
+
+        await self._fail(record, f"finalisation interrupted : {exc}", forget=False)
+        return RecoveryKind.FAILED
 
     async def _fail(self, record: TransferRecord, message: str, *, forget: bool = True) -> None:
         """

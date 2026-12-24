@@ -8,6 +8,7 @@ from dataclasses import replace
 import errno
 import os
 from pathlib import Path
+import sys
 import threading
 from typing import Any
 
@@ -1083,6 +1084,60 @@ class TestAnotherFile:
         assert await rest(download.reader()) == DATA[::-1]
 
     @pytest.mark.parametrize('platform', ['linux', 'win32'])
+    async def test_a_file_that_takes_its_place_right_after_the_move(self, files: Rig, platform: str):
+        """With the same size and time, so only its number tells"""
+        files.storage._finaliser._platform = platform  # type: ignore[attr-defined]
+        files.storage._finaliser._use_links = False  # type: ignore[attr-defined]
+
+        def replaced(move: Any, source: Path, target: Path) -> None:
+            written = source.stat().st_mtime_ns
+            other = files.root / 'other'
+            other.write_bytes(DATA[::-1])
+            os.utime(other, ns=(written, written))
+            move(source, target)
+            other.replace(target)
+
+        files.ops.rename = lambda source, target: replaced(os.rename, source, target)  # type: ignore[method-assign]
+        files.ops.replace = lambda source, target: replaced(os.replace, source, target)  # type: ignore[method-assign]
+        download = Download(files, await files.transfers.download('alice', REMOTE))
+        await download.begin()
+        await download.receive(DATA)
+        reader = download.reader()
+        await reader.read(1000)
+
+        await download.finish()
+
+        with pytest.raises(DownloadRestartedError):
+            await reader.read(1000)
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason="an open file is not looked at on Windows")
+    async def test_a_number_that_changes_with_the_file_open(self, files: Rig, monkeypatch: pytest.MonkeyPatch):
+        """As file systems do that make it of the path"""
+        files.storage._finaliser._platform = 'linux'  # type: ignore[attr-defined]
+        files.storage._finaliser._use_links = False  # type: ignore[attr-defined]
+        stamp, stamp_open, read_at = files.ops.stamp, files.ops.stamp_open, files.ops.read_at
+
+        def other(found: list[int] | None, path: Path) -> Any:
+            return found if found is None or '.incomplete' in str(path) else [*found[:2], found[2] + 1]
+
+        def read(path: Path, offset: int, size: int) -> Any:
+            data, before, after = read_at(path, offset, size)
+            return data, other(before, path), other(after, path)
+
+        monkeypatch.setattr(files.ops, 'stamp', lambda path: other(stamp(path), path))
+        monkeypatch.setattr(files.ops, 'stamp_open', lambda fd: other(stamp_open(fd), files.target))
+        monkeypatch.setattr(files.ops, 'read_at', read)
+        download = Download(files, await files.transfers.download('alice', REMOTE))
+        await download.begin()
+        await download.receive(DATA)
+        reader = download.reader()
+        first = await reader.read(1000)
+
+        await download.finish()
+
+        assert first + await rest(reader) == DATA
+
+    @pytest.mark.parametrize('platform', ['linux', 'win32'])
     @pytest.mark.parametrize('across', [False, True])
     @pytest.mark.parametrize('renumbers', [False, True])
     async def test_the_move_itself_is_no_change(
@@ -1093,6 +1148,7 @@ class TestAnotherFile:
         """
         if renumbers:
             monkeypatch.setattr(files.ops, 'rename', move_to_another_number)
+            monkeypatch.setattr(files.ops, 'renumbers', lambda path: True)
 
         files.storage._finaliser._platform = platform  # type: ignore[attr-defined]
         if across:

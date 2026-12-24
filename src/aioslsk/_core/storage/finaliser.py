@@ -659,12 +659,26 @@ class Finaliser:
         self, move: Callable[[Path, Path], None], source: Path, candidate: Path, record: FinalisationRecord
     ) -> None:
         """Some file systems give a file another number when it is moved, as
-        FAT does. So it is looked up at once, before anybody else gets a turn
+        FAT does. The new one counts only when it is surely that of our file:
+        another program can have put its own there meanwhile
         """
-        move(source, candidate)
-        moved, version = self._ops.stamp(candidate), record.version
-        if moved is not None and version is not None and moved[:2] == version[:2]:
-            assert record.source_identity is not None
+        if self._platform == 'win32':
+            # A file that is open is not moved there
+            move(source, candidate)
+            moved, version = self._ops.stamp(candidate), record.version
+            ours = version is not None and moved is not None and moved[:2] == version[:2]
+            ours = ours and self._ops.renumbers(candidate)
+        else:
+            fd = self._ops.open_read(source)
+            try:
+                move(source, candidate)
+                moved = self._ops.stamp(candidate)
+                ours = moved == self._ops.stamp_open(fd)
+
+            finally:
+                self._ops.close(fd)
+
+        if ours and moved is not None and record.source_identity is not None:
             record.source_identity = [record.source_identity[0], moved[2]]
 
     async def _store_target(self, record: FinalisationRecord, candidate: Path, log: FinalisationLog) -> None:

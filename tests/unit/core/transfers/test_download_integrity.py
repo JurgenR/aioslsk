@@ -366,6 +366,79 @@ class TestFaults:
         assert (offset, outcome.kind) == (first, OutcomeKind.COMPLETED)
         assert digest(w.target.read_bytes()) == digest(DATA)
 
+    async def refused_and_spoiled(self, w: World, first: int) -> TransferRecord:
+        """The disk refuses the bytes at the end, something else is in the
+        file then, and it cannot be cut back either
+        """
+        record = await w.service.add_download('alice', FILE)
+        if first:
+            await w.run(record, DATA, send=first)
+            requeue(w, record)
+
+        def spoil(fd: int, size: int) -> None:
+            assert record.data.incomplete_path is not None
+            record.data.incomplete_path.write_bytes(DATA[:first] + b'BAD!' + DATA[first + 4 :])
+            raise OSError(errno.EIO, 'input/output error')
+
+        w.ops.truncate = spoil  # type: ignore[method-assign]
+        w.ops.fail('fsync', OSError(errno.EIO, 'input/output error'))
+        _, outcome = await w.run(record, DATA)
+        del w.ops.truncate
+
+        assert (outcome.kind, outcome.failure) == (OutcomeKind.FAILED, TransferFailure.LOCAL_IO_ERROR)
+        assert record.data.incomplete_path is not None
+        assert record.data.incomplete_path.stat().st_size == len(DATA)
+        return record
+
+    @pytest.mark.parametrize('first', [0, 2000])
+    async def test_bytes_that_were_refused_and_cannot_be_cut_off_are_not_used(self, w: World, first: int):
+        record = await self.refused_and_spoiled(w, first)
+        assert record.activity.bytes_transferred == 0
+        assert w.store.durable[-1].incomplete_path == str(record.data.incomplete_path)
+        assert w.store.durable[-1].partial_size is None
+
+        requeue(w, record)
+        offset, outcome = await w.run(record, DATA)
+
+        assert (offset, outcome.kind) == (0, OutcomeKind.COMPLETED)
+        assert digest(w.target.read_bytes()) == digest(DATA)
+        assert list((w.root / 'downloads' / '.incomplete').iterdir()) == []
+
+    async def test_nor_after_a_restart(self, w: World):
+        """All the bytes are there, which is enough to complete it otherwise"""
+        record = await self.refused_and_spoiled(w, 0)
+        requeue(w, record)
+
+        await w.finisher.recover()
+
+        assert record.state is S.QUEUED and not w.target.exists()
+
+    async def test_for_as_long_as_the_disk_refuses_it_stays_failed(self, w: World):
+        record = await self.refused_and_spoiled(w, 0)
+        for operation in ('unlink', 'open_new'):
+            requeue(w, record)
+            w.ops.fail(operation, OSError(errno.EIO, 'input/output error'))
+
+            _, outcome = await w.run(record, DATA)
+
+            assert outcome.failure is TransferFailure.LOCAL_IO_ERROR
+            assert record.data.partial_size is None and not w.target.exists()
+
+    async def test_a_file_that_is_synced_and_does_not_close_is_there(self, w: World):
+        record = await w.service.add_download('alice', FILE)
+        close = w.ops.close
+
+        def fail_once(fd: int) -> None:
+            close(fd)
+            del w.ops.close
+            raise OSError(errno.EIO, 'input/output error')
+
+        w.ops.close = fail_once  # type: ignore[method-assign]
+        _, outcome = await w.run(record, DATA)
+
+        assert outcome.kind is OutcomeKind.COMPLETED
+        assert digest(w.target.read_bytes()) == digest(DATA)
+
     async def test_the_same_when_the_connection_was_cut(self, w: World):
         record = await w.service.add_download('alice', FILE)
         w.ops.fail('fsync', OSError(errno.EIO, 'input/output error'))
