@@ -63,10 +63,13 @@ class PartialWriter(Protocol):
     """Where the data lives, ``None`` for storage without files"""
 
     async def write(self, data: bytes) -> None:
-        """Append, the size of the data grows by ``len(data)``"""
+        """Append, the size of the data grows by ``len(data)``
+
+        When this returns, :meth:`DownloadStorage.read` gives these bytes too
+        """
 
     async def flush(self) -> None:
-        """Make what was written visible to readers and to the file system"""
+        """The last byte was written: hand over what is still in a buffer"""
 
     async def close(self) -> None:
         """Flush and release, also after a failure"""
@@ -111,6 +114,26 @@ class DownloadStorage(Protocol):
             empty, whatever was there is thrown away
         :raise OSError: the data cannot be opened, for example for lack of
             space or permission
+        """
+
+    async def held(self, transfer: TransferSnapshot) -> int:
+        """How many bytes of the partial data of a transfer there are, 0 when
+        there are none
+        """
+
+    async def read(self, transfer: TransferSnapshot, offset: int, size: int) -> bytes:
+        """Read data of a download, which can be received or finalised at the
+        same time
+
+        The library asks for bytes that it knows are there. A finalisation can
+        have moved them after ``transfer`` was made: then this raises
+        ``FileNotFoundError`` and the library asks again
+
+        :param transfer: a download that is ``COMPLETE`` is read from where it
+            was put
+        :param size: more than 0, fewer bytes may be returned
+        :raise FileNotFoundError: the data is not there, or not any more
+        :raise OSError: it cannot be read
         """
 
     async def finalise(

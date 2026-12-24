@@ -25,11 +25,12 @@ from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, pr
 from aioslsk._core.session import SessionInfo
 from aioslsk._core.storage.filesystem import FileSystemDownloadStorage
 from aioslsk._core.transfers.destination import DestinationPlanner
+from aioslsk._core.transfers.readers import DownloadData, Readers
 from aioslsk._core.transfers.record import InvalidTransition, TransferRecord
 from aioslsk._core.transfers.service import TransferService
 from aioslsk._model.config import DownloadConfig, LimitsConfig, TransferConfig
 from aioslsk._model.enums import AttemptStep, TransferState, UserStatus
-from aioslsk._model.errors import StoreError
+from aioslsk._model.errors import DownloadRestartedError, StoreError
 from aioslsk._model.events import Event, TransferAdded, TransferStateChanged
 from aioslsk._store.transfer_store import StoredTransfer
 from aioslsk._transport.connection import FileConnection
@@ -118,12 +119,18 @@ class DownloadMachine(RuleBasedStateMachine):
             self.clock,
             users=self.users,
         )
+        self.readers = Readers(
+            self.service, self.storage, self.controller, self.clock, self.controller.is_removing
+        )
+        self.reading: dict[int, tuple[DownloadData, bytearray]] = {}
+        """What one reader of each download was given so far"""
         await self.service.load()
         await self.controller.start()
         self.controller.session_started(INFO)
         await self._settle()
 
     async def _stop(self) -> None:
+        self.readers.stop()
         await self.controller.stop()
         await self.storage.close()
 
@@ -304,6 +311,48 @@ class DownloadMachine(RuleBasedStateMachine):
     @invariant()
     def nothing_went_wrong_on_the_way(self) -> None:
         assert self.wrong == []
+
+    @invariant()
+    def a_reader_is_given_one_file(self) -> None:
+        """Never the start of one and the end of another"""
+        if hasattr(self, 'readers'):
+            self.run(self._read_on())
+
+    async def _read_on(self) -> None:
+        for record in list(self.service):
+            if record.state is S.ABORTED:
+                self.reading.pop(record.id, None)
+                continue
+
+            if record.state is not S.COMPLETE and record.data.finalisation is not None:
+                continue  # the file can have its name already, what is left to read comes with the next try
+
+            try:
+                await self._read_all(record)
+            except DownloadRestartedError:
+                del self.reading[record.id]
+                await self._read_all(record)
+
+            _, given = self.reading[record.id]
+            path = record.data.local_path
+            if record.state is S.COMPLETE:
+                assert path is not None and given == path.read_bytes()
+            else:
+                assert CONTENT[record.remote_path].startswith(given)
+
+    async def _read_all(self, record: TransferRecord) -> None:
+        data, given = self.reading.setdefault(record.id, (DownloadData(self.readers, record), bytearray()))
+        await data.look()
+        async with asyncio.timeout(2):
+            if given and not data.available and record.state is not S.COMPLETE:
+                return  # whether that is still true is known when it goes on
+
+            while len(given) < data.available or (given and record.state is S.COMPLETE):
+                chunk = await data.read(len(given), 64)
+                if not chunk:
+                    break
+
+                given += chunk
 
     @invariant()
     def a_completed_file_stays_as_it_was(self) -> None:

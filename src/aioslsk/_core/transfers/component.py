@@ -29,6 +29,7 @@ from .controller import TransferUsers as ControllerUsers
 from .destination import DestinationPlanner, PlannedDestination
 from .handlers import TransferHandlers
 from .progress import ProgressReporter
+from .readers import DownloadData, Readers
 from .record import TransferRecord
 from .requester import PeerSender
 from .service import Follower, TransferService
@@ -80,6 +81,7 @@ class Transfers:
         self.controller: TransferController = TransferController(
             self.service, storage, self.planner, config, users, peers, requests, uploads, self.progress, scope, clock
         )
+        self.readers: Readers = Readers(self.service, storage, self.controller, clock, self.controller.is_removing)
         self.handlers: TransferHandlers = TransferHandlers(self.service, self.controller)
 
     def _destination(self, record: TransferRecord) -> Path | None:
@@ -101,9 +103,15 @@ class Transfers:
         """Stop the tries that run and queue their transfers again, with what
         was received kept, and tell whoever waits that the client is going
         """
+        self.readers.stop()
         await self.controller.stop()
 
     # Downloading
+
+    def open_reader(self, record: TransferRecord) -> DownloadData:
+        """Read the data of a download, also while it is received"""
+        self.controller.require_running()
+        return DownloadData(self.readers, record)
 
     async def download(
         self,

@@ -7,16 +7,22 @@ starts again on the same database, and says so when the transfer is gone
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from typing import Protocol
 
 from .._core.transfers.record import FINISHED, InvalidTransition, TransferRecord
 from .._core.transfers.service import StaleTransferError, TransferService
 from .._model.enums import TransferDirection, TransferState
-from .._model.errors import InvalidTransferOperation, TransferFailedError, TransferRemovedError
+from .._model.errors import (
+    InvalidTransferOperation,
+    TransferAbortedError,
+    TransferFailedError,
+    TransferRemovedError,
+)
 from .._model.transfers import TransferSnapshot, TransferStats
 from .._model.paths import StrPath
 from .._model.types import TransferId
+from .readers import CHUNK_SIZE, DownloadReader, StoredData
 
 __all__ = ['Transfer']
 
@@ -55,6 +61,7 @@ class TransferComponent(Protocol):
         filename: str | None = None,
         paused: bool = False,
     ) -> TransferRecord: ...
+    def open_reader(self, record: TransferRecord) -> StoredData: ...
     def check_directory(self, directory: StrPath | None) -> None: ...
     async def download_files(
         self,
@@ -279,6 +286,64 @@ class Transfer:
         assert snapshot.state in FINISHED
         return snapshot
 
+    def open_reader(self) -> DownloadReader:
+        """Read the file, also while it is received::
+
+            async with transfer.open_reader() as reader:
+                size = await reader.wait_size()
+                data = await reader.read()
+
+        When the download is complete the finished file is read
+
+        :raise InvalidTransferOperation: it is an upload
+        :raise TransferAbortedError: the download was aborted
+        :raise ClientStoppedError: the client is stopped
+        :raise TransferRemovedError: the transfer was removed
+        """
+        transfers = self._transfers(running=True)
+        record = self._find(transfers)
+        if record.direction is not TransferDirection.DOWNLOAD:
+            raise InvalidTransferOperation(self._id, f"transfer {self._id} is an upload, those are not read")
+
+        if record.state is TransferState.ABORTED:
+            raise TransferAbortedError(self._id)
+
+        return DownloadReader(transfers.open_reader(record))
+
+    def iter_bytes(
+        self, start: int = 0, end: int | None = None, *, chunk_size: int = CHUNK_SIZE
+    ) -> AsyncGenerator[bytes, None]:
+        """Read a part of the file, waiting for what was not received yet::
+
+            async for chunk in transfer.iter_bytes():
+                player.write(chunk)
+
+        For a request of a browser: the last byte of a ``Range`` is a part of
+        it, so ``end`` is one more than that
+
+        :param start: the first byte
+        :param end: the byte to stop before, ``None`` for the end of the file.
+            A part that goes past the end of the file stops there
+        :param chunk_size: the most bytes in a chunk, up to 1 MiB
+        :return: chunks that are not empty. Getting the next one raises what
+            :meth:`.DownloadReader.read` raises
+        :raise ValueError: ``start`` or ``end`` is less than 0, or
+            ``chunk_size`` is less than 1
+        :raise InvalidTransferOperation: it is an upload
+        :raise TransferAbortedError: the download was aborted
+        :raise ClientStoppedError: the client is stopped
+        :raise TransferRemovedError: the transfer was removed
+        """
+        if start < 0 or (end is not None and end < 0):
+            raise ValueError("start and end must not be less than 0")
+
+        if chunk_size < 1:
+            raise ValueError("chunk_size must be more than 0")
+
+        reader = self.open_reader()
+        reader.seek(start)
+        return _chunks(reader, end, chunk_size)
+
     async def request_place_in_queue(self) -> int:
         """Ask the peer for the place of this download in its queue
 
@@ -311,3 +376,13 @@ class Transfer:
 
         except StaleTransferError:
             raise TransferRemovedError(self._id) from None
+
+
+async def _chunks(reader: DownloadReader, end: int | None, chunk_size: int) -> AsyncGenerator[bytes, None]:
+    while end is None or reader.tell() < end:
+        size = chunk_size if end is None else min(chunk_size, end - reader.tell())
+        data = await reader.read(size)
+        if not data:
+            break
+
+        yield data

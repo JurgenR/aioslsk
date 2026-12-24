@@ -12,6 +12,7 @@ __all__ = [
     'AuthenticationError',
     'ClientStoppedError',
     'DataDirLockedError',
+    'DownloadRestartedError',
     'InvalidTransferOperation',
     'ListenError',
     'PeerError',
@@ -22,6 +23,7 @@ __all__ = [
     'StoreError',
     'StoreVersionError',
     'SubscriptionOverflowError',
+    'TransferAbortedError',
     'TransferError',
     'TransferFailedError',
     'TransferRemovedError',
@@ -170,7 +172,8 @@ class TransferError(AioSlskError):
 
 
 class TransferFailedError(TransferError):
-    """The transfer ended as ``FAILED``, from ``wait(raise_on_failure=True)``
+    """The transfer ended as ``FAILED``: from ``wait(raise_on_failure=True)``,
+    and from a reader that asks for more than what was received
 
     :param failure: why it failed
     """
@@ -179,6 +182,23 @@ class TransferFailedError(TransferError):
         detail = f" : {failure.message}" if failure.message else ''
         super().__init__(transfer_id, f"transfer {transfer_id} failed ({failure.reason.value}){detail}")
         self.failure: FailureInfo = failure
+
+
+class TransferAbortedError(TransferError):
+    """The download was aborted, there is nothing to read of it"""
+
+    def __init__(self, transfer_id: TransferId) -> None:
+        super().__init__(transfer_id, f"transfer {transfer_id} was aborted")
+
+
+class DownloadRestartedError(TransferError):
+    """The download began again: with ``restart()``, because the size of the
+    file of the user changed, or because what was received is gone. What was
+    read before that can be wrong
+    """
+
+    def __init__(self, transfer_id: TransferId) -> None:
+        super().__init__(transfer_id, f"transfer {transfer_id} started over, what was read of it can be wrong")
 
 
 class TransferRemovedError(TransferError):

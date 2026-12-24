@@ -19,7 +19,8 @@ file that got its name is always found again, whatever the settings say by then
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Coroutine
+from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict, dataclass
 import enum
 import errno
@@ -28,7 +29,7 @@ import logging
 from pathlib import Path
 import re
 import sys
-from typing import Protocol, TypeVar, TypeVarTuple
+from typing import Any, Protocol, TypeVar, TypeVarTuple
 
 from ..._model.enums import OnExists
 from ..._model.storage import FinalisationLog, Recovery, RecoveryKind
@@ -177,6 +178,8 @@ class Finaliser:
     """Does the steps, and checks what a crash left
 
     :param io: runs a blocking function in a thread and cannot be interrupted
+    :param alone: held while the partial file is moved or removed, nobody reads
+        it then. Not while it is copied, which can take minutes
     :param platform: ``sys.platform``, changed by tests
     :param use_links: ``False`` never makes a hard link
     """
@@ -185,6 +188,7 @@ class Finaliser:
         self,
         ops: FileOps,
         io: Io,
+        alone: Callable[[int], AbstractAsyncContextManager[None]],
         install_id: str,
         *,
         platform: str = sys.platform,
@@ -192,6 +196,7 @@ class Finaliser:
     ) -> None:
         self._ops: FileOps = ops
         self._io: Io = io
+        self._alone: Callable[[int], AbstractAsyncContextManager[None]] = alone
         self._install_id: str = install_id
         self._platform: str = platform
         self._use_links: bool = use_links
@@ -229,7 +234,7 @@ class Finaliser:
         if record is not None and record.expected_size == size and await self._io(self._has_its_name, record):
             # By an earlier try that did not get to the commit
             placed = Path(record.target or '')
-            await run_to_completion(self._commit(record, original, placed, log))
+            await run_to_completion(self._in_turn(transfer_id, self._commit(record, original, placed, log)))
             return placed
 
         going_on = None
@@ -274,7 +279,12 @@ class Finaliser:
 
         # From the first name that is taken to the last file that is removed
         # nobody may leave: afterwards the download is complete or it is not
-        return await run_to_completion(self._place(transfer_id, original, source, record, size, target, on_exists, log))
+        place = self._place(transfer_id, original, source, record, size, target, on_exists, log)
+        return await run_to_completion(self._in_turn(transfer_id, place))
+
+    async def _in_turn(self, transfer_id: int, work: Coroutine[Any, Any, T]) -> T:
+        async with self._alone(transfer_id):
+            return await work
 
     def _crosses(self, original: Path, directory: Path) -> bool:
         return self._ops.device(original) != self._ops.device(directory)
@@ -357,7 +367,7 @@ class Finaliser:
         except FileNotFoundError:
             pass
 
-    async def undo(self, original: Path | None, log: FinalisationLog) -> bool:
+    async def undo(self, transfer_id: int, original: Path | None, log: FinalisationLog) -> bool:
         """Forget the name that was chosen, the file is to go somewhere else.
         What was made for it is removed, the partial file stays. A file that
         got its name is committed instead
@@ -380,7 +390,7 @@ class Finaliser:
             await log.store(None)
             return True
 
-        await run_to_completion(self._commit(record, original, placed, log))
+        await run_to_completion(self._in_turn(transfer_id, self._commit(record, original, placed, log)))
         return False
 
     def _take_back(self, record: FinalisationRecord, original: Path) -> Path | None:

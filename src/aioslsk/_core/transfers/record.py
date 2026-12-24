@@ -119,6 +119,8 @@ class TransferActivity:
     after a start until the storage confirms it
     """
     queue: QueueInfo | None = None
+    generation: int = 0
+    """Goes up when what was received so far is given up, or is replaced"""
 
 
 @dataclass(slots=True, eq=False)
@@ -166,6 +168,16 @@ class TransferRecord:
     @property
     def state(self) -> TransferState:
         return self.data.state
+
+    @property
+    def available(self) -> int:
+        """The bytes from the start of the file that are known to be stored"""
+        data = self.data
+        if data.state is S.COMPLETE:
+            return data.size or 0
+
+        # The peer can announce another size while the old data is there
+        return self.activity.bytes_transferred if data.partial_size == data.size else 0
 
     @property
     def key(self) -> tuple[str, str, TransferDirection]:
@@ -271,6 +283,7 @@ def _start_over(record: TransferRecord) -> None:
         data.local_path = None
 
     record.activity.bytes_transferred = 0
+    record.activity.generation += 1
 
 
 def snapshot_of(record: TransferRecord, destination: Path | None = None) -> TransferSnapshot:

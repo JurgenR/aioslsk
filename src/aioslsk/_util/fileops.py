@@ -76,6 +76,14 @@ class FileOps:
         """Open a file that is there, for appending. It is not a link"""
         return os.open(long_path(path), os.O_WRONLY | os.O_APPEND | _OPEN_FLAGS)
 
+    def read_at(self, path: Path, offset: int, size: int) -> bytes:
+        """Read from a file that is not kept open. Fewer bytes than ``size``
+        when the file ends
+        """
+        with open(long_path(path), 'rb') as file:
+            file.seek(offset)
+            return file.read(size)
+
     def write(self, fd: int, data: bytes | memoryview) -> int:
         return os.write(fd, data)
 

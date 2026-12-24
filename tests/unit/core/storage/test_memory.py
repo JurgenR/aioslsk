@@ -62,6 +62,27 @@ class TestWriting:
         assert len(storage) == 2
 
 
+class TestRead:
+    async def test_what_was_written_is_there_at_once(self):
+        storage = MemoryDownloadStorage()
+        writer = await storage.open_partial(snapshot(), 10, resume=False)
+        await writer.write(b'hello')
+
+        assert await storage.held(snapshot()) == 5
+        data = await storage.read(snapshot(), 1, 3)
+        await writer.write(b'world')  # what was given does not hold on to the buffer
+
+        assert data == b'ell'
+        assert await storage.read(snapshot(), 8, 100) == b'ld'
+
+    async def test_nothing_there(self):
+        storage = MemoryDownloadStorage()
+
+        assert await storage.held(snapshot()) == 0
+        with pytest.raises(FileNotFoundError):
+            await storage.read(snapshot(), 0, 10)
+
+
 class TestFinalise:
     async def test_a_full_download_is_committed_without_a_path(self, tmp_path):
         storage = MemoryDownloadStorage()

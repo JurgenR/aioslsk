@@ -53,15 +53,26 @@ class Decisions(Protocol):
 
 
 class _Log:
-    """The finalisation log of one transfer"""
+    """The finalisation log of one transfer
+
+    :param replacing: the file is not the one that was being received, and
+        somebody can have read of that one
+    """
 
     def __init__(
-        self, service: TransferService, decisions: Decisions, record: TransferRecord, *, recovering: bool = False
+        self,
+        service: TransferService,
+        decisions: Decisions,
+        record: TransferRecord,
+        *,
+        recovering: bool = False,
+        replacing: bool = False,
     ) -> None:
         self._service: TransferService = service
         self._decisions: Decisions = decisions
         self._entry: TransferRecord = record
         self._recovering: bool = recovering
+        self._replacing: bool = replacing
         self.committed: bool = False
 
     @property
@@ -81,6 +92,8 @@ class _Log:
             raise OSError(errno.EIO, f"the completion could not be stored : {exc}") from exc
 
         self.committed = True
+        if self._replacing:
+            self._service.data_replaced(self._entry)
 
 
 class StorageFinisher:
@@ -165,7 +178,7 @@ class StorageFinisher:
             logger.warning("cannot look for the file of transfer %d", record.id, exc_info=exc)
             return False
 
-        log = _Log(self._service, self._decisions, record)
+        log = _Log(self._service, self._decisions, record, replacing=record.available > 0)
         try:
             return await self._storage.adopt_existing(self._service.snapshot(record), size, target, log)
 

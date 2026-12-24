@@ -397,6 +397,36 @@ class TestDiscard:
         await s.storage.discard(s.snapshot(), FakeLog())
 
 
+class TestRead:
+    async def test_what_was_written_is_there_at_once(self, s: Setup):
+        writer = await s.storage.open_partial(s.snapshot(), 10, resume=False)
+        await writer.write(b'hello')
+        snapshot = s.snapshot(incomplete_path=writer.incomplete_path)
+
+        assert await s.storage.held(snapshot) == 5
+        assert await s.storage.read(snapshot, 1, 3) == b'ell'
+        assert await s.storage.read(snapshot, 3, 100) == b'lo'
+        assert await s.storage.read(snapshot, 5, 100) == b''
+        await writer.close()
+
+    async def test_nothing_there(self, s: Setup):
+        for path in (None, s.incomplete / 'gone'):
+            assert await s.storage.held(s.snapshot(incomplete_path=path)) == 0
+            with pytest.raises(FileNotFoundError):
+                await s.storage.read(s.snapshot(incomplete_path=path), 0, 10)
+
+    async def test_nothing_is_left_of_the_turns(self, s: Setup):
+        writer = await s.storage.open_partial(s.snapshot(), 10, resume=False)
+        await writer.write(b'hello')
+        snapshot = s.snapshot(incomplete_path=writer.incomplete_path)
+
+        reads = await asyncio.gather(*(s.storage.read(snapshot, offset, 1) for offset in range(5)))
+        await s.storage.discard(snapshot, FakeLog())
+
+        assert b''.join(reads) == b'hello'
+        assert s.storage._turns == {}
+
+
 class TestCleanup:
     def make(self, folder: Path, *names: str) -> None:
         folder.mkdir(parents=True, exist_ok=True)

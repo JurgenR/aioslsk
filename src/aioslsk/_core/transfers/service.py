@@ -198,6 +198,7 @@ class TransferService:
         status of the user is about
         """
         self._creating: dict[TransferKey, asyncio.Future[TransferRecord]] = {}
+        self._on_changed: Callable[[TransferRecord, bool], None] = lambda record, only_progress: None
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -457,6 +458,12 @@ class TransferService:
 
     # Changing
 
+    def set_change_listener(self, listener: Callable[[TransferRecord, bool], None]) -> None:
+        """Set what is told that a transfer changed, and whether that is only
+        that more bytes moved. It must not change a transfer
+        """
+        self._on_changed = listener
+
     def move(
         self,
         record: TransferRecord,
@@ -504,6 +511,7 @@ class TransferService:
             record.activity.step = step
 
         self._sync_following(record)
+        self._on_changed(record, False)
         if publish:
             self.announce(record, previous)
 
@@ -526,7 +534,12 @@ class TransferService:
         if not 0 <= size <= MAX_INTEGER:
             raise ValueError(f"size {size} cannot be stored")
 
+        if record.data.size not in (None, size):
+            # What there is of the file is of another one
+            record.activity.generation += 1
+
         record.data.size = size
+        self._on_changed(record, False)
 
     def set_step(self, record: TransferRecord, step: AttemptStep | None) -> None:
         """Set the step of the try that is in progress, shown in the snapshot"""
@@ -539,9 +552,19 @@ class TransferService:
         :meth:`save_durable` before the first byte is written to it
         """
         self._require_owned(record)
+        if received < record.available:
+            record.activity.generation += 1
+
         record.data.incomplete_path = incomplete_path
         record.data.partial_size = size
         record.activity.bytes_transferred = received
+        self._on_changed(record, False)
+
+    def data_replaced(self, record: TransferRecord) -> None:
+        """The file is not the one that was being received"""
+        self._require_owned(record)
+        record.activity.generation += 1
+        self._on_changed(record, False)
 
     def set_upload(self, record: TransferRecord, local_path: Path, size: int) -> None:
         """Set the shared file that an upload is of, as it is now. Stored with
@@ -560,6 +583,7 @@ class TransferService:
         """Count bytes that were received and written, or sent. Not stored"""
         self._require_owned(record)
         record.activity.bytes_transferred += count
+        self._on_changed(record, True)
 
     def set_speed(self, record: TransferRecord, speed: float) -> None:
         """Set the smoothed speed, in bytes per second. Not stored"""
@@ -641,6 +665,7 @@ class TransferService:
         _finished(record, local_path)
         previous = transition(record, TransferState.COMPLETE, now, recovering=recovering)
         self._sync_following(record)
+        self._on_changed(record, False)
         self._publish(TransferStateChanged(self.snapshot(record), previous))
         return previous
 
@@ -653,6 +678,7 @@ class TransferService:
         data.finalisation = None
         record.activity.bytes_transferred = 0
         self._store.put(to_stored(data))
+        self._on_changed(record, False)
 
     def save(self, record: TransferRecord) -> None:
         """Store what changed of a record that is not its state
@@ -684,6 +710,7 @@ class TransferService:
         del self._entries[record.id]
         self._unindex(record)
         self._sync_following(record)
+        self._on_changed(record, False)
 
         self._store.delete(record.id)
         self._publish(TransferRemoved(record.id, self.snapshot(record)))

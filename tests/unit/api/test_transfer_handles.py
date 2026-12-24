@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 
+from aioslsk._api.handles import Transfer
 from aioslsk._api.remote_shares import RemoteShares
 from aioslsk._api.run import RunAccess
 from aioslsk._api.transfers import DirectoryDownloadError
@@ -24,6 +25,7 @@ from aioslsk._model.errors import (
     InvalidTransferOperation,
     PeerError,
     StoreError,
+    TransferAbortedError,
     TransferFailedError,
     TransferRemovedError,
     UnsafeDownloadPathError,
@@ -509,3 +511,83 @@ class TestApi:
 
         with pytest.raises(ClientStoppedError):
             await api.download('alice', FILE)
+
+
+class TestReading:
+    async def receive(self, rig: Rig, transfer: Transfer, data: bytes) -> None:
+        """All of the file, and the download is paused before it is finished"""
+        service = rig.transfers.service
+        record = service.get(transfer.id)
+        assert record is not None
+        rig.transfers.controller._move(record, S.CONNECTING)
+        service.set_size(record, len(data))
+        writer = await rig.storage.open_partial(service.snapshot(record), len(data), resume=False)
+        await writer.write(data)
+        await writer.close()
+        service.set_partial(record, writer.incomplete_path, len(data), len(data))
+        rig.transfers.controller._move(record, S.TRANSFERRING)
+        rig.transfers.controller._move(record, S.PAUSED)
+
+    async def test_a_reader(self, rig: Rig):
+        transfer = await rig.api.download('alice', FILE)
+        await self.receive(rig, transfer, b'hello world')
+
+        async with transfer.open_reader() as reader:
+            assert await reader.wait_size() == reader.size == reader.available == 11
+            assert await reader.read(5) == b'hello'
+            reader.seek(6)
+            assert (await reader.read(), await reader.read()) == (b'world', b'')
+
+        with pytest.raises(ValueError, match='closed'):
+            await reader.read()
+
+    @pytest.mark.parametrize(
+        ('start', 'end', 'expected'),
+        [
+            (0, None, [b'hell', b'o wo', b'rld']),
+            (6, None, [b'worl', b'd']),
+            (0, 5, [b'hell', b'o']),
+            (4, 8, [b'o wo']),
+            (6, 100, [b'worl', b'd']),
+            (11, None, []),
+            (50, 60, []),
+            (5, 5, []),
+            (5, 2, []),
+        ],
+    )
+    async def test_a_part(self, rig: Rig, start: int, end: int | None, expected: list[bytes]):
+        transfer = await rig.api.download('alice', FILE)
+        await self.receive(rig, transfer, b'hello world')
+
+        assert [chunk async for chunk in transfer.iter_bytes(start, end, chunk_size=4)] == expected
+
+    @pytest.mark.parametrize('arguments', [{'start': -1}, {'end': -1}, {'chunk_size': 0}])
+    async def test_a_mistake_is_told_at_once(self, rig: Rig, arguments: dict[str, int]):
+        transfer = await rig.api.download('alice', FILE)
+
+        with pytest.raises(ValueError):
+            transfer.iter_bytes(**arguments)
+
+    async def test_what_cannot_be_read(self, rig: Rig):
+        transfer = await rig.api.download('alice', FILE)
+        await transfer.abort()
+        with pytest.raises(TransferAbortedError):
+            transfer.iter_bytes()
+
+        await transfer.remove()
+        with pytest.raises(TransferRemovedError):
+            transfer.open_reader()
+
+        other = await rig.api.download('alice', FILE + '2')
+        await rig.transfers.stop()
+        rig.running = False
+        with pytest.raises(ClientStoppedError):
+            other.open_reader()
+
+    async def test_an_upload_is_not_read(self, rig: Rig):
+        record = await rig.transfers.service.add_upload('alice', FILE, rig.root / 'x', 1)
+        upload = rig.api.get(record.id)
+        assert upload is not None
+
+        with pytest.raises(InvalidTransferOperation, match='upload'):
+            upload.open_reader()

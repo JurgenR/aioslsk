@@ -8,6 +8,7 @@ anything that is not listed. ``aioslsk.protocol`` is public and provisional
 from ._api.chat import Chat
 from ._api.handles import Transfer
 from ._api.interests import Interests
+from ._api.readers import DownloadReader
 from ._api.remote_shares import RemoteShares
 from ._api.rooms import Rooms
 from ._api.search import Search, Searches, Wishlist
@@ -69,6 +70,7 @@ __all__ = [
     'Config',
     'Credentials',
     'DirectoryListing',
+    'DownloadReader',
     'FailureInfo',
     'Interests',
     'ListingId',

@@ -573,6 +573,10 @@ class TransferController:
                 if not record.removed and record.state in FINISHED:
                     self._settle(record)
 
+    def is_removing(self, record: TransferRecord) -> bool:
+        """Whether an abort of the transfer is the first step of its removal"""
+        return record.id in self._removing
+
     async def request_place_in_queue(self, record: TransferRecord) -> int:
         """Ask the peer for the place of the download in its queue
 
