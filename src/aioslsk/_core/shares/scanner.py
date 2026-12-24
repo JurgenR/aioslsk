@@ -63,7 +63,7 @@ class _ChangedError(Exception):
 
 
 class _UnavailableError(Exception):
-    """The shared directory itself cannot be read"""
+    """The shared directory itself cannot be read, or its disk is not there"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -543,6 +543,11 @@ class Scanner:
         seen: set[str] = set()
         unknown: set[str] = set()
         while batch := await self._in_thread(_next_folders, folders):
+            if not batch[0].folder and batch[0].empty and target.share_id in await self._index.counts():
+                # What a disk that is not mounted leaves behind. Whoever emptied
+                # it can remove the share
+                raise _UnavailableError("it is empty and there were files in it, its disk may not be mounted")
+
             readable = [folder for folder in batch if folder.readable]
             seen.update(folder.folder for folder in batch)
             unknown.update(folder.folder for folder in batch if not folder.readable)

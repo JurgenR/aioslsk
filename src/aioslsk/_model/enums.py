@@ -67,7 +67,9 @@ class ShareStatus(enum.Enum):
     SCANNING = 'scanning'
     READY = 'ready'
     UNAVAILABLE = 'unavailable'
-    """The directory could not be read. What was found before stays shared"""
+    """The directory could not be read, or it is empty and there were files in
+    it, as when its disk is not mounted. What was found before stays shared
+    """
 
 
 class UploadPermission(enum.Enum):

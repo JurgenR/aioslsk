@@ -52,6 +52,8 @@ class WalkedFolder:
     """The names that were looked at, by their :func:`name_key`. ``None`` is
     everything in the folder
     """
+    empty: bool = False
+    """There is nothing in it at all, also nothing that is excluded"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +108,7 @@ def walk(
             yield WalkedFolder(folder.remote, readable=False, issues=[_issue(folder.path, exc)])
             continue
 
+        empty = not entries
         names = None if wanted is None else _wanted_in(folder, wanted)
         if names is not None:
             entries = [entry for entry in entries if name_key(entry.name) in names]
@@ -115,6 +118,7 @@ def walk(
             return
 
         result.only = names
+        result.empty = empty
         yield result
 
 
