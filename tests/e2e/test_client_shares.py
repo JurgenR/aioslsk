@@ -6,7 +6,9 @@ import asyncio
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from datetime import timedelta
+import os
 from pathlib import Path
+import shutil
 import threading
 
 import pytest
@@ -316,11 +318,16 @@ class TestChanging:
             await alice.client.shares.remove_directory(music)
 
     @pytest.mark.parametrize('leaves_a_folder', [False, True])
-    async def test_a_directory_that_disappears(self, make, music: Path, leaves_a_folder: bool):
+    async def test_a_directory_that_disappears(
+        self, make, music: Path, leaves_a_folder: bool, monkeypatch: pytest.MonkeyPatch
+    ):
+        mounts = {str(music.resolve())}
+        monkeypatch.setattr(os.path, 'ismount', lambda path: str(path) in mounts)
         alice = make(SharedDirectoryConfig(music))
         await alice.client.start()
         await alice.idle()
         music.rename(music.with_name('away'))
+        mounts.clear()
         if leaves_a_folder:
             music.mkdir()
 
@@ -330,6 +337,19 @@ class TestChanging:
         assert (directory.status, directory.files) == (ShareStatus.UNAVAILABLE, 2)
         assert directory.last_error
         assert alice.told == (2, 2)
+
+    async def test_a_directory_that_is_emptied(self, make, music: Path):
+        alice = make(SharedDirectoryConfig(music))
+        await alice.client.start()
+        await alice.idle()
+        shutil.rmtree(music)
+        music.mkdir()
+
+        await alice.client.shares.scan()
+
+        (directory,) = alice.client.shares.directories
+        assert (directory.status, directory.files, directory.last_error) == (ShareStatus.READY, 0, None)
+        assert alice.told == (0, 0)
 
 
 class TestScanning:

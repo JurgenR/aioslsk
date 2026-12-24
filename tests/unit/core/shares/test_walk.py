@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from aioslsk._core.shares.exclude import Exclusions
-from aioslsk._core.shares.walk import WalkedFolder, walk
+from aioslsk._core.shares.walk import WalkedFolder, is_mounted, mount_of, walk
 from aioslsk._model.config import ExcludeRules, SharedDirectoryConfig
 from aioslsk._store.shares_index import ScannedFile
 
@@ -227,3 +227,30 @@ class TestLinks:
             pytest.skip("this disk tells upper and lower case apart")
 
         assert files(read(share, share / 'PRIVATE')) == ['a']
+
+
+class TestMount:
+    def test_a_real_one(self, tmp_path: Path):
+        """Whatever this system has"""
+        mount = mount_of(tmp_path)
+
+        assert mount is not None and is_mounted(mount)
+        assert tmp_path.resolve().is_relative_to(mount)
+        assert not is_mounted(str(tmp_path))
+        assert not is_mounted(str(tmp_path / 'gone'))
+
+    def test_the_nearest_one_behind_the_links(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        (tmp_path / 'usb' / 'music').mkdir(parents=True)
+        link(tmp_path / 'link', tmp_path / 'usb' / 'music')
+        mounts = {tmp_path.resolve(), tmp_path.resolve() / 'usb'}
+        monkeypatch.setattr(os.path, 'ismount', lambda path: Path(path) in mounts)
+
+        assert mount_of(tmp_path / 'link') == str(tmp_path.resolve() / 'usb')
+
+    @pytest.mark.skipif(sys.platform != 'linux', reason="other systems have no such names")
+    def test_a_path_that_is_no_text(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        odd = tmp_path / os.fsdecode(b'\xff')
+        odd.mkdir()
+        monkeypatch.setattr(os.path, 'ismount', lambda path: Path(path) == odd.resolve())
+
+        assert mount_of(odd) is None
