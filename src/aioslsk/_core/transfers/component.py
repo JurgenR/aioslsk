@@ -130,6 +130,26 @@ class Transfers:
             paused=paused,
         )
 
+    async def set_destination(
+        self, record: TransferRecord, *, directory: StrPath | None = None, filename: str | None = None
+    ) -> None:
+        """Change where the file of a download goes, ``None`` leaves that part
+        as it is
+
+        :raise ValueError: ``directory`` is relative and there is no download
+            directory in the settings
+        :raise UnsafeDownloadPathError: ``directory`` leaves the download
+            directory
+        :raise InvalidTransition: the download is complete, or it is an upload
+        """
+        self.controller.require_running()
+        override = None
+        if directory is not None:
+            self._require_destination(directory)
+            override = self.planner.override(directory)
+
+        await self.controller.set_destination(record, override, filename)
+
     def _require_destination(self, directory: StrPath | None) -> None:
         if not getattr(self.storage, 'needs_target', True):
             return

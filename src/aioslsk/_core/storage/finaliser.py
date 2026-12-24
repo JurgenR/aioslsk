@@ -11,21 +11,22 @@ The steps, for a file that was received in full:
 5. the transfer is stored as complete, durably
 6. what is left of the download is removed
 
-Steps 3 to 6 cannot be interrupted. Where the name is taken by moving the
-file, so that the partial name is gone at once, a record of what is going to
-happen is stored first, and what the record says is checked when the client
-starts
+Steps 3 to 6 cannot be interrupted. A record of what is going to happen is
+stored before a name is taken, and what it says is checked when the client
+starts, when the download is resumed and when it is to go somewhere else. So a
+file that got its name is always found again, whatever the settings say by then
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import asdict, dataclass
 import enum
 import errno
 import json
 import logging
 from pathlib import Path
+import re
 import sys
 from typing import Protocol, TypeVar, TypeVarTuple
 
@@ -39,6 +40,7 @@ __all__ = [
     'Finaliser',
     'Phase',
     'Strategy',
+    'existing_file',
     'numbered',
     'staging_name',
 ]
@@ -50,10 +52,6 @@ Ts = TypeVarTuple('Ts')
 
 MAX_NUMBER: int = 100_000
 """How far ``name (n)`` goes before the download gives up"""
-ADOPT_SCAN: int = 100
-"""How many numbered names are searched for a link that an earlier try made,
-also when a name before it was freed meanwhile
-"""
 NO_HARD_LINKS: frozenset[int] = frozenset(
     {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK, errno.EACCES}
 )
@@ -105,6 +103,10 @@ class FinalisationRecord:
     """Device and file number of the empty file that this download made at
     ``target``. Only a file that is this one is ever removed again
     """
+    source_identity: list[int] | None = None
+    """Device and file number of the file that gets the name. It keeps them
+    when it is linked or moved, so it is known again under the new name
+    """
 
     def dumps(self) -> str:
         return json.dumps(asdict(self), sort_keys=True)
@@ -124,6 +126,7 @@ class FinalisationRecord:
                 base=None if raw.get('base') is None else str(raw['base']),
                 source_stamp=_numbers(raw.get('source_stamp')),
                 target_identity=_numbers(raw.get('target_identity')),
+                source_identity=_numbers(raw.get('source_identity')),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"not a finalisation record : {text[:80]!r}") from exc
@@ -135,6 +138,35 @@ def numbered(target: Path, number: int) -> Path:
         return target
 
     return target.with_name(f"{target.stem} ({number}){target.suffix}")
+
+
+def existing_file(ops: FileOps, target: Path, size: int, own: Collection[list[int]] = ()) -> Path | None:
+    """The file of ``size`` bytes at ``target`` or at a numbered name of it,
+    the lowest number first. Numbers can be missing: files get deleted
+
+    A symbolic link does not count, what it points to can go away. Whether
+    capitals matter is up to the file system
+
+    :param own: the files that are only there for the download itself, by
+        identity. These do not count, also not under another name
+    """
+
+    def fits(candidate: Path) -> bool:
+        return ops.file_size(candidate) == size and ops.identity(candidate) not in own
+
+    if fits(target):
+        return target
+
+    # Nearly every name in a large folder is another one, which is seen
+    # without the pattern
+    start = f'{target.stem} ('.casefold()
+    pattern = re.compile(rf'{re.escape(target.stem)} \(([1-9][0-9]*)\){re.escape(target.suffix)}', re.IGNORECASE)
+    numbers = {
+        int(match[1])
+        for name in ops.names(target.parent)
+        if name.casefold().startswith(start) and (match := pattern.fullmatch(name))
+    }
+    return next((path for number in sorted(numbers) if fits(path := numbered(target, number))), None)
 
 
 def staging_name(install_id: str, transfer_id: int) -> str:
@@ -194,21 +226,30 @@ class Finaliser:
         except ValueError as exc:
             raise OSError(errno.EIO, f"finalisation interrupted : {exc}") from exc
 
-        if record is not None and await self._io(self._resumable, record, original, size, target):
-            if record.phase in (Phase.TARGET_RESERVED, Phase.MOVED) and record.base is not None:
-                # A name was chosen: the transaction goes on where it began
-                target = Path(record.base)
+        if record is not None and record.expected_size == size and await self._io(self._has_its_name, record):
+            # By an earlier try that did not get to the commit
+            placed = Path(record.target or '')
+            await run_to_completion(self._commit(record, original, placed, log))
+            return placed
 
+        going_on = None
+        if record is not None:
+            going_on = await self._io(self._going_on_at, record, original, size, target)
+
+        if record is not None and going_on is not None:
+            target = going_on
             await self._io(self._ops.makedirs, target.parent)
             source = original if record.staging is None else Path(record.staging)
             await self._io(self._remove_own_placeholder, record)
         else:
+            # Before anything of an earlier transaction is removed: the copy
+            # that it made can be all that is left
+            await self._io(self._check, original, size)
             if record is not None:
                 await self._io(self._drop_obsolete, record)
 
             record = None
             await self._io(self._ops.makedirs, target.parent)
-            await self._io(self._check, original, size)
             crossing = await self._io(self._crosses, original, target.parent)
             if crossing:
                 staging = target.parent / staging_name(self._install_id, transfer_id)
@@ -224,7 +265,7 @@ class Finaliser:
                     source_stamp=stamp,
                 )
                 await log.store(record.dumps())
-                await self._io(self._ops.copy, original, staging)
+                await self._io(self._copy, original, staging)
                 record.phase = Phase.STAGED
                 await log.store(record.dumps())
                 source = staging
@@ -249,27 +290,56 @@ class Finaliser:
 
         self._ops.fsync_path(original)
 
-    def _resumable(self, record: FinalisationRecord, original: Path, size: int, target: Path) -> bool:
-        """Whether what a record says is still there, and is the data that
-        this download has now: the same size, and the partial file that the
-        copy was made of has not been written to since
+    def _copy(self, original: Path, staging: Path) -> None:
+        """An old copy is not written over: it can have a second name by now"""
+        self._remove(staging)
+        self._ops.copy(original, staging)
+
+    def _going_on_at(self, record: FinalisationRecord, original: Path, size: int, target: Path) -> Path | None:
+        """The target that a transaction goes on with. ``None`` when what the
+        record says is not there any more, or is not the data that this
+        download has now: another size, or the partial file that the copy was
+        made of has been written to since
         """
         if record.phase is Phase.COPYING or record.expected_size != size:
-            return False
+            return None
 
+        begun = target if record.base is None else Path(record.base)
         if record.source_stamp is not None:
             stamp = self._ops.stamp(original)
             if stamp is not None and stamp != record.source_stamp:
-                return False
+                return None
 
+        # Once a name was made or moved to it goes on where it began. A link
+        # that was not made left nothing there
+        chosen = target if record.phase is Phase.STAGED or record.strategy is Strategy.LINK else begun
         if record.staging is None:
-            return self._ops.stat_size(original) == size
+            return chosen if self._ops.stat_size(original) == size else None
 
-        # The copy is next to the name that is going to be taken, or it is
-        # on another file system than the target now is
-        chosen = Path(record.base) if record.base is not None and record.phase is not Phase.STAGED else target
         staging = Path(record.staging)
-        return staging.parent == chosen.parent and self._ops.stat_size(staging) == size
+        if self._ops.stat_size(staging) != size:
+            return None
+
+        if staging.parent == chosen.parent:
+            return chosen
+
+        # The target moved away from the copy, which is all there is when
+        # the partial file is gone
+        return None if self._ops.stat_size(original) == size else begun
+
+    def _has_its_name(self, record: FinalisationRecord) -> bool:
+        """Whether the file that is at the target is the one of the download,
+        by what it is and not by its name or size alone
+        """
+        if record.phase not in (Phase.TARGET_RESERVED, Phase.MOVED) or record.target is None:
+            return False
+
+        path = Path(record.target)
+        return (
+            record.source_identity is not None
+            and self._ops.identity(path) == record.source_identity
+            and self._ops.stat_size(path) == record.expected_size
+        )
 
     def _drop_obsolete(self, record: FinalisationRecord) -> None:
         """A transaction of data that is not the data of now: the copy that
@@ -278,10 +348,98 @@ class Finaliser:
         """
         self._remove_own_placeholder(record)
         if record.staging is not None:
-            try:
-                self._ops.unlink(Path(record.staging))
-            except FileNotFoundError:
-                pass
+            self._remove(Path(record.staging))
+
+    def _remove(self, path: Path) -> None:
+        try:
+            self._ops.unlink(path)
+
+        except FileNotFoundError:
+            pass
+
+    async def undo(self, original: Path | None, log: FinalisationLog) -> bool:
+        """Forget the name that was chosen, the file is to go somewhere else.
+        What was made for it is removed, the partial file stays. A file that
+        got its name is committed instead
+
+        :return: ``False`` when the file is in its place
+        :raise OSError: it was not possible, or the copy that would be removed
+            is all there is. The record stays
+        """
+        try:
+            record = _load(log.data)
+        except ValueError as exc:
+            raise OSError(errno.EIO, f"finalisation interrupted : {exc}") from exc
+
+        if record is None:
+            return True
+
+        original = original or Path(record.source)
+        placed = await self._io(self._take_back, record, original)
+        if placed is None:
+            await log.store(None)
+            return True
+
+        await run_to_completion(self._commit(record, original, placed, log))
+        return False
+
+    def _take_back(self, record: FinalisationRecord, original: Path) -> Path | None:
+        """Remove what was made for the name
+
+        :return: where the file is, when it got its name. Nothing is removed
+            then
+        """
+        placed = self._placed(record, original)
+        if placed is not None:
+            return placed
+
+        if (
+            record.staging is not None
+            and self._ops.stat_size(Path(record.staging)) == record.expected_size
+            and self._ops.stat_size(original) != record.expected_size
+        ):
+            raise OSError(
+                errno.EBUSY, f"the partial file is gone and {record.staging} is all there is of it, resume the download"
+            )
+
+        self._drop_obsolete(record)
+        return None
+
+    def _placed(self, record: FinalisationRecord, original: Path) -> Path | None:
+        """Where the file is, when it got its name"""
+        if self._has_its_name(record):
+            return _optional(record.target)
+
+        if record.strategy is Strategy.LINK:
+            return None
+
+        if record.phase not in (Phase.TARGET_RESERVED, Phase.MOVED) or record.target is None:
+            return None
+
+        # Not every file system keeps the number of a file. It was moved when
+        # it is not where it was and the target has the size
+        target = Path(record.target)
+        if self._ops.stat_size(target) != record.expected_size:
+            return None
+
+        source_size = self._ops.stat_size(original if record.staging is None else Path(record.staging))
+        moved = record.phase is Phase.MOVED and source_size == record.expected_size
+        return target if source_size is None or moved else None
+
+    def discard(self, record: FinalisationRecord) -> None:
+        """Remove what a transaction made of a download that is thrown away,
+        with the file itself when it got its name: nobody was told that it is
+        complete
+        """
+        if self._has_its_name(record):
+            assert record.target is not None
+            self._ops.unlink(Path(record.target))
+
+        self._drop_obsolete(record)
+
+    def discard_unused(self, record: FinalisationRecord) -> None:
+        """Remove what a transaction made besides the file itself"""
+        self._drop_obsolete(record)
 
     def _remove_own_placeholder(self, record: FinalisationRecord) -> None:
         """The empty file that this download made to take a name that it did
@@ -324,61 +482,70 @@ class Finaliser:
         chosen: Path | None = None
         await self._io(self._expect_size, source, size)
 
+        if record is None:
+            stamp = await self._io(self._ops.stamp, original)
+            record = FinalisationRecord(
+                strategy,
+                str(original),
+                None,
+                None,
+                size,
+                Phase.TARGET_RESERVED,
+                base=str(target),
+                source_stamp=stamp,
+            )
+
         if strategy is Strategy.LINK:
-            chosen = await self._io(self._take_link, source, target)
+            chosen = await self._take_by_linking(source, target, record, log)
             if chosen is None:
                 strategy = Strategy.PLACEHOLDER  # this file system has no hard links
 
         if chosen is None:
-            if record is None:
-                stamp = await self._io(self._ops.stamp, original)
-                record = FinalisationRecord(
-                    strategy,
-                    str(original),
-                    None,
-                    None,
-                    size,
-                    Phase.TARGET_RESERVED,
-                    base=str(target),
-                    source_stamp=stamp,
-                )
-
             record.strategy = strategy
+            record.source_identity = await self._io(self._ops.identity, source)
             chosen = await self._take_by_moving(strategy, source, target, record, log)
 
-        await self._io(self._ops.fsync_dir, chosen.parent)
+        await self._commit(record, original, chosen, log)
+        return chosen
 
-        if record is not None:
+    async def _commit(self, record: FinalisationRecord, original: Path, chosen: Path, log: FinalisationLog) -> None:
+        """The file has its name: tell so and remove what is left"""
+        await self._io(self._ops.fsync_dir, chosen.parent)
+        if record.strategy is not Strategy.LINK and record.phase is not Phase.MOVED:
             record.phase = Phase.MOVED
-            record.target = str(chosen)
             await log.store(record.dumps())
 
         self._ops.checkpoint('before_commit')
         await log.commit(chosen)
         self._ops.checkpoint('after_commit')
+        await self._io(self._remove_leftovers, original, _optional(record.staging), chosen)
 
-        staging = None if record is None or record.staging is None else Path(record.staging)
-        await self._io(self._remove_leftovers, original, staging, chosen)
-        return chosen
-
-    def _take_link(self, source: Path, target: Path) -> Path | None:
+    async def _take_by_linking(
+        self, source: Path, target: Path, record: FinalisationRecord, log: FinalisationLog
+    ) -> Path | None:
         """Give the file a second name that nobody has. ``None`` when this
         file system cannot make a link
+
+        The name is stored before, as for a move: the partial name stays, but
+        it does not tell what the other one is
         """
-        for number in range(ADOPT_SCAN):
+        identity = await self._io(self._ops.identity, source)
+        number = 0
+        while number < MAX_NUMBER:
+            number, has_it = await self._io(self._next_name, target, number, identity)
             candidate = numbered(target, number)
-            if self._ops.same_file(candidate, source):
-                return candidate  # by an earlier try that did not finish
+            if has_it:
+                return candidate  # another name of the same file is as good
 
-        for number in range(MAX_NUMBER):
-            candidate = numbered(target, number)
+            record.source_identity = identity
+            await self._store_target(record, candidate, log)
             try:
-                self._ops.link(source, candidate)
-            except FileExistsError:
-                if self._ops.same_file(candidate, source):
-                    return candidate  # by an earlier try that did not finish
+                await self._io(self._ops.link, source, candidate)
 
+            except FileExistsError:
+                number += 1  # taken since it was looked at
                 continue
+
             except OSError as exc:
                 if exc.errno in NO_HARD_LINKS:
                     return None
@@ -387,6 +554,24 @@ class Finaliser:
 
             self._ops.checkpoint('after_link')
             return candidate
+
+        raise FileExistsError(errno.EEXIST, f"no free name for {target}")
+
+    def _next_name(self, target: Path, number: int, identity: list[int] | None) -> tuple[int, bool]:
+        """The first number from ``number`` on that nobody has, or that the
+        file has already
+
+        :return: the number, and whether the file has it
+        """
+        while number < MAX_NUMBER:
+            found = self._ops.identity(numbered(target, number))
+            if found is None:
+                return number, False
+
+            if found == identity:
+                return number, True
+
+            number += 1
 
         raise FileExistsError(errno.EEXIST, f"no free name for {target}")
 
@@ -451,13 +636,8 @@ class Finaliser:
         that it was put at is never one of these
         """
         for path in (original, staging):
-            if path is None or path == chosen:
-                continue
-
-            try:
-                self._ops.unlink(path)
-            except FileNotFoundError:
-                pass
+            if path is not None and path != chosen:
+                self._remove(path)
 
     # After a crash
 
@@ -485,9 +665,8 @@ class Finaliser:
         return verdict
 
     def _recover_plain(self, original: Path | None, size: int | None) -> Recovery:
-        """No record: the download stopped before a name was taken or after
-        a link. When all the bytes are there, it is finalised again, and a name
-        that is already the same file is adopted
+        """No record: the download stopped before a name was taken. When all
+        the bytes are there, it is finalised again
         """
         if original is None or size is None:
             return Recovery(RecoveryKind.NOTHING)
@@ -502,8 +681,6 @@ class Finaliser:
         source = original if record.staging is None else Path(record.staging)
         source_size = self._ops.stat_size(source)
         original_size = self._ops.stat_size(original)
-        target = None if record.target is None else Path(record.target)
-        target_size = None if target is None else self._ops.stat_size(target)
 
         if (
             record.source_stamp is not None
@@ -539,17 +716,18 @@ class Finaliser:
             return _ambiguous("the copy is gone")
 
         # TARGET_RESERVED or MOVED: the source is the copy, when there is one
+        placed = self._placed(record, original)
         if source_size is None:
-            if target is not None and target_size == record.expected_size:
-                return Recovery(RecoveryKind.COMPLETE, local_path=target)
+            if placed is not None:
+                return Recovery(RecoveryKind.COMPLETE, local_path=placed)
 
             return _ambiguous("the data is gone and the target is not what it should be")
 
         if source_size != record.expected_size:
             return _ambiguous("the data is not what it should be")
 
-        if record.phase is Phase.MOVED and target is not None and target_size == record.expected_size:
-            return Recovery(RecoveryKind.COMPLETE, local_path=target)
+        if record.phase is Phase.MOVED and placed is not None:
+            return Recovery(RecoveryKind.COMPLETE, local_path=placed)
 
         return Recovery(RecoveryKind.FINALISE)
 

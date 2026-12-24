@@ -12,6 +12,7 @@ import ctypes
 import os
 from pathlib import Path
 import shutil
+import stat
 import sys
 
 __all__ = [
@@ -71,10 +72,9 @@ class FileOps:
         flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL | _OPEN_FLAGS
         return os.open(long_path(path), flags, 0o666)
 
-    def open_append(self, path: Path, *, truncate: bool = False) -> int:
+    def open_append(self, path: Path) -> int:
         """Open a file that is there, for appending. It is not a link"""
-        flags = os.O_WRONLY | os.O_APPEND | _OPEN_FLAGS | (os.O_TRUNC if truncate else 0)
-        return os.open(long_path(path), flags)
+        return os.open(long_path(path), os.O_WRONLY | os.O_APPEND | _OPEN_FLAGS)
 
     def write(self, fd: int, data: bytes | memoryview) -> int:
         return os.write(fd, data)
@@ -120,6 +120,24 @@ class FileOps:
 
         return info.st_size
 
+    def file_size(self, path: Path) -> int | None:
+        """The size of a regular file, ``None`` when there is none or when
+        something else has the name, such as a symbolic link
+        """
+        try:
+            info = os.stat(long_path(path), follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+
+        return info.st_size if stat.S_ISREG(info.st_mode) else None
+
+    def names(self, directory: Path) -> list[str]:
+        """The names in a folder, none when it is not there"""
+        try:
+            return os.listdir(long_path(directory))
+        except FileNotFoundError:
+            return []
+
     def stamp(self, path: Path) -> list[int] | None:
         """What identifies the data of a file as it is now: its size, when it
         was last written and which file it is. ``None`` when it is not there
@@ -142,17 +160,15 @@ class FileOps:
 
         return [info.st_dev, info.st_ino]
 
+    def links(self, path: Path) -> int:
+        """How many names a file has"""
+        return os.stat(long_path(path)).st_nlink
+
     def device(self, path: Path) -> int:
         return os.stat(long_path(path)).st_dev
 
     def free_space(self, path: Path) -> int:
         return shutil.disk_usage(long_path(path)).free
-
-    def same_file(self, first: Path, second: Path) -> bool:
-        try:
-            return os.path.samefile(long_path(first), long_path(second))
-        except FileNotFoundError:
-            return False
 
     def link(self, source: Path, candidate: Path) -> None:
         os.link(long_path(source), long_path(candidate))

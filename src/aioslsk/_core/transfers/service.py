@@ -465,6 +465,7 @@ class TransferService:
         *,
         step: AttemptStep | Keep | None = KEEP,
         retry: RetryInfo | Keep = KEEP,
+        start_over: bool = False,
         publish: bool = True,
     ) -> TransferState:
         """Change the state of ``record``
@@ -475,6 +476,7 @@ class TransferService:
 
         :param step: the step of the try that the new state is for
         :param retry: the retry accounting that goes with the new state
+        :param start_over: nothing of the previous run counts any more
         :return: the state it came from
         :raise InvalidTransition: the state table does not allow it
         :raise StaleTransferError: the transfer was removed
@@ -486,7 +488,7 @@ class TransferService:
         # the table, the store or its queue, leaves the record, the store and
         # the events as they were. What follows cannot fail for the record
         trial = TransferRecord(copy.copy(record.data), copy.copy(record.activity), record.lock)
-        transition(trial, to, now, failure)
+        transition(trial, to, now, failure, start_over=start_over)
         if retry is not KEEP:
             trial.data.retry = retry
 
@@ -494,7 +496,7 @@ class TransferService:
         self._store.check(stored)
         self._store.put(stored)
         data = record.data
-        previous = transition(record, to, now, failure)
+        previous = transition(record, to, now, failure, start_over=start_over)
         if retry is not KEEP:
             data.retry = retry
 
@@ -580,6 +582,24 @@ class TransferService:
         # The record is changed once the store has the row
         self._store.put(stored)
         record.data.retry = retry
+
+    def set_destination(self, record: TransferRecord, directory: str | None, filename: str | None) -> None:
+        """Set where the file of a download goes and store it, ``None`` leaves
+        that part as it is
+        """
+        self._require_owned(record)
+        data = record.data
+        changed = replace(
+            data,
+            directory_override=data.directory_override if directory is None else directory,
+            filename_override=data.filename_override if filename is None else filename,
+        )
+        stored = to_stored(changed)
+        self._store.check(stored)
+        # The record is changed once the store has the row
+        self._store.put(stored)
+        data.directory_override = changed.directory_override
+        data.filename_override = changed.filename_override
 
     async def store_finalisation(self, record: TransferRecord, data: str | None) -> None:
         """Store what a storage keeps to finish a download after a crash,

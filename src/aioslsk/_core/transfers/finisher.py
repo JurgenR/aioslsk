@@ -147,6 +147,59 @@ class StorageFinisher:
         if not log.committed:
             raise RuntimeError(f"the storage finalised transfer {record.id} without committing it")
 
+    async def adopt_existing_locked(self, record: TransferRecord, size: int) -> bool:
+        """Complete a transfer with a file that is in its place already, when
+        there is one of ``size`` bytes. The caller holds the lock
+
+        :return: whether the transfer is complete now
+        :raise OSError: the completion could not be stored
+        """
+        if not getattr(self._storage, 'needs_target', True):
+            return False
+
+        try:
+            target = self._planner.target_of(record)
+
+        except (OSError, UnsafeDownloadPathError) as exc:
+            # Not a reason to do without the file: it is received like any other
+            logger.warning("cannot look for the file of transfer %d", record.id, exc_info=exc)
+            return False
+
+        log = _Log(self._service, self._decisions, record)
+        try:
+            return await self._storage.adopt_existing(self._service.snapshot(record), size, target, log)
+
+        except Exception:
+            if not log.committed:
+                raise
+
+            logger.warning("transfer %d is complete, its clean-up failed", record.id, exc_info=True)
+            return True
+
+    async def give_up_place_locked(self, record: TransferRecord) -> bool:
+        """The file of a transfer that is not running is to go somewhere else.
+        A finalisation that was cut short may have chosen a name, which it
+        would go on with. The caller holds the lock
+
+        :return: ``False`` when it is too late: the file is in its place and
+            the transfer is complete
+        :raise OSError: what the finalisation did could not be taken back, or
+            not without losing data
+        """
+        if record.data.finalisation is None or record.state not in RECOVERABLE:
+            return True
+
+        log = _Log(self._service, self._decisions, record, recovering=True)
+        try:
+            return await self._storage.undo_finalise(self._service.snapshot(record), log)
+
+        except Exception:
+            if not log.committed:
+                raise
+
+            logger.warning("transfer %d is complete, its clean-up failed", record.id, exc_info=True)
+            return False
+
     # Throwing away
 
     async def _discard_locked(self, record: TransferRecord) -> None:
@@ -156,15 +209,15 @@ class StorageFinisher:
         except StaleTransferError:
             pass
 
-    async def discard_aborted(self, record: TransferRecord, *, force: bool) -> None:
-        """Delete the partial data of an aborted transfer, the caller holds
-        the lock and has ended the attempt
+    async def discard_locked(self, record: TransferRecord, *, force: bool) -> None:
+        """Delete the partial data of a transfer that is aborted or starts
+        over, the caller holds the lock and has ended the attempt
 
         When the transfer was aborted before, an abort that was cut short or
         failed may have left data: the transfer keeps what it knows of the
         data until the data is gone
 
-        :param force: the transfer is aborted by this call
+        :param force: also when nothing is known of any data
         """
         knows = (
             record.data.incomplete_path is not None

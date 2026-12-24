@@ -473,9 +473,9 @@ class TestFinalisationRacesWithTheHandle:
     async def test_the_download_completes_and_there_is_one_file(
         self, tmp_path: Path, clock: ManualClock, scope: TaskScope, phase: str, operation: str
     ):
-        # The name is reserved first only where there are no links, and the partial file is on another
-        # device, so that the copy has its phases too
-        rig = Rig(tmp_path, clock, scope, use_links=phase != 'TARGET_RESERVED')
+        # A link does not need to say that it was made, and the partial file is on another device, so that
+        # the copy has its phases too
+        rig = Rig(tmp_path, clock, scope, use_links=phase != 'MOVED')
         try:
             await self.check(rig, phase, operation)
 
@@ -1054,3 +1054,243 @@ class TestAbsoluteDestinationWithoutADownloadDirectory:
         await again.storage.close()  # type: ignore[attr-defined]
         await rig.transfers.stop()
         await rig.storage.close()  # type: ignore[attr-defined]
+
+
+def failure(reason: TransferFailure = TransferFailure.LOCAL_IO_ERROR) -> FailureInfo:
+    return FailureInfo(reason, None, 'it failed')
+
+
+class TestRestart:
+    async def test_a_complete_download_starts_over_and_keeps_its_file(self, rig: Rig):
+        record = await rig.download()
+        await rig.transfers.controller.finalise(record)
+
+        await rig.transfers.controller.restart(record)
+
+        assert record.state is S.QUEUED
+        assert (record.data.size, record.data.local_path, record.activity.bytes_transferred) == (None, None, 0)
+        assert rig.target.read_bytes() == DATA
+
+    async def test_a_failed_download_loses_what_it_received(self, rig: Rig):
+        record = await rig.download()
+        partial = record.data.incomplete_path
+        assert partial is not None and partial.exists()
+        rig.transfers.controller._move(record, S.FAILED, failure())
+
+        await rig.transfers.controller.restart(record)
+
+        assert not partial.exists()
+        assert (record.state, record.data.partial_size, record.data.incomplete_path) == (S.QUEUED, None, None)
+        assert record.data.failure is None
+        row = rig.store.rows[record.id]
+        assert (row.state, row.partial_size, row.incomplete_path, row.failure) == (S.QUEUED, None, None, None)
+
+    async def test_an_aborted_download_starts_over(self, rig: Rig):
+        record = await rig.download()
+        await rig.transfers.controller.abort(record)
+
+        await rig.transfers.controller.restart(record)
+
+        assert record.state is S.QUEUED
+
+    async def test_the_destination_that_was_chosen_stays(self, rig: Rig):
+        record = await rig.transfers.download('alice', REMOTE, directory='albums', filename='x.flac')
+        await rig.transfers.controller.abort(record)
+
+        await rig.transfers.controller.restart(record)
+
+        assert (record.data.directory_override, record.data.filename_override) == ('albums', 'x.flac')
+
+    @pytest.mark.parametrize('state', [S.QUEUED, S.CONNECTING, S.TRANSFERRING, S.PAUSED])
+    async def test_what_is_not_over_is_refused(self, rig: Rig, state: TransferState):
+        record = await rig.download(S.QUEUED if state is S.PAUSED else state)
+        if state is S.PAUSED:
+            await rig.transfers.controller.pause(record)
+        partial = record.data.incomplete_path
+
+        with pytest.raises(InvalidTransition):
+            await rig.transfers.controller.restart(record)
+
+        assert record.state is state
+        assert partial is not None and partial.exists()
+
+    async def test_data_that_cannot_be_deleted_leaves_the_download_as_it_is(self, rig: Rig):
+        record = await rig.download()
+        rig.transfers.controller._move(record, S.FAILED, failure())
+        rig.ops.fail('unlink', PermissionError(13, 'denied'))
+
+        with pytest.raises(PermissionError):
+            await rig.transfers.controller.restart(record)
+        assert record.state is S.FAILED
+        assert record.data.incomplete_path is not None
+
+        await rig.transfers.controller.restart(record)
+
+        assert record.state is S.QUEUED
+
+    async def test_a_restart_and_a_remove_together(self, rig: Rig):
+        record = await rig.download()
+        await rig.transfers.controller.abort(record)
+
+        results = await asyncio.gather(
+            rig.transfers.controller.remove(record),
+            rig.transfers.controller.restart(record),
+            return_exceptions=True,
+        )
+
+        assert record.removed
+        assert results[0] is None and isinstance(results[1], StaleTransferError)
+
+
+class TestSetDestination:
+    @pytest.mark.parametrize('state', [S.QUEUED, S.CONNECTING, S.TRANSFERRING])
+    async def test_the_file_goes_to_the_new_place(self, rig: Rig, state: TransferState):
+        record = await rig.download(state)
+
+        await rig.transfers.set_destination(record, directory='albums', filename='x.flac')
+        await rig.transfers.controller.finalise(record)
+
+        expected = rig.root / 'downloads' / 'albums' / 'x.flac'
+        assert record.data.local_path == expected
+        assert expected.read_bytes() == DATA
+
+    async def test_it_is_stored_and_what_is_left_out_stays(self, rig: Rig):
+        record = await rig.transfers.download('alice', REMOTE, directory='albums', filename='x.flac')
+
+        await rig.transfers.set_destination(record, directory='other')
+        assert rig.transfers.service.snapshot(record).destination == rig.root / 'downloads' / 'other' / 'x.flac'
+        await rig.transfers.set_destination(record, filename='y.flac')
+
+        assert rig.transfers.service.snapshot(record).destination == rig.root / 'downloads' / 'other' / 'y.flac'
+        row = rig.store.rows[record.id]
+        assert (row.directory_override, row.filename_override) == ('other', 'y.flac')
+
+    async def test_a_complete_download_is_refused(self, rig: Rig):
+        record = await rig.download()
+        await rig.transfers.controller.finalise(record)
+
+        with pytest.raises(InvalidTransition, match='in its place'):
+            await rig.transfers.set_destination(record, directory='albums')
+
+        assert record.data.directory_override is None
+
+    async def test_a_directory_that_leaves_the_download_directory_is_refused(self, rig: Rig):
+        record = await rig.download(S.QUEUED, data=None)
+
+        with pytest.raises(UnsafeDownloadPathError):
+            await rig.transfers.set_destination(record, directory='../x')
+
+        assert record.data.directory_override is None
+
+    async def test_a_relative_directory_needs_a_download_directory(self, rig: Rig):
+        record = await rig.download(S.QUEUED, data=None)
+        rig.config = TransferConfig()
+
+        with pytest.raises(ValueError, match='download directory'):
+            await rig.transfers.set_destination(record, directory='albums')
+
+        await rig.transfers.set_destination(record, directory=rig.root / 'absolute')
+        assert record.data.directory_override == str(rig.root / 'absolute')
+
+    @pytest.mark.parametrize('use_links', [True, False])
+    async def test_a_place_that_could_not_be_written_to_is_replaced(
+        self, tmp_path: Path, clock: ManualClock, scope: TaskScope, use_links: bool
+    ):
+        """What it is for: the file did not fit where it had to go"""
+        rig = Rig(tmp_path, clock, scope, use_links=use_links)
+        try:
+            record = await rig.download()
+            rig.ops.fail('link' if use_links else 'replace', OSError(5, 'no'))
+            with pytest.raises(OSError):
+                await rig.transfers.controller.finalise(record)
+            rig.transfers.controller._move(record, S.FAILED, failure())
+
+            await rig.transfers.set_destination(record, directory='albums')
+            await rig.transfers.controller.finisher.complete_locked(record, resuming=True, recovering=True)
+
+            expected = rig.root / 'downloads' / 'albums' / 'track.flac'
+            assert record.data.local_path == expected
+            assert expected.read_bytes() == DATA
+            assert not rig.target.exists()
+
+        finally:
+            await rig.transfers.stop()
+            await rig.storage.close()  # type: ignore[attr-defined]
+
+    @pytest.mark.parametrize('across', [False, True])
+    @pytest.mark.parametrize('use_links', [True, False])
+    async def test_a_file_that_got_there_after_all_completes_the_download(
+        self, tmp_path: Path, clock: ManualClock, scope: TaskScope, use_links: bool, across: bool
+    ):
+        rig = Rig(tmp_path, clock, scope, use_links=use_links)
+        if across:
+            rig.ops.device = lambda path: 1 if '.incomplete' in str(path) else 2  # type: ignore[method-assign]
+        try:
+            record = await rig.download()
+            rig.ops.fail('fsync_dir', OSError(5, 'sync'))
+            with pytest.raises(OSError, match='sync'):
+                await rig.transfers.controller.finalise(record)
+            rig.transfers.controller._move(record, S.FAILED, failure())
+
+            with pytest.raises(InvalidTransition):
+                await rig.transfers.set_destination(record, directory='albums')
+
+            assert (record.state, record.data.local_path) == (S.COMPLETE, rig.target)
+            assert rig.target.read_bytes() == DATA
+            assert not (rig.target.parent / 'albums').exists()
+            assert [path.name for path in rig.target.parent.iterdir() if path.is_file()] == ['track.flac']
+
+        finally:
+            await rig.transfers.stop()
+            await rig.storage.close()  # type: ignore[attr-defined]
+
+    async def failed(self, rig: Rig, operation: str) -> TransferRecord:
+        """A download whose finalisation failed at one operation of the disk"""
+        record = await rig.download()
+        rig.ops.fail(operation, OSError(5, 'the disk'))
+        with pytest.raises(OSError, match='the disk'):
+            await rig.transfers.controller.finalise(record)
+        rig.transfers.controller._move(record, S.FAILED, failure())
+        return record
+
+    async def test_the_only_copy_of_the_data_is_not_removed(self, rig: Rig):
+        rig.ops.device = lambda path: 1 if '.incomplete' in str(path) else 2  # type: ignore[method-assign]
+        record = await self.failed(rig, 'link')
+        assert record.data.incomplete_path is not None
+        record.data.incomplete_path.unlink()
+
+        with pytest.raises(OSError, match='all there is'):
+            await rig.transfers.set_destination(record, directory='albums')
+
+        assert record.data.directory_override is None
+        await rig.transfers.controller.resume(record)
+        assert (record.state, record.data.local_path) == (S.COMPLETE, rig.target)
+        assert rig.target.read_bytes() == DATA
+
+    async def test_the_place_that_it_has_already_leaves_a_finalisation_alone(self, rig: Rig):
+        record = await self.failed(rig, 'fsync_dir')
+
+        await rig.transfers.set_destination(record)
+        assert record.state is S.FAILED and record.data.finalisation is not None
+
+        await rig.transfers.controller.resume(record)
+        assert (record.state, record.data.local_path) == (S.COMPLETE, rig.target)
+
+    @pytest.mark.parametrize('operation', ['abort', 'restart', 'remove'])
+    async def test_a_file_that_nobody_was_told_of_goes_with_the_rest(self, rig: Rig, operation: str):
+        record = await self.failed(rig, 'fsync_dir')
+        assert rig.target.exists()
+
+        await getattr(rig.transfers.controller, operation)(record)
+
+        assert not rig.target.exists()
+
+    async def test_a_name_that_somebody_else_took_meanwhile_stays_theirs(self, rig: Rig):
+        record = await self.failed(rig, 'fsync_dir')
+        rig.target.unlink()
+        rig.target.write_bytes(DATA)
+
+        await rig.transfers.set_destination(record, directory='albums')
+        await rig.transfers.controller.abort(record)
+
+        assert rig.target.read_bytes() == DATA

@@ -104,7 +104,15 @@ class TestHandle:
 
         await transfer.remove()
 
-        for use in (transfer.pause, transfer.resume, transfer.abort, transfer.wait, transfer.request_place_in_queue):
+        for use in (
+            transfer.pause,
+            transfer.resume,
+            transfer.restart,
+            transfer.set_destination,
+            transfer.abort,
+            transfer.wait,
+            transfer.request_place_in_queue,
+        ):
             with pytest.raises(TransferRemovedError):
                 await use()
         with pytest.raises(TransferRemovedError):
@@ -131,6 +139,29 @@ class TestHandle:
             await transfer.pause()
 
         assert caught.value.transfer_id == transfer.id
+
+    async def test_a_restart_and_a_destination(self, rig: Rig):
+        transfer = await rig.api.download('alice', FILE)
+        with pytest.raises(InvalidTransferOperation):
+            await transfer.restart()
+        await transfer.abort()
+
+        await transfer.restart()
+        await transfer.set_destination(directory='albums', filename='x.flac')
+
+        assert transfer.state is S.QUEUED
+        destination = transfer.snapshot().destination
+        assert destination is not None and destination.parts[-2:] == ('albums', 'x.flac')
+
+    async def test_an_upload_does_neither(self, rig: Rig):
+        record = await rig.transfers.service.add_upload('alice', FILE, Path('/shared/track.flac'), 10)
+        upload = rig.api.get(record.id)
+        assert upload is not None
+
+        with pytest.raises(InvalidTransferOperation, match='only a download'):
+            await upload.restart()
+        with pytest.raises(InvalidTransferOperation, match='only a download'):
+            await upload.set_destination(directory='albums')
 
     async def test_the_place_in_queue_needs_a_download_that_waits(self, rig: Rig):
         transfer = await rig.api.download('alice', FILE, paused=True)

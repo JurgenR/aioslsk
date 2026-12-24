@@ -274,3 +274,41 @@ def test_the_snapshot_is_a_copy_of_what_the_record_says() -> None:
 
 def test_records_are_compared_by_identity() -> None:
     assert make() != make()
+
+
+class TestStartingOver:
+    def failed(self) -> TransferRecord:
+        record = make(S.FAILED)
+        data = record.data
+        data.failure = FAILURE
+        data.size = data.partial_size = 10
+        data.incomplete_path = Path('/incomplete/7')
+        data.finalisation = '{}'
+        data.retry = RetryInfo(3)
+        record.activity.bytes_transferred = 5
+        return record
+
+    def test_a_failed_download_that_starts_over_forgets_what_it_had(self) -> None:
+        record = self.failed()
+
+        transition(record, S.QUEUED, 2000.0, start_over=True)
+
+        data = record.data
+        assert (data.size, data.partial_size, data.incomplete_path, data.finalisation) == (None, None, None, None)
+        assert (data.failure, data.retry, record.activity.bytes_transferred) == (None, RetryInfo(0), 0)
+
+    def test_a_failed_download_continues_otherwise(self) -> None:
+        record = self.failed()
+
+        transition(record, S.QUEUED, 2000.0)
+
+        assert (record.data.partial_size, record.activity.bytes_transferred) == (10, 5)
+
+    @pytest.mark.parametrize('state', [S.QUEUED, S.CONNECTING, S.TRANSFERRING, S.PAUSED])
+    def test_what_is_not_over_does_not_start_over(self, state: TransferState) -> None:
+        record = make(state)
+
+        with pytest.raises(InvalidTransition):
+            transition(record, S.QUEUED, 2000.0, start_over=True)
+
+        assert record.state is state

@@ -1,6 +1,7 @@
 """A download from the peer's side of a socket to the finished file"""
 
 import asyncio
+from dataclasses import replace
 import errno
 import hashlib
 from pathlib import Path
@@ -32,7 +33,7 @@ from tests.unit.core.transfers.helpers import (
     make_controller,
 )
 from tests.unit.transport.helpers import Streams, socket_pair
-from tests.waiting import eventually
+from tests.waiting import eventually, let_the_loop_run
 
 S = TransferState
 FILE = '@@m\\Artist\\Album\\track.flac'
@@ -199,6 +200,91 @@ class TestIntegrity:
         await w.run(record, DATA, send=3000)
 
         assert not w.target.exists()
+
+
+class TestSkipExisting:
+    async def offer(self, w: World, record: TransferRecord, size: int = len(DATA)) -> AttemptOutcome:
+        """The peer offers the file and nobody opens a connection for it"""
+        w.config = replace(w.config, skip_existing=True)
+        w.ended.clear()
+        w.controller.peer_offered(record, TICKET, size, w.peer)  # type: ignore[arg-type]
+        await eventually(lambda: w.ended or record.activity.step is AttemptStep.AWAITING_CONNECTION)
+        if not w.ended:
+            await w.controller.pause(record)
+            return AttemptOutcome.cancelled()
+
+        return w.ended[-1][1]
+
+    async def test_a_file_that_is_there_is_not_received_again(self, w: World):
+        w.target.parent.mkdir(parents=True)
+        w.target.write_bytes(DATA)
+        record = await w.service.add_download('alice', FILE)
+
+        outcome = await self.offer(w, record)
+
+        assert outcome.kind is OutcomeKind.COMPLETED
+        assert (record.state, record.data.local_path) == (S.COMPLETE, w.target)
+        assert record.activity.bytes_transferred == len(DATA)
+        [reply] = w.peer.sent
+        assert (reply.allowed, reply.reason) == (False, 'Complete')  # type: ignore[attr-defined]
+        assert w.store.durable[-1].state is S.COMPLETE
+
+    async def test_a_file_with_another_size_is_no_reason(self, w: World):
+        w.target.parent.mkdir(parents=True)
+        w.target.write_bytes(DATA[:-1])
+        record = await w.service.add_download('alice', FILE)
+
+        outcome = await self.offer(w, record)
+
+        assert outcome.kind is OutcomeKind.CANCELLED
+        assert record.state is S.PAUSED
+        assert [reply.allowed for reply in w.peer.sent] == [True]  # type: ignore[attr-defined]
+
+    async def test_what_was_received_before_goes(self, w: World):
+        record = await w.service.add_download('alice', FILE)
+        await w.run(record, DATA, send=1800)
+        partial = record.data.incomplete_path
+        assert partial is not None and partial.exists()
+        requeue(w, record)
+        w.target.write_bytes(DATA)
+
+        await self.offer(w, record)
+
+        assert record.state is S.COMPLETE
+        assert not partial.exists()
+
+    async def test_a_folder_that_cannot_be_read_is_no_reason(self, w: World):
+        w.ops.fail('file_size', PermissionError(errno.EACCES, 'denied'))
+        record = await w.service.add_download('alice', FILE)
+
+        outcome = await self.offer(w, record)
+
+        assert outcome.kind is OutcomeKind.CANCELLED
+
+    async def test_it_is_off_by_default(self, w: World):
+        w.target.parent.mkdir(parents=True)
+        w.target.write_bytes(DATA)
+        record = await w.service.add_download('alice', FILE)
+
+        await w.run(record, DATA)
+
+        assert record.data.local_path == w.target.parent / 'track (1).flac'
+
+    async def test_an_abort_that_came_first_wins(self, w: World):
+        w.target.parent.mkdir(parents=True)
+        w.target.write_bytes(DATA)
+        w.config = replace(w.config, skip_existing=True)
+        record = await w.service.add_download('alice', FILE)
+
+        async with w.service.lock(record):
+            w.controller.peer_offered(record, TICKET, len(DATA), w.peer)  # type: ignore[arg-type]
+            await let_the_loop_run()  # the attempt waits for the lock
+            await w.controller._abort_locked(record)
+
+        await eventually(lambda: w.ended)
+
+        assert record.state is S.ABORTED
+        assert w.target.read_bytes() == DATA
 
 
 class TestFaults:

@@ -157,6 +157,16 @@ class AttemptHooks(Protocol):
             any more or the transfer is not in a state to receive
         """
 
+    async def complete_existing(self, attempt: TransferAttempt) -> bool:
+        """The peer announced the size of the file: move the transfer to
+        ``COMPLETE`` when that file is there already and is not to be received
+        again
+
+        :return: whether it is, nothing is to be received then
+        :raise StaleTransferError: see :meth:`attempt_transferring`
+        :raise OSError: the completion could not be stored
+        """
+
     async def finalise(self, record: TransferRecord) -> None:
         """Move the partial data to its name and move the transfer to
         ``COMPLETE``, or leave both alone when the transfer was aborted first
@@ -522,6 +532,15 @@ class AttemptRunner:
         except ValueError as exc:
             await self._refuse(attempt, REASON_CANCELLED)
             return AttemptOutcome.failed(TransferFailure.REMOTE_REJECTED, str(exc))
+
+        try:
+            if await self._hooks.complete_existing(attempt):
+                await self._refuse(attempt, REASON_COMPLETE)
+                return AttemptOutcome.completed()
+
+        except OSError as exc:
+            await self._refuse(attempt, REASON_CANCELLED)
+            return _local_failure(exc, progressed=False)
 
         # Reply: the peer opens the connection when it has this
         try:

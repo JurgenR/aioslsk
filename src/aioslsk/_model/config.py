@@ -182,6 +182,10 @@ class DownloadConfig:
     :param incomplete_directory: where unfinished downloads are kept, held as
         an absolute ``Path``. ``None`` is ``.incomplete`` in ``directory``
     :param on_exists: what to do when the file is there
+    :param skip_existing: do not receive a file that is there already: when
+        the name, or the name with a number, exists with the size that the
+        peer announces, the download is complete with that file. The content
+        is not compared, the protocol has nothing to do that with
     :param portable_filenames: use the rules of Windows for file names on
         every system. Without it only ``/`` and the NUL character are
         replaced on Linux and macOS
@@ -193,6 +197,7 @@ class DownloadConfig:
     layout: str = ''
     incomplete_directory: StrPath | None = None
     on_exists: OnExists = OnExists.RENAME
+    skip_existing: bool = False
     portable_filenames: bool = True
     min_free_space: int = DEFAULT_MIN_FREE_SPACE
 

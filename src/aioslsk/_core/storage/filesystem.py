@@ -26,9 +26,9 @@ from ..._model.storage import FinalisationLog, PartialWriter, Recovery
 from ..._model.transfers import TransferSnapshot
 from ..._model.types import TransferId
 from ..._util.config_view import ConfigView
-from ..._util.tasks import run_uninterruptible
+from ..._util.tasks import run_to_completion, run_uninterruptible
 from ..._util.fileops import FileOps
-from .finaliser import Finaliser, FinalisationRecord
+from .finaliser import Finaliser, FinalisationRecord, existing_file
 
 __all__ = ['FileSystemDownloadStorage']
 
@@ -159,6 +159,8 @@ class FileSystemDownloadStorage:
         escaped = re.escape(install_id)
         self._partial = re.compile(rf'^{escaped}-(\d+)-')
         self._staging = re.compile(rf'^\.{escaped}-(\d+)\.tmp$')
+        self._reserved = re.compile(rf'^\.?{escaped}-\d+[-.]', re.IGNORECASE)
+        """The names that this installation gives and removes again"""
         self._foreign = re.compile(r'^[A-Za-z0-9]{6}-\d+-')
 
     def __len__(self) -> int:
@@ -278,18 +280,20 @@ class FileSystemDownloadStorage:
             # again like any file that is in the way
             existing = None
 
+        if existing is not None and existing < size and ops.links(path) > 1:
+            # It has another name, so somebody has it as a file that is whole
+            existing = None
+
         offset = existing if existing is not None else 0
         self._check_space(path.parent, size - min(offset, size), minimum, others)
 
         if existing is not None:
             fd = ops.open_append(path)
         else:
-            try:
-                fd = ops.open_new(path)
-            except FileExistsError:
-                # Something is there that is not ours to continue with: an
-                # orphan that cleanup did not find. It starts empty
-                fd = ops.open_append(path, truncate=True)
+            # What is there is not to be continued. It is not emptied: a file
+            # with a second name would lose its content under both
+            self._remove(path)
+            fd = ops.open_new(path)
 
         made.append(_Writer(self, transfer.id, fd, path, offset, size))
 
@@ -318,9 +322,13 @@ class FileSystemDownloadStorage:
             await log.store(None)
 
     def _discard(self, transfer: TransferSnapshot, record: FinalisationRecord | None) -> None:
-        paths = [transfer.incomplete_path]
         if record is not None:
-            paths.append(Path(record.staging) if record.staging is not None else None)
+            self._finaliser.discard(record)
+
+        self._remove_partial(transfer)
+
+    def _remove_partial(self, transfer: TransferSnapshot) -> None:
+        paths = [transfer.incomplete_path]
         try:
             paths.append(self._incomplete_directory_of(transfer) / self._name(transfer))
         except OSError:
@@ -329,9 +337,6 @@ class FileSystemDownloadStorage:
         for path in paths:
             if path is not None:
                 self._remove(path)
-
-        if record is not None:
-            self._finaliser._remove_own_placeholder(record)
 
     def _remove(self, path: Path) -> None:
         try:
@@ -360,10 +365,63 @@ class FileSystemDownloadStorage:
         if writer is not None:
             await writer.close()
 
+        target = self._free_to_use(target)
         return await self._finaliser.finalise(transfer.id, transfer.incomplete_path, size, target, on_exists, log)
+
+    def _free_to_use(self, target: Path) -> Path:
+        """A finished file does not get a name that marks a partial one: that
+        would be removed with the partial files
+        """
+        return target.with_name(f'_{target.name}') if self._reserved.match(target.name) else target
 
     async def recover(self, transfer: TransferSnapshot, size: int | None, log: FinalisationLog) -> Recovery:
         return await self._finaliser.recover(transfer.id, transfer.incomplete_path, size, log)
+
+    async def undo_finalise(self, transfer: TransferSnapshot, log: FinalisationLog) -> bool:
+        return await self._finaliser.undo(transfer.incomplete_path, log)
+
+    async def adopt_existing(self, transfer: TransferSnapshot, size: int, target: Path, log: FinalisationLog) -> bool:
+        # Taken before the commit, which drops what is stored
+        record = None if log.data is None else _record_or_none(log.data)
+        try:
+            found = await self._io(self._find_existing, transfer, record, self._free_to_use(target), size)
+
+        except OSError:
+            # Not a reason to do without the file: it is received like any other
+            logger.warning("cannot look for the file of transfer %d", transfer.id, exc_info=True)
+            return False
+
+        if found is None:
+            return False
+
+        await run_to_completion(self._adopt(transfer, record, found, log))
+        return True
+
+    async def _adopt(
+        self, transfer: TransferSnapshot, record: FinalisationRecord | None, found: Path, log: FinalisationLog
+    ) -> None:
+        await log.commit(found)
+        await self._io(self._remove_unused, transfer, record)
+
+    def _find_existing(
+        self, transfer: TransferSnapshot, record: FinalisationRecord | None, target: Path, size: int
+    ) -> Path | None:
+        """A file that stays when what the download has is removed"""
+        paths = [transfer.incomplete_path]
+        own: list[list[int] | None] = []
+        if record is not None:
+            paths.append(Path(record.staging) if record.staging is not None else None)
+            own.append(record.target_identity)
+
+        own.extend(self._ops.identity(path) for path in paths if path is not None)
+        return existing_file(self._ops, target, size, [identity for identity in own if identity is not None])
+
+    def _remove_unused(self, transfer: TransferSnapshot, record: FinalisationRecord | None) -> None:
+        """What an earlier try received and made is not needed any more"""
+        if record is not None:
+            self._finaliser.discard_unused(record)
+
+        self._remove_partial(transfer)
 
     async def cleanup(
         self,

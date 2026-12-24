@@ -75,7 +75,7 @@ class Added:
 
     :param more: there is more in the piece that is being read
     :param error: why nothing more can be added. The above was added
-    :param size: bytes of the database
+    :param size: bytes of the database, ``None`` when that is not known
     :param free: bytes that are free on the disk
     """
 
@@ -83,7 +83,7 @@ class Added:
     files: int
     more: bool
     error: ProtocolError | StoreError | None
-    size: int
+    size: int | None
     free: int
 
 
@@ -241,8 +241,16 @@ class RemoteShareFile:
                 error = exc
 
         transaction(connection, write)
-        free = shutil.disk_usage(self._path.parent).free
-        return Added(directories, files, steps == BATCH and error is None, error, _size(connection), free)
+        try:
+            size, free = _size(connection), shutil.disk_usage(self._path.parent).free
+
+        except (OSError, sqlite3.Error) as exc:
+            # The batch is there. Nothing more is added without knowing what
+            # that takes
+            failure = StoreError(f"cannot tell how much space a list of shares takes: {exc}")
+            return Added(directories, files, False, error or failure, None, 0)
+
+        return Added(directories, files, steps == BATCH and error is None, error, size, free)
 
     def _add_part(self, connection: sqlite3.Connection, part: DirectoryPart) -> None:
         row = connection.execute(
@@ -335,6 +343,9 @@ class RemoteShareFiles:
         :return: why nothing more can be added, when the lists take too much
             space
         """
+        if added.size is None:
+            return None  # the error says it
+
         self._sizes[file] = added.size
         if added.size > MAX_FILE_SIZE:
             return StoreError(f"the list of shares takes more than {MAX_FILE_SIZE} bytes on disk")

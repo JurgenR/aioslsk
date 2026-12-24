@@ -84,6 +84,13 @@ class MemoryDownloadStorage:
     async def recover(self, transfer: TransferSnapshot, size: int | None, log: FinalisationLog) -> Recovery:
         return Recovery(RecoveryKind.NOTHING)
 
+    async def undo_finalise(self, transfer: TransferSnapshot, log: FinalisationLog) -> bool:
+        """A finalisation here is one step, there is nothing to take back"""
+        return True
+
+    async def adopt_existing(self, transfer: TransferSnapshot, size: int, target: Path, log: FinalisationLog) -> bool:
+        return False
+
     async def discard(self, transfer: TransferSnapshot, log: FinalisationLog) -> None:
         self._data.pop(transfer.id, None)
 

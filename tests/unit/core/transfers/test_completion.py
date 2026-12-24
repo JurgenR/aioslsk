@@ -223,7 +223,13 @@ class TestRecoveryStates:
         s.target.parent.mkdir(parents=True, exist_ok=True)
         s.target.hardlink_to(incomplete)
         record.data.finalisation = FinalisationRecord(
-            Strategy.LINK, str(incomplete), None, str(s.target), len(DATA), Phase.MOVED
+            Strategy.LINK,
+            str(incomplete),
+            None,
+            str(s.target),
+            len(DATA),
+            Phase.MOVED,
+            source_identity=[incomplete.stat().st_dev, incomplete.stat().st_ino],
         ).dumps()
 
         await s.finisher.recover()
