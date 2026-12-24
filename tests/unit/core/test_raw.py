@@ -1,6 +1,7 @@
 """Sending and asking messages for the application"""
 
 import asyncio
+from contextlib import AbstractContextManager, nullcontext
 
 import pytest
 
@@ -16,7 +17,19 @@ from aioslsk.protocol import messages as m
 class LostPeers:
     """The connection to a user goes while it is written to"""
 
+    async def get(self, username: str) -> 'LostConnection':
+        await asyncio.sleep(0)
+        return LostConnection()
+
     async def send(self, username: str, *messages: object) -> None:
+        await (await self.get(username)).send(*messages)
+
+    def busy(self, connection: object) -> AbstractContextManager[None]:
+        return nullcontext()
+
+
+class LostConnection:
+    async def send(self, *messages: object) -> None:
         await asyncio.sleep(0)
         raise ConnectionLost(CloseReason.EOF, "gone")
 
@@ -25,7 +38,7 @@ async def test_a_user_whose_connection_goes_while_sending():
     requests = RequestRegistry(strict=True)
     raw = RawMessages(
         None,  # type: ignore[arg-type]
-        LostPeers(),
+        LostPeers(),  # type: ignore[arg-type]
         requests,
         Router(requests, strict=True),
         lambda message, channel, username: None,

@@ -2,22 +2,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator, Hashable
-from contextlib import contextmanager
+from collections.abc import Callable, Generator, Hashable
+from contextlib import AbstractContextManager, contextmanager
 import logging
 from typing import Protocol, TypeVar
 
-from .._model.errors import NotConnectedError
+from .._model.errors import NotConnectedError, PeerError, RequestTimeoutError
+from .._transport.connection import MessageConnection
 from .._transport.constants import SERVER_REQUEST_TIMEOUT
 from .._transport.errors import ConnectionLost
-from .._transport.requests import NO_KEY
+from .._transport.requests import NO_KEY, RequestRegistry
 from ..protocol.primitives import MessageDataclass
 
 __all__ = [
     'REQUEST_TIMEOUT',
+    'PeerPort',
     'ServerPort',
     'ServerSender',
     'ask',
+    'ask_peer',
     'not_connected',
     'send_if_connected',
     'to_not_connected',
@@ -50,6 +53,13 @@ class ServerPort(ServerSender, Protocol):
         share: bool = False,
         timeout: float = REQUEST_TIMEOUT,
     ) -> R: ...
+
+
+class PeerPort(Protocol):
+    """The connections to other users"""
+
+    async def get(self, username: str) -> MessageConnection: ...
+    def busy(self, connection: MessageConnection) -> AbstractContextManager[None]: ...
 
 
 def to_not_connected(exc: ConnectionLost) -> NotConnectedError:
@@ -93,6 +103,44 @@ async def ask(
     """
     with not_connected():
         return await link.request(message, reply_type, key=key, share=share, timeout=timeout)
+
+
+async def ask_peer(
+    pool: PeerPort,
+    requests: RequestRegistry,
+    username: str,
+    reply_type: type[R],
+    message: MessageDataclass,
+    *,
+    key: Hashable = NO_KEY,
+    where: Callable[[R], bool] | None = None,
+    timeout: float,
+) -> R:
+    """Send ``message`` to a user and return the reply, which may come over
+    another connection
+
+    :param key: what identifies the reply, or ``where`` tells it
+    :raise RequestTimeoutError: no reply came within ``timeout`` seconds
+    :raise PeerError: the user could not be reached, or the connection was lost
+        while sending
+    :raise PredicateError: ``where`` raised
+    """
+    try:
+        # Before the reply is expected: what comes while the connection is made
+        # is not the answer to a question that was not sent
+        connection = await pool.get(username)
+        async with requests.expect(reply_type, peer=username, key=key, where=where) as expectation:
+            with pool.busy(connection):
+                await connection.send(message)
+
+            return await expectation.wait(timeout)
+
+    except TimeoutError as exc:
+        raise RequestTimeoutError(type(message).__qualname__.partition('.')[0]) from exc
+
+    except ConnectionLost as exc:
+        # The connection to the user, not the one to the server
+        raise PeerError(f"the connection to {username} was lost") from exc
 
 
 def send_if_connected(sender: ServerSender, *messages: MessageDataclass, what: str) -> bool:

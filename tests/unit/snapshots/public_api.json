@@ -56,7 +56,7 @@
     "QueueLocation": "enum(LOCAL, REMOTE)",
     "QueueWait": "enum(SLOT, PEER_ONLINE, RETRY)",
     "Raw": "class Raw(object) init(access: 'RunAccess[RawRun]', observers: 'RawObservers') -> 'None'",
-    "Raw.observe": "def(self, *message_types: 'type[M]', maxsize: 'int' = 10000, overflow: 'OverflowPolicy' = <OverflowPolicy.RAISE: 'raise'>) -> 'RawStream[M]'",
+    "Raw.observe": "def(self, *message_types: 'type[M]', maxsize: 'int' = 256, overflow: 'OverflowPolicy' = <OverflowPolicy.RAISE: 'raise'>) -> 'RawStream[M]'",
     "Raw.request_peer": "async def(self, username: 'str', message: 'MessageDataclass', *, expect: 'type[R]', match: 'Callable[[R], bool] | None' = None, timeout: 'float' = 30) -> 'R'",
     "Raw.request_server": "async def(self, message: 'MessageDataclass', *, expect: 'type[R]', match: 'Callable[[R], bool] | None' = None, timeout: 'float' = 10) -> 'R'",
     "Raw.send_peer": "async def(self, username: 'str', *messages: 'MessageDataclass') -> 'None'",

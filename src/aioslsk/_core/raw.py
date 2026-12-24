@@ -2,26 +2,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from typing import Protocol, TypeVar
 
 from .._model.errors import PeerError, RequestTimeoutError
 from .._transport.connection import MessageConnection
 from .._transport.errors import ConnectionLost
-from .._transport.requests import RequestRegistry
+from .._transport.requests import PredicateError, RequestRegistry
 from .._transport.router import Router
 from ..protocol.codec import Channel
 from ..protocol.primitives import MessageDataclass
-from .ask import ServerPort, not_connected
+from .ask import PeerPort, ServerPort, ask_peer, not_connected
 
 __all__ = ['RawMessages']
 
 R = TypeVar('R', bound=MessageDataclass)
 
 
-class Peers(Protocol):
-    """The connections to other users"""
-
+class Peers(PeerPort, Protocol):
     async def send(self, username: str, *messages: MessageDataclass) -> None: ...
 
 
@@ -74,14 +73,14 @@ class RawMessages:
         :raise NotConnectedError: there is no connection to the server, or it
             was lost while waiting
         """
-        with not_connected():
+        with _errors_of_match(), not_connected():
             async with self._requests.expect(expect, where=match) as expectation:
                 await self._link.send(message)
                 try:
                     return await expectation.wait(timeout)
 
                 except TimeoutError as exc:
-                    raise _no_reply(message) from exc
+                    raise RequestTimeoutError(type(message).__qualname__.partition('.')[0]) from exc
 
     async def request_peer(
         self,
@@ -98,18 +97,25 @@ class RawMessages:
         :raise PeerError: the user could not be reached, or the connection was
             lost while sending
         """
-        async with self._requests.expect(expect, peer=username, where=match) as expectation:
-            await self.send_peer(username, message)
-            try:
-                return await expectation.wait(timeout)
-
-            except TimeoutError as exc:
-                raise _no_reply(message) from exc
+        with _errors_of_match():
+            return await ask_peer(self._peers, self._requests, username, expect, message, where=match, timeout=timeout)
 
     def _seen(self, message: MessageDataclass, connection: MessageConnection) -> None:
         username = None if connection.kind is Channel.SERVER else connection.username
         self._observer(message, connection.kind, username)
 
 
-def _no_reply(message: MessageDataclass) -> RequestTimeoutError:
-    return RequestTimeoutError(type(message).__qualname__.partition('.')[0])
+@contextmanager
+def _errors_of_match() -> Generator[None]:
+    """Give what the application's own function raised as it is. Around what
+    translates errors, which would take it for one of the connection
+    """
+    error: BaseException | None = None
+    try:
+        yield
+
+    except PredicateError as exc:
+        error = exc.error
+
+    if error is not None:
+        raise error

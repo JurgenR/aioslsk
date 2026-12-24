@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 import logging
 from typing import Protocol, TypeVar
 
 from ..._model.enums import UploadPermission, UserStatus
-from ..._model.errors import PeerError, RequestTimeoutError
+from ..._model.errors import PeerError
 from ..._model.events import Event, UserInfoReceived
 from ..._model.paths import REMOTE_SEPARATOR
 from ..._model.shares import DirectoryListing, RemoteFile, SharesListing
@@ -16,7 +16,7 @@ from ..._model.users import PeerAddress, UserInfo, UserStats, UserStatusInfo
 from ..._store.remote_shares import RemoteShareFiles
 from ..._transport.connection import MessageConnection
 from ..._transport.errors import ConnectionLost
-from ..._transport.requests import NO_KEY, RequestRegistry
+from ..._transport.requests import RequestRegistry
 from ..._transport.router import Router
 from ..._util.clock import Clock, epoch_to_datetime
 from ..._util.coalescer import Coalescer
@@ -24,7 +24,7 @@ from ..._util.tasks import TaskScope, run_uninterruptible
 from ..._util.tickets import TicketGenerator
 from ...protocol import messages as m
 from ...protocol.primitives import DirectoryData, MessageDataclass
-from ..ask import REQUEST_TIMEOUT, ServerPort, ask, not_connected
+from ..ask import REQUEST_TIMEOUT, ServerPort, ask, ask_peer, not_connected
 from ..remote_files import remote_files
 from .registry import FollowReason, UserRegistry, parse_status
 from .remote_lists import RemoteList, RemoteLists
@@ -167,7 +167,14 @@ class UserService:
         return await self._infos.run(username, lambda: self._ask_info(username))
 
     async def _ask_info(self, username: str) -> UserInfo:
-        reply = await self._ask_peer(username, m.PeerUserInfoReply.Request, m.PeerUserInfoRequest.Request())
+        reply = await ask_peer(
+            self._pool,
+            self._requests,
+            username,
+            m.PeerUserInfoReply.Request,
+            m.PeerUserInfoRequest.Request(),
+            timeout=PEER_REQUEST_TIMEOUT,
+        )
         return to_user_info(username, reply)
 
     async def browse(self, username: str, timeout: float, below: str | None = None) -> SharesListing:
@@ -201,35 +208,17 @@ class UserService:
 
     async def _ask_directory(self, username: str, directory: str) -> DirectoryListing:
         ticket = self._tickets.next()
-        reply = await self._ask_peer(
+        reply = await ask_peer(
+            self._pool,
+            self._requests,
             username,
             m.PeerDirectoryContentsReply.Request,
             m.PeerDirectoryContentsRequest.Request(ticket, directory),
             key=ticket,
+            timeout=PEER_REQUEST_TIMEOUT,
         )
         found = [answer for answer in reply.directories if answer.name.rstrip(REMOTE_SEPARATOR) == directory]
         return await run_uninterruptible(None, _merged, directory, found)
-
-    async def _ask_peer(
-        self,
-        username: str,
-        reply_type: type[R],
-        question: MessageDataclass,
-        *,
-        key: Hashable = NO_KEY,
-        timeout: float = PEER_REQUEST_TIMEOUT,
-    ) -> R:
-        async with self._requests.expect(reply_type, peer=username, key=key) as expectation:
-            try:
-                await self._pool.send(username, question)
-                return await expectation.wait(timeout)
-
-            except TimeoutError as exc:
-                raise RequestTimeoutError(type(question).__qualname__.partition('.')[0]) from exc
-
-            except ConnectionLost as exc:
-                # The connection to the user, not the one to the server
-                raise PeerError(f"the connection to {username} was lost") from exc
 
     def give_privileges(self, username: str, days: int) -> None:
         """Give some of our privileged days to a user

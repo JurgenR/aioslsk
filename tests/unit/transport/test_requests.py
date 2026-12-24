@@ -5,7 +5,7 @@ import dataclasses
 
 import pytest
 
-from aioslsk._transport.requests import KEYS, NO_KEY, RequestRegistry, message_key
+from aioslsk._transport.requests import KEYS, NO_KEY, PredicateError, RequestRegistry, message_key
 from aioslsk._util.clock import ManualClock
 from aioslsk.protocol.codec import Channel
 from aioslsk.protocol.messages import (
@@ -13,6 +13,7 @@ from aioslsk.protocol.messages import (
     CheckPrivileges,
     GetPeerAddress,
     GetUserStatus,
+    PeerSharesReply,
     PeerTransferReply,
     RoomChatMessage,
 )
@@ -218,9 +219,12 @@ class TestPredicates:
 
         assert asked == []
 
-    async def test_a_predicate_that_raises_does_not_stop_the_others(self, registry: RequestRegistry):
+    @pytest.mark.parametrize('error', [ValueError, StopIteration, TimeoutError, asyncio.CancelledError])
+    async def test_a_predicate_that_raises_does_not_stop_the_others(
+        self, registry: RequestRegistry, error: type[BaseException]
+    ):
         def broken(reply) -> bool:
-            raise ValueError('bug in the predicate')
+            raise error('bug in the predicate')
 
         async with (
             registry.expect(GetUserStatus.Response, where=broken) as failing,
@@ -228,8 +232,14 @@ class TestPredicates:
         ):
             assert registry.resolve(status(), FakeConnection()) == 1
             await working.wait(1)
-            with pytest.raises(ValueError, match='bug in the predicate'):
+            with pytest.raises(PredicateError, match='bug in the predicate') as raised:
                 await failing.wait(1)
+
+        assert isinstance(raised.value.error, error)
+
+    async def test_a_large_reply_is_not_waited_for_as_a_whole(self, registry: RequestRegistry):
+        with pytest.raises(ValueError, match='in pieces'):
+            registry.expect(PeerSharesReply.Request, peer='alice')
 
     async def test_two_requests_with_a_predicate_are_independent(self, registry: RequestRegistry):
         async with (

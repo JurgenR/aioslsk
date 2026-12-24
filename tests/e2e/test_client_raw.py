@@ -8,13 +8,19 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+import gc
+from typing import Any
+import weakref
 
 import pytest
 
 from aioslsk import ClientState, RawMessage
-from aioslsk._api.raw import TOO_LARGE
+from aioslsk._api.raw import OBSERVE_MAXSIZE, TOO_LARGE
 from aioslsk._model.config import UserInfoConfig
+from aioslsk._transport.connection import MessageConnection
+from aioslsk._transport.errors import ConnectionLost
 from aioslsk._transport.requests import IN_PIECES
+from aioslsk._transport.types import CloseReason
 from aioslsk._util.clock import ManualClock
 from aioslsk.errors import (
     ClientStoppedError,
@@ -23,7 +29,7 @@ from aioslsk.errors import (
     RequestTimeoutError,
     SubscriptionOverflowError,
 )
-from aioslsk.events import PrivateMessageReceived
+from aioslsk.events import OverflowPolicy, PrivateMessageReceived, PrivilegesChanged
 from aioslsk.protocol import messages as m
 from aioslsk.protocol.codec import Channel
 from tests.e2e.mock.server import MockServer
@@ -32,6 +38,10 @@ from tests.e2e.test_client_social import ENOUGH, drop, mock_server, reconnected,
 from tests.waiting import eventually, let_the_loop_run
 
 __all__ = ['mock_server', 'start']
+
+
+class Picture:
+    """Tells whether the message that it is in is still kept"""
 
 
 class TestServer:
@@ -92,6 +102,65 @@ class TestServer:
                 m.CheckPrivileges.Request(), expect=m.CheckPrivileges.Response, match=lambda r: 1 // r.time_left > 0
             )
 
+    @pytest.mark.parametrize(
+        'error', [TimeoutError, asyncio.CancelledError, NotConnectedError, ConnectionLost(CloseReason.EOF), PeerError]
+    )
+    @pytest.mark.parametrize('of', ['server', 'peer'])
+    async def test_what_a_match_raises_is_told_as_it_is(self, start: Callable, error: Any, of: str):
+        """It looks like something else that can go wrong, and nothing did"""
+        alice, _ = await start('alice'), await start('bob')
+        raw, link = alice.client.raw, alice.client._run.link
+        generation = link.generation
+
+        def match(reply: object) -> bool:
+            raise error
+
+        async with raw.observe(m.CheckPrivileges.Response, m.PeerUserInfoReply.Request) as messages:
+            with pytest.raises(BaseException) as raised:
+                if of == 'server':
+                    await raw.request_server(
+                        m.CheckPrivileges.Request(), expect=m.CheckPrivileges.Response, match=match
+                    )
+                else:
+                    await raw.request_peer(
+                        'bob', m.PeerUserInfoRequest.Request(), expect=m.PeerUserInfoReply.Request, match=match
+                    )
+
+            # The others get the message all the same
+            assert (await anext(messages)).username == (None if of == 'server' else 'bob')
+
+        assert raised.type is (error if isinstance(error, type) else type(error))
+        assert (alice.client.state, link.generation) == (ClientState.READY, generation)
+        assert len(alice.client._run.requests) == 0
+        assert await alice.client.session.check_privileges() is not None
+
+    async def test_what_is_not_for_the_server_is_not_sent(
+        self, start: Callable, mock_server: tuple[MockServer, int], monkeypatch: pytest.MonkeyPatch
+    ):
+        """The same number is another message there"""
+        alice = await start('alice')
+        await alice.saw(PrivilegesChanged)
+        raw = alice.client.raw
+        got = ignore(mock_server[0], monkeypatch, m.CheckPrivileges.Request)
+        user = mock_server[0].find_peer_by_name('alice').user
+        good = m.CheckPrivileges.Request()
+
+        for wrong in (
+            m.PeerPlaceInQueueRequest.Request('not-an-interest'),
+            m.CheckPrivileges.Response(1),
+            m.DistributedPing.Request(),
+            m.CheckPrivileges.Request,
+            object(),
+        ):
+            with pytest.raises(ValueError, match='not a message that is sent to the server'):
+                await raw.send_server(good, wrong)
+            with pytest.raises(ValueError, match='not a message that is sent to the server'):
+                await raw.request_server(wrong, expect=m.CheckPrivileges.Response)
+
+        await alice.client.raw.send_server(m.AddInterest.Request('an-interest'))
+        await eventually(lambda: bool(user.interests))
+        assert (set(user.interests), got) == ({'an-interest'}, [])
+
     async def test_without_a_connection(self, start: Callable, mock_server: tuple[MockServer, int]):
         alice = await start('alice')
         await drop(mock_server[0], 'alice')
@@ -144,15 +213,86 @@ class TestPeer:
             raw = await anext(messages)
         assert (raw.message, raw.channel, raw.username) == (reply, Channel.PEER, 'bob')
 
-    async def test_a_list_of_shares_can_be_asked_for(self, start: Callable):
+    async def test_a_list_of_shares_is_for_the_methods_that_are_made_for_it(self, start: Callable):
+        """Nothing tells which question a list is the answer to"""
         alice = await start('alice')
         await start('bob')
+        raw = alice.client.raw
 
-        reply = await alice.client.raw.request_peer(
-            'bob', m.PeerSharesRequest.Request(), expect=m.PeerSharesReply.Request
+        with pytest.raises(ValueError, match='browse'):
+            await raw.request_peer('bob', m.PeerSharesRequest.Request(), expect=m.PeerUserInfoReply.Request)
+        with pytest.raises(ValueError, match='browse'):
+            await raw.request_peer('bob', m.PeerUserInfoRequest.Request(), expect=m.PeerSharesReply.Request)
+        with pytest.raises(ValueError, match='browse'):
+            await raw.send_peer('bob', m.PeerUserInfoRequest.Request(), m.PeerSharesRequest.Request())
+
+        assert not alice.client._run.pool.connections('bob')
+        assert (await alice.client.users.browse('bob')).directories == ()
+
+    async def test_what_is_not_for_a_user_is_not_sent(self, start: Callable):
+        alice = await start('alice')
+        await start('bob')
+        raw = alice.client.raw
+
+        for wrong in (m.AddInterest.Request('a'), m.PeerInit.Request('alice', 'P', 1), m.DistributedPing.Request()):
+            with pytest.raises(ValueError, match='not a message that is sent to a user'):
+                await raw.send_peer('bob', m.PeerUserInfoRequest.Request(), wrong)
+            with pytest.raises(ValueError, match='not a message that is sent to a user'):
+                await raw.request_peer('bob', wrong, expect=m.PeerUserInfoReply.Request)
+
+        assert not alice.client._run.pool.connections('bob')
+
+    @pytest.mark.parametrize('how', ['raw', 'users'])
+    async def test_what_comes_before_the_question_is_not_the_answer(
+        self, start: Callable, monkeypatch: pytest.MonkeyPatch, how: str
+    ):
+        """Making the connection can take long"""
+        alice = await start('alice')
+        bob = await start('bob', info=UserInfoConfig(description='the answer'))
+        pool = alice.client._run.pool
+        get = pool.get
+
+        async def get_later(username: str) -> MessageConnection:
+            connection = await get(username)
+            async with alice.client.raw.observe(m.PeerUserInfoReply.Request) as messages:
+                early = m.PeerUserInfoReply.Request('too early', False, None, 0, 0, False)
+                await bob.client.raw.send_peer('alice', early)
+                assert (await anext(messages)).message.description == 'too early'
+
+            return connection
+
+        monkeypatch.setattr(pool, 'get', get_later)
+        if how == 'raw':
+            reply = await alice.client.raw.request_peer(
+                'bob', m.PeerUserInfoRequest.Request(), expect=m.PeerUserInfoReply.Request
+            )
+        else:
+            reply = await alice.client.users.get_info('bob')
+
+        assert reply.description == 'the answer'
+
+    async def test_giving_up_while_the_connection_is_made(self, start: Callable, monkeypatch: pytest.MonkeyPatch):
+        alice = await start('alice')
+        run = alice.client._run
+        reached = asyncio.Event()
+
+        async def get(username: str) -> MessageConnection:
+            reached.set()
+            await asyncio.Event().wait()
+            raise AssertionError
+
+        monkeypatch.setattr(run.pool, 'get', get)
+        asking = asyncio.ensure_future(
+            alice.client.raw.request_peer(
+                'bob', m.PeerUserInfoRequest.Request(), expect=m.PeerUserInfoReply.Request
+            )
         )
+        await reached.wait()
+        assert run.requests.pending_for_peer('bob') == 0
+        asking.cancel()
 
-        assert reply.directories == []
+        with pytest.raises(asyncio.CancelledError):
+            await asking
 
     async def test_a_user_that_is_not_there_or_does_not_answer(self, start: Callable, clock: ManualClock):
         alice, _ = await start('alice'), await start('bob')
@@ -201,7 +341,7 @@ class TestObserving:
             assert await anext(messages) == RawMessage(unhandled, Channel.SERVER, None)
             assert (await anext(messages)).message == m.CheckPrivileges.Response(5)
 
-        assert not alice.client._observers.wanted
+        assert not alice.client._observers.streams
         with pytest.raises(StopAsyncIteration):
             await anext(messages)
 
@@ -254,8 +394,43 @@ class TestObserving:
                 await peer.send_message(m.AdminMessage.Response(str(number)))
             assert await alice.client.session.check_privileges() is not None
 
+            # Nothing is made for it any more, while the block goes on
+            assert not alice.client._observers.is_wanted(m.AdminMessage.Response)
             with pytest.raises(SubscriptionOverflowError):
                 await anext(messages)
+
+    async def test_what_waits_to_be_read_is_limited_and_let_go(self, start: Callable):
+        """These messages can be large"""
+        alice = await start('alice')
+        raw, observers = alice.client.raw, alice.client._observers
+        kept: weakref.WeakSet[Picture] = weakref.WeakSet()
+
+        def send(count: int) -> None:
+            for number in range(count):
+                picture = Picture()
+                kept.add(picture)
+                reply = m.PeerUserInfoReply.Request(str(number), True, picture, 0, 0, False)
+                observers.seen(reply, Channel.PEER, 'bob')
+
+        async with raw.observe(m.PeerUserInfoReply.Request, overflow=OverflowPolicy.DROP_OLDEST) as newest:
+            async with raw.observe(m.PeerUserInfoReply.Request) as strict:
+                send(OBSERVE_MAXSIZE + 5)
+                assert (newest.dropped, len(kept)) == (5, OBSERVE_MAXSIZE)
+                assert (await anext(newest)).message.description == '5'
+                with pytest.raises(SubscriptionOverflowError):
+                    await anext(strict)
+
+        gc.collect()
+        assert len(kept) == 0
+        async with raw.observe(m.PeerUserInfoReply.Request, maxsize=OBSERVE_MAXSIZE * 2) as larger:
+            send(OBSERVE_MAXSIZE + 5)
+            assert (await anext(larger)).message.description == '0'
+
+    async def test_messages_are_not_merged(self, start: Callable):
+        raw = (await start('alice')).client.raw
+
+        with pytest.raises(ValueError, match='COALESCE'):
+            raw.observe(m.AdminMessage.Response, overflow=OverflowPolicy.COALESCE)
 
     async def test_what_cannot_be_observed(self, start: Callable):
         raw = (await start('alice')).client.raw

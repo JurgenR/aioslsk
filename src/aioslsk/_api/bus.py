@@ -91,7 +91,7 @@ class _Subscription:
             return True
         try:
             return bool(self._where(event))
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             logger.exception("the filter of %r raised for %r", self, event)
             return False
 
@@ -331,10 +331,11 @@ class _Waiter(_Subscription):
             return True
         try:
             return bool(self._where(event))
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
             # The one who waits is the one who wrote the filter
             if not self.future.done():
-                self.future.set_exception(exc)
+                # A future does not take a StopIteration
+                self.future.set_exception(RuntimeError(repr(exc)) if isinstance(exc, StopIteration) else exc)
             self._end()
             return False
 

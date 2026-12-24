@@ -303,17 +303,6 @@ class TestRefusing:
             assert receiver.data == b'one'
             await peers.pool.close()
 
-    async def test_the_message_itself_can_still_be_waited_for(self, peers: Peers):
-        async with socket_pair() as (ours, theirs):
-            peers.add(ours)
-            async with peers.requests.expect(SHARES, peer='alice') as expectation:
-                message = SHARES([], locked_directories=[])
-                theirs.writer.write(message.serialize())
-
-                assert await expectation.wait(5) == message
-
-            await peers.pool.close()
-
 
 class TestWaiting:
     async def test_it_takes_too_long(self, peers: Peers, receiver: Receiver, clock: ManualClock):

@@ -576,6 +576,26 @@ class TestWaitFor:
         assert await waiting == Mammal('cow')
         assert len(bus) == 0
 
+    @pytest.mark.parametrize('error', [ValueError, StopIteration, asyncio.CancelledError])
+    async def test_a_filter_that_raises_is_for_the_one_who_waits(
+        self, bus: EventBus, events: Events, error: type[BaseException]
+    ):
+        def broken(event: Mammal) -> bool:
+            raise error
+
+        async with events.stream(Mammal, where=broken) as skipping, events.stream(Mammal) as other:
+            waiting = asyncio.ensure_future(events.wait_for(Mammal, where=broken))
+            await let_the_loop_run()
+
+            bus.publish(Mammal('cat'))
+
+            with pytest.raises(RuntimeError if error is StopIteration else error):
+                await waiting
+            assert await anext(other) == Mammal('cat')
+            assert not skipping._entries
+
+        assert len(bus) == 0
+
     async def test_an_event_from_before_the_call_is_not_seen(self, bus: EventBus, events: Events, clock: ManualClock):
         bus.publish(Mammal('cat'))
 
