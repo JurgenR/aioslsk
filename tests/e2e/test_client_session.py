@@ -13,13 +13,14 @@ from datetime import timedelta
 import pytest
 
 from aioslsk import ClientState, UserStatus
+from aioslsk._transport.constants import SERVER_REQUEST_TIMEOUT
 from aioslsk._util.clock import ManualClock
 from aioslsk.errors import ClientStoppedError, NotConnectedError, RequestTimeoutError
 from aioslsk.events import ConfigChanged, PrivilegesChanged, UserStatusChanged
 from aioslsk.protocol import messages as m
 from tests.e2e.mock.server import MockServer
 from tests.e2e.test_client_social import ENOUGH, Person, drop, mock_server, reconnected, start
-from tests.waiting import eventually
+from tests.waiting import eventually, let_the_loop_run
 
 __all__ = ['mock_server', 'start']
 
@@ -121,28 +122,60 @@ class TestPassword:
         await alice.saw(ConfigChanged)
         assert alice.client.config.credentials.password == 'better'
 
-    async def test_an_answer_belongs_to_one_password(
+    async def test_changes_wait_for_each_other(
+        self, start: Callable, mock_server: tuple[MockServer, int], monkeypatch: pytest.MonkeyPatch
+    ):
+        """An answer does not tell which of two equal requests it is for"""
+        server, _ = mock_server
+        alice = await start('alice')
+        got = ignore(server, monkeypatch, m.NewPassword.Request)
+        changes = [asyncio.ensure_future(alice.client.session.change_password(new)) for new in ('one', 'two', 'one')]
+
+        for number, new in enumerate(('one', 'two', 'one')):
+            await eventually(lambda count=number + 1: len(got) == count)
+            await let_the_loop_run()
+            assert [request.password for request in got] == ['one', 'two', 'one'][: number + 1]
+            assert [change.done() for change in changes] == [index < number for index in range(3)]
+
+            await server.find_peer_by_name('alice').send_message(m.NewPassword.Response(new))
+            await changes[number]
+            assert alice.client.config.credentials.password == new
+
+    @pytest.mark.parametrize('how', ['timeout', 'cancel', 'connection'])
+    async def test_a_change_that_ends_badly_lets_the_next_one_go(
         self,
         start: Callable,
         mock_server: tuple[MockServer, int],
         clock: ManualClock,
         monkeypatch: pytest.MonkeyPatch,
+        how: str,
     ):
         server, _ = mock_server
         alice = await start('alice')
         got = ignore(server, monkeypatch, m.NewPassword.Request)
         first = asyncio.ensure_future(alice.client.session.change_password('one'))
+        await eventually(lambda: len(got) == 1)
         second = asyncio.ensure_future(alice.client.session.change_password('two'))
-        await eventually(lambda: len(got) == 2)
+        await let_the_loop_run()
 
-        await server.find_peer_by_name('alice').send_message(m.NewPassword.Response('two'))
+        if how == 'timeout':
+            await clock.advance(SERVER_REQUEST_TIMEOUT)
+        elif how == 'cancel':
+            first.cancel()
+        else:
+            await drop(server, 'alice')
 
-        await second
-        assert not first.done()
-        await clock.advance(ENOUGH)
-        with pytest.raises(RequestTimeoutError):
+        errors = {'timeout': RequestTimeoutError, 'cancel': asyncio.CancelledError, 'connection': NotConnectedError}
+        with pytest.raises(errors[how]):
             await first
-        assert alice.client.config.credentials.password == 'two'
+        if how == 'connection':
+            with pytest.raises(NotConnectedError):
+                await second
+        else:
+            await eventually(lambda: len(got) == 2)
+            await server.find_peer_by_name('alice').send_message(m.NewPassword.Response('two'))
+            await second
+            assert alice.client.config.credentials.password == 'two'
 
     async def test_without_a_connection(self, start: Callable, mock_server: tuple[MockServer, int]):
         alice = await start('alice')
@@ -166,6 +199,26 @@ class TestPrivileges:
         assert await alice.client.session.check_privileges() == timedelta(days=1)
         await alice.saw(PrivilegesChanged, 2)
         assert alice.of(PrivilegesChanged)[1] == PrivilegesChanged(timedelta(days=1), timedelta())
+
+    async def test_what_is_known_of_us_agrees(
+        self, start: Callable, mock_server: tuple[MockServer, int], clock: ManualClock
+    ):
+        server, _ = mock_server
+        alice = await start('alice')
+        await alice.saw(PrivilegesChanged)
+        client = alice.client
+
+        for seconds in (86_400, 0, 86_400):
+            server.find_peer_by_name('alice').user.privileges_time_left = seconds
+            await client.session.check_privileges()
+
+            assert client.session.privileged_users == ({'alice'} if seconds else frozenset())
+            assert client.users.get('alice').privileged is bool(seconds)
+
+        server.find_peer_by_name('alice').user.privileges_time_left = 0
+        await drop(server, 'alice')
+        await reconnected(alice, clock)
+        assert client.session.privileged_users == frozenset()
 
 
 class TestWhatTheServerTold:
