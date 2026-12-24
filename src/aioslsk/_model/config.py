@@ -13,10 +13,11 @@ import os
 from pathlib import Path
 import string
 from types import MappingProxyType
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from .enums import BlockFlag, ListenErrorMode, OnExists, PeerConnectMode, ShareAccess
 from .paths import StrPath, to_path
+from .plain import from_plain, to_plain
 
 __all__ = [
     'Config',
@@ -603,3 +604,23 @@ class Config:
         for directory in self.shares.directories:
             if Path(directory.path).is_relative_to(incomplete):
                 raise ValueError(f"{directory.path} is in the directory of the incomplete downloads")
+
+    def to_dict(self) -> dict[str, Any]:
+        """All settings as what JSON can hold, for an application that keeps
+        them in a file. :meth:`from_dict` makes the same configuration of it
+
+        The password is in it as readable text. Durations are in seconds, paths
+        are text and the picture is in base64
+        """
+        values: dict[str, Any] = to_plain(self)
+        return values
+
+    @classmethod
+    def from_dict(cls, values: Mapping[str, Any]) -> Config:
+        """The configuration of what :meth:`to_dict` returned, also after it
+        went through JSON. A setting that is not in it has its default
+
+        :raise ValueError: a value is not valid or there is no such setting,
+            the error has the place of it
+        """
+        return from_plain(cls, values)

@@ -34,6 +34,7 @@ PUBLIC_MODULES = [
     'aioslsk.errors',
     'aioslsk.events',
     'aioslsk.hooks',
+    'aioslsk.migrate',
     'aioslsk.protocol',
     'aioslsk.storage',
 ]
@@ -57,13 +58,16 @@ def describe(obj: Any) -> str:
 
 
 def describe_members(cls: type) -> dict[str, str]:
-    """The public methods and properties of a class that is not plain data"""
-    if issubclass(cls, (enum.Enum, BaseException)) or dataclasses.is_dataclass(cls):
+    """The public methods and properties of a class, the fields of plain data are
+    in its signature
+    """
+    if issubclass(cls, (enum.Enum, BaseException)):
         return {}
 
+    fields = {field.name for field in dataclasses.fields(cls)} if dataclasses.is_dataclass(cls) else set()
     members: dict[str, str] = {}
     for name in sorted(dir(cls)):
-        if name.startswith('_') and name not in CONTEXT_MANAGER_METHODS:
+        if name in fields or (name.startswith('_') and name not in CONTEXT_MANAGER_METHODS):
             continue
         member = inspect.getattr_static(cls, name)
         if isinstance(member, property):
@@ -75,6 +79,8 @@ def describe_members(cls: type) -> dict[str, str]:
         elif inspect.isfunction(member):
             kind = 'async def' if inspect.iscoroutinefunction(member) else 'def'
             members[name] = f"{kind}{inspect.signature(member)}"
+        elif isinstance(member, classmethod):
+            members[name] = f"classmethod def{inspect.signature(member.__func__)}"
     return members
 
 
