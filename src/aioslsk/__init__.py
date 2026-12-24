@@ -12,6 +12,7 @@ from ._api.readers import DownloadReader
 from ._api.remote_shares import RemoteShares
 from ._api.rooms import Rooms
 from ._api.search import Search, Searches, Wishlist
+from ._api.session import Session
 from ._api.shares import Shares
 from ._api.transfers import Transfers
 from ._api.users import Users
@@ -101,6 +102,7 @@ __all__ = [
     'SearchResult',
     'SearchSnapshot',
     'Searches',
+    'Session',
     'ShareAccess',
     'ShareId',
     'ShareScanResult',

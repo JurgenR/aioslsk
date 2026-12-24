@@ -57,6 +57,7 @@ from aioslsk.protocol.messages import (
     ParentSpeedRatio,
     Ping,
     PotentialParents,
+    NewPassword,
     PrivateChatMessage,
     PrivateChatMessageAck,
     PrivateChatMessageUsers,
@@ -639,6 +640,11 @@ class MockServer:
     ):
 
         await peer.send_message(CheckPrivileges.Response(peer.user.privileges_time_left))
+
+    @on_message(NewPassword.Request)
+    async def on_new_password(self, message: NewPassword.Request, peer: Peer):
+        peer.user.password = message.password
+        await peer.send_message(NewPassword.Response(message.password))
 
     @on_message(RoomList.Request)
     async def on_room_list(self, message: RoomList.Request, peer: Peer):

@@ -22,6 +22,7 @@ from ._api.interests import Interests as InterestsApi
 from ._api.rooms import Rooms as RoomsApi
 from ._api.run import RunAccess
 from ._api.search import Searches as SearchesApi
+from ._api.session import Session as SessionApi
 from ._api.shares import Shares as SharesApi
 from ._api.transfers import Transfers as TransfersApi
 from ._api.users import Users as UsersApi
@@ -299,6 +300,8 @@ class _ClientRun:
         self.connector.set_acceptor(PeerKind.PEER, self.pool.adopt)
         self.connector.set_acceptor(PeerKind.DISTRIBUTED, self.distributed.accept)
         self.link.set_close_handler(self.session.on_server_closed)
+        self.session.set_status_listener(self.users.own_status_changed)
+        self.session.set_password_listener(holder.password_changed)
         holder.set_validator(self.shares.check_config)
         self._hooks: list[ConfigHook] = [self.limits, self.users, self.interests, self.shares]
         holder.set_hooks(self._hooks)
@@ -679,6 +682,7 @@ class Client:
         self._users_api: UsersApi = UsersApi(access, mutate, lambda: self._holder.current)
         self._search_api: SearchesApi = SearchesApi(access, mutate, lambda: self._holder.current)
         self._shares_api: SharesApi = SharesApi(access, mutate)
+        self._session_api: SessionApi = SessionApi(access)
         self._chat_api: ChatApi = ChatApi(access)
         self._rooms_api: RoomsApi = RoomsApi(access, mutate, lambda: self._holder.current)
         self._interests_api: InterestsApi = InterestsApi(access, mutate)
@@ -722,6 +726,11 @@ class Client:
     def events(self) -> Events:
         """Subscriptions to what happens, see :class:`.Events`"""
         return self._events
+
+    @property
+    def session(self) -> SessionApi:
+        """Our own account, and what the server told about itself"""
+        return self._session_api
 
     @property
     def transfers(self) -> TransfersApi:

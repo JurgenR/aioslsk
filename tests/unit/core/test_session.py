@@ -7,9 +7,9 @@ import pytest
 
 from aioslsk._core.session import Session, SessionInfo
 from aioslsk._model.config import Credentials, Reconnect
-from aioslsk._model.enums import ClientState, StateReason
+from aioslsk._model.enums import ClientState, StateReason, UserStatus
 from aioslsk._model.errors import AuthenticationError, ClientStoppedError
-from aioslsk._model.events import AdminMessageReceived, ClientStateChanged, Event, Kicked
+from aioslsk._model.events import AdminMessageReceived, ClientStateChanged, Event, Kicked, PrivilegesChanged
 from aioslsk._transport.errors import ConnectionLost
 from aioslsk._transport.requests import RequestRegistry
 from aioslsk._transport.router import Router
@@ -159,11 +159,12 @@ class TestStarting:
     async def test_the_listening_port_and_status_go_out_right_after_the_login(self, setup: Setup):
         await setup.start()
 
-        port, status = setup.link.sent
+        port, status, privileges = setup.link.sent
         assert isinstance(port, m.SetListenPort.Request)
         assert (port.port, port.obfuscated_port_amount, port.obfuscated_port) == (60000, 1, 60001)
         assert isinstance(status, m.SetStatus.Request)
         assert status.status == 2
+        assert isinstance(privileges, m.CheckPrivileges.Request)
 
     async def test_reading_starts_before_the_participants_run(self, setup: Setup):
         log: list[str] = []
@@ -596,3 +597,115 @@ class TestMessages:
 
         assert setup.events == [Kicked()]
         assert setup.session.state is S.READY
+
+
+class TestStatus:
+    async def test_it_is_told_once_and_again_after_a_reconnect(self, setup: Setup, clock: ManualClock):
+        told: list[UserStatus] = []
+        setup.session.set_status_listener(told.append)
+        await setup.start()
+        setup.link.sent.clear()
+
+        setup.session.set_status(UserStatus.AWAY)
+        setup.session.set_status(UserStatus.AWAY)
+
+        assert setup.link.sent == [m.SetStatus.Request(1)]
+        assert told == [UserStatus.AWAY]
+
+        setup.link.drop()
+        setup.link.sent.clear()
+        await clock.advance(10)
+        await setup.wait_for_state(S.READY)
+        assert m.SetStatus.Request(1) in setup.link.sent
+
+    async def test_without_a_session_it_waits_for_the_login(self, setup: Setup):
+        told: list[UserStatus] = []
+        setup.session.set_status_listener(told.append)
+        infos = Participant('users', [])
+        setup.session.participants.append(infos)
+        await setup.session.connect()
+
+        setup.session.set_status(UserStatus.AWAY)
+
+        assert (setup.link.sent, told) == ([], [])
+        await setup.session.login()
+        assert setup.link.sent[1] == m.SetStatus.Request(1)
+        assert infos.infos[0].status is UserStatus.AWAY
+
+    async def test_it_ends_with_the_client(self, setup: Setup):
+        await setup.start()
+        setup.session.set_status(UserStatus.AWAY)
+
+        setup.session.stopping(None)
+        setup.session.stopped(None)
+
+        assert setup.session.status is UserStatus.ONLINE
+
+    async def test_offline_is_refused(self, setup: Setup):
+        with pytest.raises(ValueError, match='ONLINE or AWAY'):
+            setup.session.set_status(UserStatus.OFFLINE)
+
+
+class TestPrivileges:
+    def changes(self, setup: Setup) -> list[tuple[int, int | None]]:
+        found = [event for event in setup.events if isinstance(event, PrivilegesChanged)]
+        setup.events.clear()
+        return [
+            (round(e.time_left.total_seconds()), None if e.previous is None else round(e.previous.total_seconds()))
+            for e in found
+        ]
+
+    async def answer(self, setup: Setup, seconds: int) -> list[tuple[int, int | None]]:
+        await setup.dispatch(m.CheckPrivileges.Response(seconds))
+        return self.changes(setup)
+
+    async def test_the_first_answer_is_published_and_time_that_passes_is_not(self, setup: Setup, clock: ManualClock):
+        await setup.start()
+
+        assert await self.answer(setup, 10_000) == [(10_000, None)]
+        await clock.advance(1_000)
+        assert await self.answer(setup, 9_000) == []
+        assert await self.answer(setup, 8_945) == []
+
+    async def test_what_changes_them_is(self, setup: Setup, clock: ManualClock):
+        await setup.start()
+        assert await self.answer(setup, 0) == [(0, None)]
+
+        assert await self.answer(setup, 0) == []
+        assert await self.answer(setup, 30) == [(30, 0)]
+        assert await self.answer(setup, 86_400) == [(86_400, 30)]
+        await clock.advance(400)
+        assert await self.answer(setup, 40_000) == [(40_000, 86_000)]
+        assert await self.answer(setup, 0) == [(0, 40_000)]
+
+    async def test_the_end_of_them_is_not_a_change_when_it_was_expected(self, setup: Setup, clock: ManualClock):
+        await setup.start()
+        await self.answer(setup, 100)
+        await clock.advance(500)
+
+        assert await self.answer(setup, 0) == []
+
+    async def test_every_session_starts_over(self, setup: Setup, clock: ManualClock):
+        await setup.start()
+        await self.answer(setup, 100)
+        setup.link.drop()
+        await clock.advance(10)
+        await setup.wait_for_state(S.READY)
+        setup.events.clear()
+
+        assert await self.answer(setup, 90) == [(90, None)]
+
+
+class TestPassword:
+    async def test_the_answer_is_told_whoever_waits_for_it(self, setup: Setup):
+        told: list[str] = []
+        setup.session.set_password_listener(told.append)
+        await setup.start()
+
+        await setup.dispatch(m.NewPassword.Response('new'))
+
+        assert told == ['new']
+
+    async def test_an_empty_one_is_refused(self, setup: Setup):
+        with pytest.raises(ValueError, match='empty'):
+            await setup.session.change_password('')

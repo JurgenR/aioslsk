@@ -1683,6 +1683,20 @@ class TestNewPassword:
         data = bytes.fromhex('110000008e0000000900000070617373776f726430')
         assert NewPassword.Request.deserialize(0, data) == message
 
+    def test_NewPassword_Response_serialize(self):
+        message = NewPassword.Response('password0')
+        data = bytes.fromhex('110000008e0000000900000070617373776f726430')
+        assert message.serialize() == data
+
+    def test_NewPassword_Response_deserialize(self):
+        message = NewPassword.Response('password0')
+        data = bytes.fromhex('110000008e0000000900000070617373776f726430')
+        assert NewPassword.Response.deserialize(0, data) == message
+
+    def test_the_password_is_not_in_the_text_of_it(self):
+        assert 'password0' not in repr(NewPassword.Request('password0'))
+        assert 'password0' not in repr(NewPassword.Response('password0'))
+
 
 class TestPrivateRoomGrantOperator:
     def test_PrivateRoomGrantOperator_Request_serialize(self):

@@ -1475,14 +1475,21 @@ class TogglePrivateRoomInvites(ServerMessage):
 
 
 class NewPassword(ServerMessage):
-    """Modifies the user's password
+    """Modifies the user's password. The server repeats the password when it was
+    changed
 
-    :status: USED"""
+    :status: USED
+    """
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x8E)
-        password: str = field(metadata={'type': string})
+        password: str = field(repr=False, metadata={'type': string})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x8E)
+        password: str = field(repr=False, metadata={'type': string})
 
 
 class PrivateRoomGrantOperator(ServerMessage):

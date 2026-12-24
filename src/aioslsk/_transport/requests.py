@@ -60,6 +60,7 @@ KEYS: dict[type[MessageDataclass], tuple[str, ...]] = {
     m.GetUserStatus.Response: ('username',),
     m.JoinRoom.Response: ('room',),
     m.LeaveRoom.Response: ('room',),
+    m.NewPassword.Response: ('password',),
     m.PeerDirectoryContentsReply.Request: ('ticket',),
     m.PeerPlaceInQueueReply.Request: ('filename',),
     m.PeerTransferReply.Request: ('ticket',),

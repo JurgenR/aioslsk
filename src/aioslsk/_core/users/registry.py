@@ -118,6 +118,16 @@ class UserRegistry:
         self._on_speed = listener
 
     @property
+    def privileged(self) -> frozenset[str]:
+        """The users with privileges, empty while there is no session"""
+        return frozenset(self._privileged)
+
+    def own_status_changed(self, status: UserStatus) -> None:
+        """We told the server another status, which it does not always repeat"""
+        if self._username is not None:
+            self.apply_status(self._username, status)
+
+    @property
     def username(self) -> str | None:
         """Our own name, while there is a session"""
         return self._username
@@ -237,7 +247,7 @@ class UserRegistry:
         # for a reason that comes with the session
         self._tracker.session_started()
         self.follow(info.username, FollowReason.SELF)
-        self.apply_status(info.username, UserStatus.ONLINE)
+        self.apply_status(info.username, info.status)
         self._sync_friends()
 
     def session_ended(self) -> None:
