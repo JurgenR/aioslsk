@@ -8,7 +8,7 @@ every event about the client itself
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from .config import Config
 from .enums import (
@@ -41,6 +41,8 @@ __all__ = [
     'InterestEvent',
     'Kicked',
     'PrivateMessageReceived',
+    'PrivilegeEvent',
+    'PrivilegesChanged',
     'PublicChatMessageReceived',
     'RecommendationsReceived',
     'RemoteSharesChanged',
@@ -129,6 +131,27 @@ class AdminMessageReceived(ClientEvent):
 @dataclass(frozen=True, slots=True)
 class Kicked(ClientEvent):
     """The same account logged in elsewhere and the server ended this session"""
+
+
+@dataclass(frozen=True, slots=True)
+class PrivilegeEvent(Event):
+    """Events about privileges"""
+
+
+@dataclass(frozen=True, slots=True)
+class PrivilegesChanged(PrivilegeEvent):
+    """We got, lost or extended our privileges, or gave a part of them away
+
+    It is not published because time passed. The first answer of the server
+    after a login is always published
+
+    :param time_left: zero without privileges
+    :param previous: what was left of them just before, ``None`` for the first
+        answer after a login
+    """
+
+    time_left: timedelta
+    previous: timedelta | None
 
 
 @dataclass(frozen=True, slots=True)

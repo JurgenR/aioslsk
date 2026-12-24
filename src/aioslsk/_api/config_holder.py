@@ -160,18 +160,47 @@ class ConfigHolder:
                 return
 
             self._validator(new)
-
-            # Nothing below waits: no one sees the new configuration without
-            # the hooks having run, and no change comes in between
-            restart = self.started and restart_required(old, new)
-            self._current = new
-            failures = self._run_hooks(old, new)
-            self._publish(ConfigChanged(new, old, restart_required=restart))
-            for event in derived_events(old, new):
-                self._publish(event)
+            failures = self._apply(new, restart=self.started and restart_required(old, new))
 
         if self.strict and failures:
             raise failures[0]
+
+    def password_changed(self, password: str) -> None:
+        """The server changed the password of the account that is logged in
+
+        It is used from the next login on, without a new start. The current
+        configuration keeps its password when it is for another account
+
+        This does not take the lock, because nobody waits while holding it
+        """
+        effective = self._effective
+        if effective is None:
+            return
+
+        credentials = dataclasses.replace(effective.credentials, password=password)
+        self._effective = dataclasses.replace(effective, credentials=credentials)
+        current = self._current
+        if current.credentials.username != credentials.username or current.credentials == credentials:
+            return
+
+        failures = self._apply(dataclasses.replace(current, credentials=credentials), restart=False)
+        if self.strict and failures:
+            raise failures[0]
+
+    def _apply(self, new: Config, *, restart: bool) -> list[Exception]:
+        """Replace the configuration and tell about it
+
+        Nothing here waits: no one sees the new configuration without the
+        hooks having run, and no change comes in between
+        """
+        old = self._current
+        self._current = new
+        failures = self._run_hooks(old, new)
+        self._publish(ConfigChanged(new, old, restart_required=restart))
+        for event in derived_events(old, new):
+            self._publish(event)
+
+        return failures
 
     def _run_hooks(self, old: Config, new: Config) -> list[Exception]:
         failures: list[Exception] = []

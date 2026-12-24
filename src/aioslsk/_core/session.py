@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import timedelta
 import logging
 import random
 from typing import Protocol
@@ -28,7 +29,7 @@ from typing import Protocol
 from .._model.config import Credentials, Reconnect
 from .._model.enums import ClientState, StateReason, UserStatus
 from .._model.errors import AuthenticationError, ClientStoppedError
-from .._model.events import AdminMessageReceived, ClientStateChanged, Event, Kicked
+from .._model.events import AdminMessageReceived, ClientStateChanged, Event, Kicked, PrivilegesChanged
 from .._transport.connection import MessageConnection
 from .._transport.errors import ConnectionLost
 from .._transport.listener import Listener
@@ -40,6 +41,7 @@ from .._util.clock import Clock, SystemClock
 from .._util.config_view import ConfigView
 from .._util.tasks import TaskScope
 from ..protocol import messages as m
+from .ask import ask, send_if_connected
 
 __all__ = [
     'Session',
@@ -48,6 +50,11 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+PRIVILEGES_MARGIN = timedelta(minutes=1)
+"""How far the time that is left of our privileges can be from what we expect
+without anything having changed
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +65,8 @@ class SessionInfo:
     greeting: str
     ip: str
     privileged: bool | None
+    status: UserStatus = UserStatus.ONLINE
+    """The status that we told the server"""
 
 
 class SessionParticipant(Protocol):
@@ -112,14 +121,52 @@ class Session:
         self._kicked: bool = False
         self._participating: bool = False
         self._reconnecting: asyncio.Task[None] | None = None
+        self._username: str | None = None
+        self._status: UserStatus = UserStatus.ONLINE
+        self._privileges: tuple[timedelta, float] | None = None
+        """What was left of our privileges in the last answer, and when it came"""
+        self._on_status: Callable[[UserStatus], None] | None = None
+        self._on_password: Callable[[str], None] | None = None
+        self._on_privileged: Callable[[bool], None] | None = None
+        self._password_turn: asyncio.Lock = asyncio.Lock()
 
     @property
     def state(self) -> ClientState:
         return self._state
 
+    @property
+    def username(self) -> str | None:
+        """Who we are logged in as, ``None`` while there is no session"""
+        return self._username
+
+    @property
+    def status(self) -> UserStatus:
+        """What we tell the server about ourselves, until the client stops"""
+        return self._status
+
+    def set_status_listener(self, listener: Callable[[UserStatus], None]) -> None:
+        """Call ``listener(status)`` when our own status changes during a
+        session. The listener does not raise
+        """
+        self._on_status = listener
+
+    def set_privileges_listener(self, listener: Callable[[bool], None]) -> None:
+        """Call ``listener(privileged)`` when the server told whether we have
+        privileges, also when that is what we knew. The listener does not raise
+        """
+        self._on_privileged = listener
+
+    def set_password_listener(self, listener: Callable[[str], None]) -> None:
+        """Call ``listener(password)`` when the server changed our password. It
+        is called before who asked for it gets the answer
+        """
+        self._on_password = listener
+
     def register_handlers(self, router: Router) -> None:
         router.register(m.Kicked.Response, self._on_kicked, owner='session')
         router.register(m.AdminMessage.Response, self._on_admin_message, owner='session')
+        router.register(m.CheckPrivileges.Response, self._on_privileges, owner='session')
+        router.register(m.NewPassword.Response, self._on_new_password, owner='session')
 
     # Public steps
 
@@ -168,6 +215,53 @@ class Session:
             await self._abandon()
             raise
 
+    # Our own account
+
+    def set_status(self, status: UserStatus) -> None:
+        """Tell the server that we are online or away, now when there is a
+        session and after every login
+
+        :raise ValueError: ``status`` is ``OFFLINE``
+        """
+        if status not in (UserStatus.ONLINE, UserStatus.AWAY):
+            raise ValueError(f"our status can be ONLINE or AWAY, got {status}")
+        if status is self._status:
+            return
+
+        self._status = status
+        if self._state is not ClientState.READY:
+            return
+
+        send_if_connected(self._link, m.SetStatus.Request(status.value), what="our status")
+        if self._on_status is not None:
+            self._on_status(status)
+
+    async def change_password(self, password: str) -> None:
+        """Change the password of the account and wait for the server to say
+        that it did. One at a time: the server only repeats the password, so
+        the answers to two that are the same cannot be told apart
+
+        :raise ValueError: ``password`` is empty
+        :raise RequestTimeoutError: the server did not confirm it
+        :raise NotConnectedError: there is no connection to the server, or it
+            was lost before the answer
+        """
+        if not password:
+            raise ValueError("the password is empty")
+
+        async with self._password_turn:
+            await ask(self._link, m.NewPassword.Response, m.NewPassword.Request(password), key=password)
+
+    async def check_privileges(self) -> timedelta:
+        """Ask how much is left of our privileges
+
+        :raise RequestTimeoutError: the server did not answer
+        :raise NotConnectedError: there is no connection to the server, or it
+            was lost before the answer
+        """
+        reply = await ask(self._link, m.CheckPrivileges.Response, m.CheckPrivileges.Request(), share=True)
+        return timedelta(seconds=reply.time_left)
+
     # Stopping
 
     def stopping(self, reason: StateReason | None) -> None:
@@ -184,6 +278,7 @@ class Session:
 
     def stopped(self, reason: StateReason | None) -> None:
         """Everything is closed"""
+        self._status = UserStatus.ONLINE
         self._set_state(ClientState.STOPPED, reason)
 
     # Reacting to the server
@@ -209,6 +304,25 @@ class Session:
 
     def _on_admin_message(self, message: m.AdminMessage.Response, connection: MessageConnection) -> None:
         self._publish(AdminMessageReceived(message.message))
+
+    def _on_new_password(self, message: m.NewPassword.Response, connection: MessageConnection) -> None:
+        if self._on_password is not None:
+            self._on_password(message.password)
+
+    def _on_privileges(self, message: m.CheckPrivileges.Response, connection: MessageConnection) -> None:
+        time_left = timedelta(seconds=message.time_left)
+        now = self._clock.monotonic()
+        previous: timedelta | None = None
+        if self._privileges is not None:
+            before, asked = self._privileges
+            previous = max(before - timedelta(seconds=round(now - asked)), timedelta())
+
+        self._privileges = time_left, now
+        if self._on_privileged is not None:
+            self._on_privileged(bool(time_left))
+
+        if previous is None or bool(previous) is not bool(time_left) or abs(time_left - previous) > PRIVILEGES_MARGIN:
+            self._publish(PrivilegesChanged(time_left, previous))
 
     # Steps shared by the first connection and the later ones
 
@@ -237,7 +351,7 @@ class Session:
         credentials = self._credentials()
         result = await self._link.login(credentials)
         await self._refuse_when_stopped()
-        info = SessionInfo(credentials.username, result.greeting, result.ip, result.privileged)
+        info = SessionInfo(credentials.username, result.greeting, result.ip, result.privileged, self._status)
 
         try:
             # Before anything that makes a peer connect to us
@@ -246,7 +360,8 @@ class Session:
                 m.SetListenPort.Request(
                     port, obfuscated_port_amount=1 if obfuscated_port else 0, obfuscated_port=obfuscated_port
                 ),
-                m.SetStatus.Request(UserStatus.ONLINE.value),
+                m.SetStatus.Request(self._status.value),
+                m.CheckPrivileges.Request(),
             )
         except ConnectionLost as exc:
             await self._link.close(exc.reason)
@@ -262,6 +377,8 @@ class Session:
 
     def _begin_participation(self, info: SessionInfo) -> None:
         self._participating = True
+        self._username = info.username
+        self._privileges = None
         failures: list[Exception] = []
         for participant in self.participants:
             try:
@@ -278,6 +395,7 @@ class Session:
             return
 
         self._participating = False
+        self._username = None
         for participant in reversed(self.participants):
             try:
                 participant.session_ended()

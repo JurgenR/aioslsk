@@ -8,7 +8,7 @@ until its time is over or it is closed
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 import logging
 from typing import Protocol
 
@@ -73,6 +73,8 @@ class SearchService:
         self._searches: dict[int, OutgoingSearch] = {}
         self._online: bool = False
         self._interval: float = DEFAULT_WISHLIST_INTERVAL
+        self._told_interval: int = 0
+        """What the server told in this session, 0 when it did not"""
         self._wishlist: BackgroundTask = BackgroundTask(
             scope, lambda: self._interval, self._search_wishlist, name='wishlist'
         )
@@ -87,6 +89,7 @@ class SearchService:
 
     def session_ended(self) -> None:
         self._online = False
+        self._told_interval = 0
         self._wishlist.cancel()
 
     def stop(self) -> None:
@@ -95,6 +98,13 @@ class SearchService:
         self._wishlist.cancel()
         for search in self.active:
             self.finish(search, SearchFinishReason.CLIENT_STOPPED)
+
+    @property
+    def wishlist_interval(self) -> timedelta | None:
+        """How long the server wants between two rounds of the wishlist,
+        ``None`` when it did not say
+        """
+        return timedelta(seconds=self._told_interval) if self._told_interval else None
 
     @property
     def active(self) -> tuple[OutgoingSearch, ...]:
@@ -205,6 +215,7 @@ class SearchService:
     # The wishlist
 
     def _on_wishlist_interval(self, message: m.WishlistInterval.Response, connection: MessageConnection) -> None:
+        self._told_interval = message.interval
         self._interval = message.interval or DEFAULT_WISHLIST_INTERVAL
         if self._online and not self._scope.closing:
             self._wishlist.start()

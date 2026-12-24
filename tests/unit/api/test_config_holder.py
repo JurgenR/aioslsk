@@ -332,3 +332,55 @@ class TestRestartRequired:
         holder.capture()
 
         assert holder.effective().network.listening_port == 1234
+
+
+class TestPasswordChanged:
+    """The server confirmed a new password"""
+
+    async def test_it_is_used_at_once_and_announced(self, holder: ConfigHolder, recorder: Recorder):
+        holder.capture()
+        old = holder.current
+
+        holder.password_changed('new')
+
+        assert holder.current.credentials == Credentials('alice', 'new')
+        assert holder.effective().credentials == Credentials('alice', 'new')
+        assert recorder.events == [ConfigChanged(holder.current, old, restart_required=False)]
+
+    async def test_another_account_that_waits_for_a_restart_is_left_alone(
+        self, holder: ConfigHolder, recorder: Recorder
+    ):
+        holder.capture()
+        await holder.update_config(dataclasses.replace(holder.current, credentials=Credentials('bob', 'his')))
+        recorder.events.clear()
+
+        holder.password_changed('new')
+
+        assert holder.current.credentials == Credentials('bob', 'his')
+        assert holder.effective().credentials == Credentials('alice', 'new')
+        assert recorder.events == []
+
+    async def test_a_password_that_the_config_has_already(self, holder: ConfigHolder, recorder: Recorder):
+        holder.capture()
+        await holder.update_config(dataclasses.replace(holder.current, credentials=Credentials('alice', 'new')))
+        recorder.events.clear()
+
+        holder.password_changed('new')
+
+        assert holder.effective().credentials == Credentials('alice', 'new')
+        assert recorder.events == []
+
+    async def test_a_stopped_client_has_no_account_that_is_logged_in(self, holder: ConfigHolder, recorder: Recorder):
+        holder.password_changed('new')
+
+        assert holder.current.credentials == Credentials('alice', 'secret')
+        assert recorder.events == []
+
+    async def test_other_changes_that_wait_for_a_restart_still_wait(self, holder: ConfigHolder):
+        holder.capture()
+        await holder.update_config(make_config(listening_port=1234))
+
+        holder.password_changed('new')
+
+        assert holder.current.network.listening_port == 1234
+        assert holder.effective().network.listening_port == NetworkConfig().listening_port
