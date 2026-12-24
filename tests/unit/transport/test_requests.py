@@ -223,11 +223,13 @@ class TestPredicates:
             raise ValueError('bug in the predicate')
 
         async with (
-            registry.expect(GetUserStatus.Response, where=broken),
+            registry.expect(GetUserStatus.Response, where=broken) as failing,
             registry.expect(GetUserStatus.Response, where=lambda r: True) as working,
         ):
             assert registry.resolve(status(), FakeConnection()) == 1
             await working.wait(1)
+            with pytest.raises(ValueError, match='bug in the predicate'):
+                await failing.wait(1)
 
     async def test_two_requests_with_a_predicate_are_independent(self, registry: RequestRegistry):
         async with (

@@ -189,3 +189,17 @@ class TestHandlersMayNotWait:
         await clock.settle()
 
         assert [r.time_left for r in results] == [3]
+
+
+class TestObserver:
+    async def test_it_sees_everything_after_the_owner_and_the_waiters(self, router: Router, requests: RequestRegistry):
+        seen: list[object] = []
+        conn = FakeConnection()
+        router.register(GetUserStatus.Response, lambda message, c: seen.append('owner'), owner='users')
+
+        async with requests.expect(GetUserStatus.Response) as expectation:
+            router.set_observer(lambda message, c: seen.append((message, c, expectation.expectation.done)))
+            await router.dispatch(status(), conn)
+            await router.dispatch(CheckPrivileges.Response(1), conn)
+
+        assert seen == ['owner', (status(), conn, True), (CheckPrivileges.Response(1), conn, True)]

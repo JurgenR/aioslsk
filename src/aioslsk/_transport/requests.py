@@ -264,8 +264,9 @@ class RequestRegistry:
                 continue
             try:
                 matches = where(message)
-            except Exception:
-                logger.exception("the predicate of a request raised for %s", msg_type.__name__)
+            except Exception as exc:
+                # The one who waits is the one who wrote it
+                self._waiters.fail(unique, exc)
                 continue
             if matches:
                 woken += self._waiters.resolve(unique, message)

@@ -40,6 +40,13 @@ class Router:
         self.strict: bool = strict
         self._requests: RequestRegistry = requests
         self._handlers: dict[type[MessageDataclass], tuple[Handler[Any], str]] = {}
+        self._observer: Callable[[MessageDataclass, MessageConnection], None] | None = None
+
+    def set_observer(self, observer: Callable[[MessageDataclass, MessageConnection], None]) -> None:
+        """Call ``observer(message, connection)`` for every message, after its
+        owner and whoever waits for it. The observer does not wait or raise
+        """
+        self._observer = observer
 
     def register(self, msg_type: type[M], handler: Handler[M], *, owner: str) -> None:
         """Make ``handler`` the owner of ``msg_type``
@@ -71,6 +78,8 @@ class Router:
             await self._run(entry, message, connection)
 
         self._requests.resolve(message, connection)
+        if self._observer is not None:
+            self._observer(message, connection)
 
     async def _run(
         self,

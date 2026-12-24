@@ -134,6 +134,7 @@ forbidden_modules = [
     "aioslsk._core.distributed",
     "aioslsk._core.interests",
     "aioslsk._core.peer_info",
+    "aioslsk._core.raw",
     "aioslsk._core.rooms",
     "aioslsk._core.search",
     "aioslsk._core.session",
