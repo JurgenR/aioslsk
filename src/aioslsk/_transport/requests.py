@@ -16,6 +16,7 @@ to the name of the peer: it may answer over another connection
 
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from collections.abc import Callable, Hashable
 import itertools
@@ -34,6 +35,7 @@ from .connection import MessageConnection
 __all__ = [
     'KEYS',
     'NO_KEY',
+    'PredicateError',
     'RequestExpectation',
     'RequestRegistry',
 ]
@@ -90,6 +92,16 @@ def message_key(message: MessageDataclass) -> Hashable:
     return cast(Hashable, values[0] if len(values) == 1 else values)
 
 
+class PredicateError(Exception):
+    """A predicate raised, which is not something that went wrong with the
+    request. Its own error can look like that, so it is kept apart
+    """
+
+    def __init__(self, error: BaseException) -> None:
+        super().__init__(repr(error))
+        self.error: BaseException = error
+
+
 class RequestExpectation(Generic[R]):
     """A registered wish for a reply, see :meth:`RequestRegistry.expect`"""
 
@@ -136,6 +148,7 @@ class RequestExpectation(Generic[R]):
 
         :raise TimeoutError: nothing came within ``timeout`` seconds
         :raise ConnectionLost: the server connection closed first
+        :raise PredicateError: the predicate raised
         :raise HandlerAwaitError: called from a message handler, in strict mode
         """
         reply = await self._inner.wait(timeout)
@@ -181,8 +194,13 @@ class RequestRegistry:
             Without it the reply comes from the server
         :param key: what identifies the reply, see :data:`KEYS`
         :param where: a predicate on the reply, for requests where the key is
-            not enough (``client.raw``). Only the replies of the type are tested
+            not enough (``client.raw``). Only the replies of the type are
+            tested, by the task that reads the connection
+        :raise ValueError: the reply is one of :data:`IN_PIECES`
         """
+        if msg_type in IN_PIECES:
+            raise ValueError(f"{msg_type.__qualname__} is only received in pieces")
+
         scope: _Scope = ('server', self._generation) if peer is None else ('peer', peer)
 
         if where is None:
@@ -222,11 +240,6 @@ class RequestRegistry:
         if expectation is not None:
             return expectation.begin(connection, size)
 
-        scope: _Scope = ('peer', connection.username)
-        if any(key[0] == scope and key[1] is msg_type for key in self._waiters.keys()):
-            # Someone wants the message itself
-            return None
-
         logger.debug("skipping %s of %s, nobody asked for it", msg_type.__qualname__, connection.username)
         return Skip()
 
@@ -263,10 +276,14 @@ class RequestRegistry:
             if unique[0] != scope:
                 continue
             try:
-                matches = where(message)
-            except Exception:
-                logger.exception("the predicate of a request raised for %s", msg_type.__name__)
+                matches = bool(where(message))
+
+            except (Exception, asyncio.CancelledError) as exc:
+                # The one who waits is the one who wrote it. It is not this
+                # task that was cancelled: that only happens where it waits
+                self._waiters.fail(unique, PredicateError(exc))
                 continue
+
             if matches:
                 woken += self._waiters.resolve(unique, message)
 

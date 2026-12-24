@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, Iterator
-from contextlib import AbstractAsyncContextManager, AbstractContextManager, asynccontextmanager, nullcontext
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from itertools import islice
 import logging
@@ -22,6 +22,7 @@ from ..._util.tasks import run_uninterruptible
 from ...protocol import messages as m
 from ...protocol.errors import ProtocolError
 from ...protocol.share_list import BATCH, DirectoryPart, ShareListReader
+from ..ask import PeerPort
 from ..remote_files import remote_files
 
 __all__ = ['ListingReceiver', 'PeerConnections', 'ShareLists']
@@ -29,10 +30,8 @@ __all__ = ['ListingReceiver', 'PeerConnections', 'ShareLists']
 logger = logging.getLogger(__name__)
 
 
-class PeerConnections(Protocol):
-    async def get(self, username: str) -> MessageConnection: ...
+class PeerConnections(PeerPort, Protocol):
     def connections(self, username: str) -> list[MessageConnection]: ...
-    def busy(self, connection: MessageConnection) -> AbstractContextManager[None]: ...
 
 
 @dataclass(slots=True)

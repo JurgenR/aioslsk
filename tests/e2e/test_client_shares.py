@@ -582,13 +582,10 @@ class TestAnswering:
 
             assert [file.filename for file in message.directories[0].files] == ['song.mp3']
 
-            async with run.requests.expect(m.PeerSharesReply.Request, peer='alice') as shares:
-                await run.pool.send('alice', m.PeerSharesRequest.Request())
-                reply = await shares.wait(10)
-
-            assert [(d.name, [f.filename for f in d.files]) for d in reply.directories] == [
-                ('Music', ['loose.mp3']),
-                ('Music\\album', ['song.mp3']),
+            shares = await bob.users.browse('alice')
+            assert [(d.directory, [f.remote_path for f in d.files]) for d in shares.directories] == [
+                ('Music', ['Music\\loose.mp3']),
+                ('Music\\album', ['Music\\album\\song.mp3']),
             ]
 
         finally:

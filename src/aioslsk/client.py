@@ -19,6 +19,7 @@ from ._api.bus import EventBus, Events
 from ._api.chat import Chat as ChatApi
 from ._api.config_holder import ConfigHolder, ConfigHook
 from ._api.interests import Interests as InterestsApi
+from ._api.raw import Raw as RawApi, RawObservers
 from ._api.rooms import Rooms as RoomsApi
 from ._api.run import RunAccess
 from ._api.search import Searches as SearchesApi
@@ -31,6 +32,7 @@ from ._core.chat import Chat
 from ._core.distributed import Distributed
 from ._core.interests import Interests
 from ._core.peer_info import PeerInfo
+from ._core.raw import RawMessages
 from ._core.rooms import Rooms
 from ._core.search.responder import SearchResponder
 from ._core.search.service import SearchService
@@ -128,6 +130,7 @@ class _ClientRun:
 
     :param opened: the transfers of the run before this one, which the handles
         read until this run opened its own
+    :param observers: who wants to see the messages that come in
     """
 
     def __init__(
@@ -142,8 +145,10 @@ class _ClientRun:
         download_storage: DownloadStorage | None,
         attribute_extractor: AttributeExtractor,
         opened: tuple[Transfers, str] | None,
+        observers: RawObservers,
     ) -> None:
         self._bus: EventBus = bus
+        self._observers: RawObservers = observers
         self._holder: ConfigHolder = holder
         self._clock: Clock = clock
         self._destination_policy: DestinationPolicy | None = destination_policy
@@ -258,6 +263,7 @@ class _ClientRun:
             self.scope.child('rooms'),
             clock,
         )
+        self.raw: RawMessages = RawMessages(self.link, self.pool, self.requests, self.router, observers.seen)
         self.session: Session = Session(
             self.link,
             self.listener,
@@ -631,6 +637,7 @@ class _ClientRun:
 
     async def _close_events(self) -> None:
         try:
+            await self._observers.close()
             await self._bus.close(EVENT_DELIVERY_TIMEOUT)
 
         except Exception:
@@ -675,6 +682,7 @@ class Client:
         self._bus: EventBus = EventBus(self._clock, strict=self._strict)
         self._events: Events = Events(self._bus)
         self._holder: ConfigHolder = ConfigHolder(config, self._bus.publish, strict=self._strict)
+        self._observers: RawObservers = RawObservers()
         self._run: _ClientRun = self._new_run(None)
         access: RunAccess[_ClientRun] = RunAccess(lambda: self._run, self._is_running)
         self._access: RunAccess[_ClientRun] = access
@@ -684,6 +692,7 @@ class Client:
         self._search_api: SearchesApi = SearchesApi(access, mutate, lambda: self._holder.current)
         self._shares_api: SharesApi = SharesApi(access, mutate)
         self._session_api: SessionApi = SessionApi(access)
+        self._raw_api: RawApi = RawApi(access, self._observers)
         self._chat_api: ChatApi = ChatApi(access)
         self._rooms_api: RoomsApi = RoomsApi(access, mutate, lambda: self._holder.current)
         self._interests_api: InterestsApi = InterestsApi(access, mutate)
@@ -709,6 +718,7 @@ class Client:
             download_storage=self._download_storage,
             attribute_extractor=self._attribute_extractor,
             opened=opened,
+            observers=self._observers,
         )
 
     # What the application can see
@@ -767,6 +777,11 @@ class Client:
     def interests(self) -> InterestsApi:
         """What we like and what the server recommends"""
         return self._interests_api
+
+    @property
+    def raw(self) -> RawApi:
+        """The messages of the protocol themselves, provisional"""
+        return self._raw_api
 
     def _is_running(self) -> bool:
         return self.state not in (ClientState.STOPPED, ClientState.STOPPING)
