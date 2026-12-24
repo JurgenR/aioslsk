@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from aioslsk import Client, Config, TransferDirection, TransferFailure, TransferState
+from aioslsk import BlockFlag, Client, Config, TransferDirection, TransferFailure, TransferState
 from aioslsk.config import LimitsConfig, SharedDirectoryConfig, SharesConfig, UsersConfig
 from aioslsk.events import TransferAdded, TransferStateChanged
 from aioslsk.hooks import Allow, Reject, RejectReason, UploadRequest
@@ -196,6 +196,17 @@ async def test_a_complete_file_can_be_asked_for_again(world: World):
     assert (world.root / 'downloads' / 'song.flac').read_bytes() == DATA
     await eventually(lambda: uploads(alice)[0].state is S.COMPLETE)
     assert len(uploads(alice)) == 1
+
+
+async def test_a_user_who_is_blocked_is_refused(world: World):
+    alice = await sharer(world, {'song.flac': DATA})
+    await alice.users.block('bob', BlockFlag.UPLOADS)
+    bob = await world.start('bob')
+
+    snapshot = await finished((await bob.transfers.download('alice', SONG)).wait())
+
+    assert snapshot.failure.reason is TransferFailure.FILE_NOT_SHARED
+    assert uploads(alice) == []
 
 
 async def test_a_user_who_is_blocked_while_waiting_is_told(world: World):

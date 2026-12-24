@@ -257,8 +257,8 @@ class EventStream(_QueuedSubscription, Generic[E]):
     Use it with ``async with``: the subscription starts when the block is
     entered. It ends when the block is left, when the client stops and
     delivered what was queued, or when it fell behind with
-    :attr:`OverflowPolicy.RAISE`, in which case the next read raises
-    :class:`SubscriptionOverflowError`
+    :attr:`.OverflowPolicy.RAISE`, in which case the next read raises
+    :class:`.SubscriptionOverflowError`
     """
 
     def __init__(
@@ -562,10 +562,10 @@ class Events:
         logged
 
         The subscription stays until it is cancelled with
-        :meth:`Subscription.cancel`, or used as a context manager
+        :meth:`.Subscription.cancel`, or used as a context manager
 
         :param where: only events for which this returns true are delivered
-        :raise ValueError: ``overflow`` is :attr:`OverflowPolicy.RAISE`,
+        :raise ValueError: ``overflow`` is :attr:`.OverflowPolicy.RAISE`,
             which needs a reader to raise in
         """
         return self._bus.subscribe(
@@ -587,7 +587,7 @@ class Events:
 
         The stream ends when the client stops, after what is queued has been
         read. With the default policy it ends in
-        :class:`SubscriptionOverflowError` when it falls behind. To read the
+        :class:`.SubscriptionOverflowError` when it falls behind. To read the
         state and then follow the changes, subscribe first and read the
         state straight after, without waiting in between: nothing is
         published in between

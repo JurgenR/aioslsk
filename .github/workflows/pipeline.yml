@@ -41,6 +41,12 @@ jobs:
         run: |
           uv run python tools/check_conventions.py
 
+      - name: Build the documentation, a warning is an error
+        env:
+          DOCS_OFFLINE: "1"
+        run: |
+          uv run sphinx-build -W --keep-going -b html docs/source docs/build/html
+
   tests:
     timeout-minutes: 15
     strategy:

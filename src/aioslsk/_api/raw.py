@@ -116,8 +116,8 @@ class RawStream(Generic[M]):
 
     Use it with ``async with``: it starts when the block is entered. It ends
     when the block is left, when the client stops, or when it fell behind with
-    :attr:`OverflowPolicy.RAISE`, in which case the next read raises
-    :class:`SubscriptionOverflowError`
+    :attr:`.OverflowPolicy.RAISE`, in which case the next read raises
+    :class:`.SubscriptionOverflowError`
     """
 
     def __init__(
@@ -307,7 +307,7 @@ class Raw:
         :param maxsize: how many messages wait to be read. They are counted and
             not measured, and one with a picture or many files can be large
         :param overflow: what happens when there are more: the next read raises
-            :class:`SubscriptionOverflowError` by default. There is nothing to
+            :class:`.SubscriptionOverflowError` by default. There is nothing to
             coalesce
         :raise TypeError: no type was given
         :raise ValueError: one of them never comes in, or cannot be observed: the

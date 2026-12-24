@@ -2,1027 +2,799 @@
 Usage
 =====
 
+.. contents::
+   :local:
+   :depth: 1
+
+
 Starting the client
 ===================
 
 .. warning::
 
-    The server has an anti-DDOS mechanism, be careful when connecting and disconnecting too quickly
-    or you will get banned
+   The server bans an address that connects and disconnects too quickly. Be careful with a
+   program that starts the client again by itself: the client already connects again when the
+   connection is lost
 
 
-Before starting the client, ensure you create a settings object where you have configured at least
-the ``credentials`` section:
-
-.. code-block:: python
-
-    from aioslsk.settings import Settings, CredentialsSettings
-
-    # Create default settings and configure credentials
-    settings: Settings = Settings(
-        credentials=CredentialsSettings(
-            username='my_user',
-            password='Secret123'
-        )
-    )
-
-It's also recommended to configure a listening port and a downloads directory. For the full list of
-configuration soptions see: :doc:`./SETTINGS`
-
-
-Next create and start the client. Calling :meth:`.SoulSeekClient.start` will connect the listening
-ports and to the server. Next perform a login and, for example, send a private message:
+Everything that can be set is in a :class:`.Config`, only the account is required. Entering the
+``async with`` block opens the listening ports, connects to the server and logs in. Leaving it
+closes everything:
 
 .. code-block:: python
+   :name: start-with
 
-    import asyncio
-    from aioslsk.client import SoulSeekClient
-    from aioslsk.commands import PrivateMessageCommand
+   import asyncio
+   from aioslsk import Client, Config, Credentials
 
-    async def main():
-        client: SoulSeekClient = SoulSeekClient(settings)
+   async def main():
+       config = Config(Credentials('my_user', 'Secret123'), data_dir='/data/aioslsk')
 
-        await client.start()
-        await client.login()
+       async with Client(config) as client:
+           await client.chat.send('my_friend', 'Hi!')
 
-        # Send a private message
-        await client.execute(PrivateMessageCommand('my_friend', 'Hi!'))
-
-        await client.stop()
-
-    asyncio.run(main())
+   asyncio.run(main())
 
 
-The client can also use the a context manager to automatically start and stop the client:
+``data_dir`` is where the client keeps its database, with the transfers and the index of the shared
+files. Without it nothing is kept after the client has stopped. Only one client at a time can use a
+directory
 
-.. code-block:: python
-
-    import asyncio
-    from aioslsk.client import SoulSeekClient
-    from aioslsk.commands import PrivateMessageCommand
-
-    async def main():
-        async with SoulSeekClient(settings) as client:
-            await client.login()
-            # Send a private message
-            await client.execute(PrivateMessageCommand('my_friend', 'Hi!'))
-
-    asyncio.run(main())
-
-
-Commands and Events
-===================
-
-Command objects are used to send requests to the server. Waiting for a response is optional because
-the protocol does not have a proper error handling, sometimes error messages will be returned as a
-private message from the ``server`` user, sometimes no error will be returned at all (eg.: when
-joining a room).
-
-The list of built-in commands can be found in the :mod:`aioslsk.commands` module but it is of course
-possible to create your own commands by extending :class:`.BaseCommand`. Commands can be used with
-the client's :meth:`.SoulSeekClient.execute` command or simply by calling the client itself. An
-example of setting the user status:
+A program that does not fit in one block uses :meth:`.Client.start` and :meth:`.Client.stop`:
 
 .. code-block:: python
+   :name: start-stop
 
-    from aioslsk.user.model import UserStatus
-    from aioslsk.commands import SetStatusCommand
+   import asyncio
+   from aioslsk import Client, Config, Credentials
+   from aioslsk.errors import AuthenticationError, ListenError, NotConnectedError
 
-    # Setting status to away
-    await client.execute(SetStatusCommand(UserStatus.AWAY))
+   async def main():
+       client = Client(Config(Credentials('my_user', 'Secret123')))
 
-    # Setting status to online
-    await client(SetStatusCommand(UserStatus.AWAY))
+       try:
+           await client.start()
 
-Example getting a response:
+       except AuthenticationError as exc:
+           print("the server refused the login :", exc.reason)
+           return
+
+       except NotConnectedError:
+           print("the server cannot be reached")
+           return
+
+       except ListenError:
+           print("a listening port is in use")
+           return
+
+       try:
+           print("logged in as", client.session.username)
+
+       finally:
+           await client.stop()
+
+   asyncio.run(main())
+
+
+When the start fails, everything that it did is undone before it raises. A client that was stopped
+can be started again
+
+The examples that follow use a ``client`` that is started, inside a coroutine
+
+
+The state of the client
+-----------------------
+
+:attr:`.Client.state` is a :class:`.ClientState`. When the connection to the server is lost the
+client becomes ``RECONNECTING`` and tries again, with a delay that gets longer. After that the rooms
+are joined again, followed users are followed again and downloads go on
+
+It does not connect again when that would do harm: when the same account logged in elsewhere, when
+the password is refused, and when the server closes the connection before it answers the login. The
+client is then ``DISCONNECTED``, and so it is when reconnecting is turned off. The application
+decides what happens next:
 
 .. code-block:: python
+   :name: disconnected
 
-    from aioslsk.user.model import UserStatus
-    from aioslsk.commands import GetUserStatusCommand
+   from aioslsk import ClientState, StateReason
+   from aioslsk.events import ClientStateChanged
 
-    # Setting status to away
-    status, privileged = await client(
-        GetUserStatusCommand('someone'), response=True)
+   def on_state(event: ClientStateChanged) -> None:
+       print(event.previous, "->", event.current)
+       if event.current is ClientState.DISCONNECTED and event.reason is StateReason.KICKED:
+           print("the account is in use somewhere else")
+
+   client.events.on(ClientStateChanged, on_state)
 
 
-The library also has an array of events to listen for in the :mod:`aioslsk.events` module, callbacks
-can be registered through :func:`.SoulSeekClient.events.register` providing the event to listen for
-and the callback:
+:meth:`.Client.connect` and :meth:`.Client.login` lead out of ``DISCONNECTED``. They are not needed
+after :meth:`.Client.start`
+
+What needs the server raises :class:`.NotConnectedError` while there is no connection, and
+everything raises :class:`.ClientStoppedError` when the client is not running
+
+
+Changing the settings
+=====================
+
+A :class:`.Config` cannot be changed. Make a new one with :func:`dataclasses.replace` and give it to
+the client, which applies it at once. Only the account, the listening ports and ``data_dir`` wait for
+the next start:
 
 .. code-block:: python
+   :name: update-config
 
-    from aioslsk.events import RoomJoinedEvent
+   from dataclasses import replace
+   from aioslsk.config import LimitsConfig
 
-    async def on_room_joined(event: RoomJoinedEvent):
-        if not event.user:
-            print(f"We have joined room {event.room.name}!")
-        else:
-            print(f"User {event.user.name} has joined room {event.room.name}!")
+   config = client.config
+   network = replace(config.network, limits=LimitsConfig(upload_kbps=500, download_kbps=0))
+   await client.update_config(replace(config, network=network))
 
-    client.events.register(RoomJoinedEvent, on_room_joined)
+
+Some methods change the settings for you, such as :meth:`.Users.add_friend`,
+:meth:`.Shares.add_directory` and :meth:`.Rooms.set_auto_join`
+
+**The client does not save the settings**, that is for the application to do. Every change is
+published as :class:`.ConfigChanged`, whoever made it:
+
+.. code-block:: python
+   :name: save-config
+
+   import json
+   from pathlib import Path
+   from aioslsk.events import ConfigChanged
+
+   SETTINGS = Path('/data/settings.json')
+
+   def save(event: ConfigChanged) -> None:
+       # The password is in it as readable text
+       SETTINGS.write_text(json.dumps(event.config.to_dict(), indent=4))
+
+   client.events.on(ConfigChanged, save)
+   await client.users.add_friend('my_friend')
+
+
+Reading them again at the next start:
+
+.. code-block:: python
+   :name: load-config
+
+   import json
+   from pathlib import Path
+   from aioslsk import Config
+
+   config = Config.from_dict(json.loads(Path('/data/settings.json').read_text()))
+
+
+All settings are described in :doc:`./SETTINGS`
+
+
+Events
+======
+
+What happens is published as an event. The classes are in :mod:`aioslsk.events` and there are three
+ways to get them:
+
+.. code-block:: python
+   :name: events
+
+   from aioslsk import TransferState
+   from aioslsk.events import PrivateMessageReceived, RoomEvent, TransferEvent, TransferStateChanged
+
+   # Call a function or a coroutine function
+   async def on_message(event: PrivateMessageReceived) -> None:
+       print(event.username, "says", event.text)
+
+   subscription = client.events.on(PrivateMessageReceived, on_message)
+
+   # Only the ones that matter
+   client.events.on(
+       TransferStateChanged,
+       lambda event: print("done :", event.snapshot.local_path),
+       where=lambda event: event.snapshot.state is TransferState.COMPLETE,
+   )
+
+   # Wait for one
+   event = await client.events.wait_for(PrivateMessageReceived, timeout=60)
+
+   # Read several kinds in the order that they happened
+   async with client.events.stream(TransferEvent, RoomEvent) as stream:
+       async for event in stream:
+           print(event)
+
+   subscription.cancel()
+
+
+* Listening to a base class, such as :class:`.TransferEvent`, gives all events of that kind.
+  :class:`aioslsk.events.Event` is the base class of all of them
+* A subscription stays until :meth:`~aioslsk.events.Subscription.cancel`, also when the client is
+  stopped and started again. The function is kept alive
+* The callbacks of one subscription run one after the other and never hold up the client. A function
+  that is not a coroutine function runs on the event loop, so it has to be quick
+* When a callback cannot keep up the oldest events are dropped, a stream raises
+  :class:`.SubscriptionOverflowError`. The ``overflow`` argument changes that
+* An event has the situation as it was when it happened. What a user, a room or a transfer is now is
+  given by :meth:`.Users.get`, :meth:`.Rooms.get` and :meth:`.Transfer.snapshot`
 
 
 Searching
 =========
 
-Making Requests
----------------
-
-The protocol implements 3 types of search: network, room and user. Following example shows how to
-start a search request for each of the types:
+A search goes on until its time is over or until it is closed. Every user that has something answers
+once:
 
 .. code-block:: python
+   :name: search-stream
 
-    from aioslsk.search.model import SearchRequest
+   async with await client.search.start('artist track', timeout=30) as search:
+       async for result in search:
+           for file in result.files:
+               print(result.username, file.remote_path, file.size, file.attributes.bitrate)
 
-    global_request: SearchRequest = await client.searches.search('my query')
-    room_request: SearchRequest = await client.searches.search_room('cool_room', 'my room query')
-    user_request: SearchRequest = await client.searches.search_user('other_user', 'my user query')
 
-
-Wishlist Searches
-~~~~~~~~~~~~~~~~~
-
-Wishlist searches are periodic searches made by the client to the server. The interval is determined
-by the server. To add a wishlist search simply add an entry to the settings, it will be picked up
-at the next interval:
+Or wait for it to end, or for a number of answers:
 
 .. code-block:: python
+   :name: search-collect
 
-    from aioslsk.settings import Settings, WishlistSettingEntry
+   async with await client.search.start('artist track', timeout=30) as search:
+       results = await search.collect(max_results=1)
 
-    settings: Settings = Settings(...)
-    settings.searches.wishlist.append(
-        WishlistSettingEntry(query='test', enabled=True)
-    )
-
-
-The :class:`SearchRequestSentEvent` will be emitted when a wishlist search is made. Keep in mind
-however that this event is emitted also when making other types of search requests. Look at the type
-of the request made to determine whether it is a wishlist search or not.
+   print(len(results), "users have it")
 
 
-Manually Removing Requests
-~~~~~~~~~~~~~~~~~~~~~~~~~~
+All words have to be in the path of a file. ``-word`` leaves out what has the word in it and
+``*word`` finds words that end like that. ``result.locked`` has the files that the user has but does
+not share with us
 
-Search requests are stored internally but a timeout can be configured to automatically remove them.
-Following example shows how to manually remove a search request:
-
-.. code-block:: python
-
-    request: SearchRequest = await client.searches.search('my query')
-    # Print Current list of search requests
-    print(f"Search request made : {client.searches.requests}")
-
-    # Remove a search request
-    client.searches.remove_request(request)
-
-After removal there will be no more :class:`SearchResultEvent` events emitted for the removed
-request
-
-Automatically Removing Requests
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-A timeout can be configured through two settings:
-
-* ``searches.sent.request_timeout``
-* ``searches.sent.wishlist_request_timeout``
-
-When a request gets removed an event will be emitted: :class:`SearchRequestRemovedEvent`
+``user='my_friend'`` only searches the files of one user and ``room='my room'`` the files of the
+users in a room
 
 
-Receiving Results
------------------
+The wishlist
+------------
 
-Listen to the :class:`.SearchResultEvent` to receive search results:
+What is in the wishlist is searched again and again, as often as the server allows. It is a setting,
+so it is searched again after a restart when the application saves the settings:
 
 .. code-block:: python
+   :name: wishlist
 
-    from aioslsk.events import SearchResultEvent
+   from aioslsk import SearchKind
+   from aioslsk.events import SearchResultReceived, SearchStarted
 
-    async def search_result_listener(event: SearchResultEvent):
-        print(f"got a search result for query: {event.query.query} : {event.query.result}")
+   await client.search.wishlist.add('rare artist')
 
-    client.register(SearchResultEvent, search_result_listener)
+   def on_started(event: SearchStarted) -> None:
+       if event.search.kind is SearchKind.WISHLIST:
+           print("searching for", event.search.query)
+
+   client.events.on(SearchStarted, on_started)
+   client.events.on(SearchResultReceived, lambda event: print(event.result.username))
 
 
-Full list of search results can be accessed through the returned object or the client:
+The searches of others are answered by the client. :class:`.SearchRequestReceived` tells about the
+ones that found something in the shared files
+
+
+Downloading
+===========
+
+Downloads need a directory in the settings, there is no default:
 
 .. code-block:: python
+   :name: download
 
-    import asyncio
-    from aioslsk.search.model import SearchRequest
+   import asyncio
+   from aioslsk import Client, Config, Credentials
+   from aioslsk.config import DownloadConfig, TransferConfig
 
-    request: SearchRequest = await client.searches.search('my query')
+   async def main():
+       config = Config(
+           Credentials('my_user', 'Secret123'),
+           data_dir='/data/aioslsk',
+           transfers=TransferConfig(DownloadConfig(directory='/data/downloads')),
+       )
+       async with Client(config) as client:
+           transfer = await client.transfers.download('my_friend', 'Music\\Artist\\01 - Track.flac')
+           snapshot = await transfer.wait()
+           print(snapshot.state, snapshot.local_path)
 
-    # Wait a bit for search results
-    await asyncio.sleep(5)
-
-    print(f"results: {request.results}")
+   asyncio.run(main())
 
 
-Received Search Requests
+The path is the one of a search result or of the shares of the user. Asking for a file that is
+downloaded already returns the transfer that is there. ``directory=`` and ``filename=`` put one file
+somewhere else
+
+:meth:`.Transfer.wait` returns when the download is ``COMPLETE``, ``FAILED`` or ``ABORTED``. With
+``raise_on_failure=True`` a failure raises :class:`.TransferFailedError`
+
+
+The states of a transfer
 ------------------------
 
-The client will participate in the distributed network which means it will automatically connect to
-other peers from which it will receive search requests and pass these on to other peers.
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
 
-An event will be emitted whenever search request is received (:class:`.SearchRequestReceivedEvent`)
-which contains the username, query and how many results were returned. The library will by default
-store a limited number of search requests which can be accessed through the :attr:`.SearchManager.received_searches`
-attribute. The amount of stored search requests can be configured using the ``searches.receive.store_amount`` setting.
+   * - State
+     - Meaning
+   * - ``QUEUED``
+     - Waiting for a slot, for its turn at the other user, for that user to come online or for the
+       next try. ``snapshot().queue`` tells which
+   * - ``CONNECTING``
+     - Its turn has come and the connection is made
+   * - ``TRANSFERRING``
+     - Bytes are moving
+   * - ``PAUSED``
+     - Stopped by the application, what was received is kept
+   * - ``COMPLETE``
+     - The file is in its place, ``snapshot().local_path``
+   * - ``FAILED``
+     - ``snapshot().failure`` tells why
+   * - ``ABORTED``
+     - Stopped by the application, what was received is deleted
+
+A download that fails for a reason that can pass, such as a connection that is lost, does not become
+``FAILED``. It is ``QUEUED`` again and goes on from where it was after a delay. ``snapshot().retry``
+tells when, and how often it was tried. This goes on without end, unless
+:class:`~aioslsk.config.RetryPolicy` has a maximum
 
 
-Transfers
-=========
-
-Managing Transfers
+Managing transfers
 ------------------
 
-To start downloading a file:
+.. code-block:: python
+   :name: manage
+
+   from aioslsk import TransferDirection, TransferState
+
+   transfer = await client.transfers.download('my_friend', 'Music\\Artist\\01 - Track.flac')
+
+   await transfer.pause()
+   await transfer.resume()  # goes on with what was received
+
+   for download in client.transfers.list(direction=TransferDirection.DOWNLOAD):
+       snapshot = download.snapshot()
+       print(snapshot.remote_path, snapshot.state, snapshot.bytes_transferred, snapshot.size)
+
+   await transfer.abort()  # deletes what was received
+   await transfer.restart()  # downloads the file from its start
+   await transfer.wait()
+   await transfer.remove()  # forgets the transfer, the file stays
+
+   # Forgets everything that is finished, the files stay
+   await client.transfers.clear([TransferState.COMPLETE, TransferState.ABORTED])
+
+
+A :class:`.Transfer` is a handle: it stays valid when the client is stopped and started again.
+``transfer.id`` is the same after a restart of the program, :meth:`.Transfers.get` finds the
+transfer by it
+
+An action that does not fit the state, such as pausing something that is complete, raises
+:class:`.InvalidTransferOperation`
+
+
+Progress
+--------
+
+:class:`.TransferAdded`, :class:`.TransferStateChanged` and :class:`.TransferRemoved` follow the life
+of a transfer. While bytes move, :class:`.TransfersProgressed` has all transfers that got further in
+the last second:
 
 .. code-block:: python
+   :name: progress
 
-    from aioslsk.transfer.model import Transfer
+   from aioslsk.events import TransfersProgressed
 
-    search_request: SearchRequest = await client.searches.search('my query')
-    # Wait for a bit and get the first search result
-    await asyncio.sleep(5)
-    search_result: SearchResult = search_request.results[0]
-    # The following will attempt to start the download in the background
-    transfer: Transfer = await client.transfers.download(search_result.username, search_result.shared_items[0].filename)
+   def on_progress(event: TransfersProgressed) -> None:
+       for snapshot in event.updates:
+           print(snapshot.remote_path, snapshot.bytes_transferred, "of", snapshot.size)
 
-A couple of methods are available to retrieve transfers:
-
-.. code-block:: python
-
-    from aioslsk.transfer.model import Transfer
-
-    all_transfers = list[Transfer] = client.transfers.transfers
-    downloads: list[Transfer] = client.transfers.get_downloads()
-    uploads: list[Transfer] = client.transfers.get_uploads()
+   client.events.on(TransfersProgressed, on_progress)
 
 
-Events are available to listen for the transfer progress. The frequency at which updates are sent are controlled by the
-``transfer.report_interval`` setting:
+Reading a file while it is downloaded
+-------------------------------------
 
 .. code-block:: python
+   :name: read-download
 
-    from aioslsk.transfer.model import Transfer
-    from aioslsk.events import TransferAddedEvent, TransferProgressEvent, TransferRemovedEvent
+   import hashlib
 
-    async def on_transfer_added(event: TransferAddedEvent):
-        if transfer.is_upload():
-            print(f"New upload added from {event.transfer.username} with name {event.transfer.filename}!")
+   transfer = await client.transfers.download('my_friend', 'Music\\Artist\\01 - Track.flac')
 
-    async def on_transfer_progress(event: TransferProgressEvent):
-        for transfer, previous, current in event.updates:
-            if previous.state != current.state:
-                print(f"A transfer moved from state {previous.state} to {current.state}!")
+   digest = hashlib.sha256()
+   async for chunk in transfer.iter_bytes():
+       digest.update(chunk)
 
-    async def on_transfer_removed(event: TransferRemovedEvent):
-        if transfer.is_upload():
-            print(f"Upload from {event.transfer.username} with name {event.transfer.filename} removed!")
-
-    client.events.register(TransferAddedEvent, on_transfer_added)
-    client.events.register(TransferProgressEvent, on_transfer_progress)
-    client.events.register(TransferRemovedEvent, on_transfer_removed)
+   print(digest.hexdigest())
 
 
-Managing Transfer States
-------------------------
-
-The following methods are available on the :class:`.TransferManager` class for managing the state of
-existing transfers:
-
-* :meth:`.TransferManager.queue`
-* :meth:`.TransferManager.pause`
-* :meth:`.TransferManager.abort`
-
-Transfers can be paused or aborted, aborting will remove the partially downloaded file. To resume
-the paused transfer call the :meth:`.TransferManager.queue` method. Aborted transfers can be
-requeued as well but since the file was removed the transfer will be restarted from the beginning:
-
-.. code-block:: python
-
-    from aioslsk.transfer.model import Transfer
-
-    # The following will attempt to start the download in the background
-    transfer: Transfer = await client.transfers.download('someuser', 'somefile.mp3')
-
-    # Pause the download wait and requeue
-    await client.transfers.pause(transfer)
-    await asyncio.sleep(5)
-    await client.transfers.queue(transfer)
-
-    # Abort and requeue
-    await client.transfers.abort(transfer)
-    await asyncio.sleep(5)
-    await client.transfers.queue(transfer)
-
-The :meth:`.TransferManager.queue` method can also be called on downloads that are already completed
-state, in this case the file will be re-downloaded to a new location. This method can also be used
-to retry failed downloads (however usually they are failed for a reason, for example if the
-uploader does not share the file)
+The bytes come as soon as they are received, also when the download is interrupted and goes on
+later. ``iter_bytes(start, end)`` gives a part and :meth:`.Transfer.open_reader` a reader that can
+``seek()``
 
 
-Setting Transfer Limits
+Downloading a directory
 -----------------------
 
-There are 3 limits currently in place:
+.. code-block:: python
+   :name: download-directory
 
-- ``sharing.limits.upload_slots`` : Maximum amount of uploads at a time
-- ``sharing.limits.upload_speed_kbps`` : Maximum upload speed
-- ``sharing.limits.download_speed_kbps`` : Maximum download speed
+   transfers = await client.transfers.download_directory('my_friend', 'Music\\Artist')
+   for transfer in transfers:
+       print((await transfer.wait()).local_path)
 
-The initial limits will be read from the settings. When lowering for example
-``sharing.limits.upload_slots`` the limit will be applied as soon as it changes in the settings and
-the amount of current uploads drops to the new limit (uploads in progress will be completed). For
-the speed limits a method needs to be called before they can are applied:
+
+The files keep the folders that they are in, from ``Artist`` on
+
+
+Where files go
+--------------
+
+:class:`~aioslsk.config.DownloadConfig` has the settings:
+
+* Unfinished files are in ``.incomplete`` in the download directory, or in ``incomplete_directory``.
+  A file moves to its place when it is complete
+* ``layout`` makes directories, for example ``'{username}/{parent}'``
+* ``on_exists`` and ``skip_existing`` say what happens when there is a file with the name
+* Characters that Windows does not allow in a name are replaced on every system, unless
+  ``portable_filenames`` is off
+
+For anything else, give the client a function:
 
 .. code-block:: python
+   :name: destination-policy
 
-    client: SoulSeekClient = SoulSeekClient(settings)
+   from aioslsk import Client
+   from aioslsk.hooks import Destination, DestinationRequest, sanitize_path_component
 
-    # Modify to upload limit to 100 kbps
-    client.network.set_upload_speed_limit(100)
+   def by_first_letter(request: DestinationRequest) -> Destination:
+       name = request.remote_path.rpartition('\\')[2]
+       return Destination(sanitize_path_component(name[:1].upper()))
 
-    # Alternatively reload both speed limits after they have changed on the settings
-    client.settings.network.limits.upload_limit_kbps = 100
-    client.settings.network.limits.download_limit_kbps = 1000
-    client.network.load_speed_limits()
-
-
-Possible States
----------------
-
-Following table gives a short description of all possible states:
-
-+--------------+--------------------------------------------------------------------------------------+
-|    State     |                                     Description                                      |
-+==============+======================================================================================+
-| QUEUED       | The transfer is waiting to be processed                                              |
-+--------------+--------------------------------------------------------------------------------------+
-| INITIALIZING | An attempt is being made to start the transfer                                       |
-+--------------+--------------------------------------------------------------------------------------+
-| DOWNLOADING  | The transfer is currently being downloaded                                           |
-+--------------+--------------------------------------------------------------------------------------+
-| UPLOADING    | The transfer is currently being uploaded                                             |
-+--------------+--------------------------------------------------------------------------------------+
-| COMPLETE     | Transfer has completed successfully                                                  |
-+--------------+--------------------------------------------------------------------------------------+
-| FAILED       | The transfer has failed. Transfer objects have a ``fail_reason`` parameter which     |
-|              | optionally specifies the reason for the transfer being failed                        |
-+--------------+--------------------------------------------------------------------------------------+
-| INCOMPLETE   | Only applicable for downloads, the transfer has failed and the uploader has not      |
-|              | given a reason. The transfer will be re-attempted                                    |
-+--------------+--------------------------------------------------------------------------------------+
-| PAUSED       | The transfer has been paused                                                         |
-+--------------+--------------------------------------------------------------------------------------+
-| ABORTED      | The transfer has been aborted. This is either on request or because a change         |
-|              | was made which led to aborting a transfer. Transfer objects have an ``abort_reason`` |
-|              | parameter which specifies why the transfer was aborted                               |
-+--------------+--------------------------------------------------------------------------------------+
-
-This table gives a list of known fail reasons, other reasons may exist:
-
-+------------------+-------------+
-|      State       | Description |
-+==================+=============+
-| Cancelled        |             |
-+------------------+-------------+
-| File not shared. |             |
-+------------------+-------------+
-| File read error. |             |
-+------------------+-------------+
-
-This table gives a list of possible reasons why a transfer was aborted:
-
-+-----------------+-------------------------------------------------------+
-|     Reason      |                      Description                      |
-+=================+=======================================================+
-| Requested       | Transfer is aborted upon request                      |
-+-----------------+-------------------------------------------------------+
-| File not shared | Transfer is aborted because the file no longer shared |
-+-----------------+-------------------------------------------------------+
-| Blocked         | Transfer is aborted because the user is blocked       |
-+-----------------+-------------------------------------------------------+
-
-
-Room Management
-===============
-
-The :class:`.RoomManager` is responsible for :class:`.Room` object storage and management. All rooms
-are stored returned by the server are accessible through the object instance:
-
-.. code-block:: python
-
-    client: SoulSeekClient = SoulSeekClient(settings)
-
-    print(f"There are {len(client.rooms.rooms)} rooms")
-    print(f"Currently in {len(client.rooms.get_joined_rooms())} rooms")
-
-
-Public and private rooms can be joined using the name of the room or an instance of the room. The
-server will create the room if it does not exist:
-
-.. code-block:: python
-
-    from aioslsk.commands import JoinRoomCommand
-
-    # Create / join a public room
-    await client(JoinRoomCommand('public room'))
-    # Create / join a private room
-    await client(JoinRoomCommand('secret room', private=True))
-
-Leaving a room works the same way:
-
-.. code-block:: python
-
-    from aioslsk.commands import LeaveRoomCommand
-
-    await client(LeaveRoomCommand('my room'))
-
-Sending a message to a room:
-
-.. code-block:: python
-
-    from aioslsk.commands import RoomMessageCommand
-
-    await client(RoomMessageCommand('my room', 'Hello there!'))
-
-To receive room messages listen to the :class:`.RoomMessageEvent`:
-
-.. code-block:: python
-
-    from aioslsk.events import RoomMessageEvent
-
-    async def room_message_listener(event: RoomMessageEvent):
-        print(f"message from {event.message.user.name} in room {event.message.room.name}: {event.message.message}")
-
-    client.events.register(RoomMessageEvent, room_message_listener)
-
-
-Several commands and events specific to private rooms are available. See the :mod:`aioslsk.commands` and
-:mod:`aioslsk.events` references
-
-
-Private Messages
-================
-
-A private message can be sent using the API by calling:
-
-.. code-block:: python
-
-    await client.send_private_message('other user', "Hello there!")
-
-To receive private message listen for the :class:`.PrivateMessageEvent`:
-
-.. code-block:: python
-
-    from aioslsk.events import PrivateMessageEvent
-
-    async def private_message_listener(event: PrivateMessageEvent):
-        print(f"private message from {event.message.user.name}: {event.message.message}")
-
-    client.register(PrivateMessageEvent, private_message_listener)
+   client = Client(config, destination_policy=by_first_letter)
 
 
 Sharing
 =======
 
-The client provides a mechanism for scanning and caching the files you want to share. Directories
-you wish to share can be :ref:`added and removed on the fly <shares_add_remove_scan>` or provided
-through the settings:
-
 .. code-block:: python
+   :name: share
 
-    from aioslsk.settings import (
-        Settings,
-        CredentialsSettings,
-        SharesSettings,
-        SharedDirectorySettingEntry,
-    )
-    from aioslsk.shares.model import DirectoryShareMode
+   from aioslsk import ShareAccess
 
-    # Configure credentials, configure to scan the shares on start, and set the
-    # desired shared directories
-    settings: Settings = Settings(
-        credentials=CredentialsSettings(username='my_user', password='Secret123'),
-        shares=SharesSettings(
-            scan_on_start=True,
-            directories=[
-                SharedDirectorySettingEntry(
-                    'music/metal',
-                    share_mode=DirectoryShareMode.EVERYONE
-                ),
-                SharedDirectorySettingEntry(
-                    'music/punk',
-                    share_mode=DirectoryShareMode.FRIENDS
-                ),
-                SharedDirectorySettingEntry(
-                    'music/folk',
-                    share_mode=DirectoryShareMode.USERS,
-                    users=['secret guy']
-                )
-            ]
-        )
-    )
+   directory = await client.shares.add_directory('/data/music')
+   await client.shares.add_directory('/data/private', access=ShareAccess.USERS, users=['my_friend'])
 
+   # Adding a directory starts a scan, this waits for one
+   result = await client.shares.scan()
+   print(result.duration, [share.added for share in result.shares])
 
-When providing a shares cache the client will automatically read and store the shared items based
-on what you configured. This example shows how to use the a cache that stores the files using
-Python's :py:mod:`shelve` module:
+   print(client.shares.stats())
+   await client.shares.update_directory(directory.id, alias='My music')
+   await client.shares.remove_directory('/data/private')
 
-.. code-block:: python
 
-    import asyncio
-    from aioslsk.client import SoulSeekClient
-    from aioslsk.shares.cache import SharesShelveCache
-    from aioslsk.settings import (Settings, CredentialsSettings, SharesSettings)
+The shared directories are settings, see :class:`~aioslsk.config.SharesConfig`. They can also be
+given in the configuration that the client starts with
 
-    async def main():
-        settings: Settings = Settings(
-            credentials=CredentialsSettings(username='my_user', password='Secret123'),
-            shares=SharesSettings(
-                scan_on_start=False,
-                directories=[
-                    # Some directories you wish to share
-                ]
-            )
-        )
+* Others see a directory by its name, or by its ``alias``
+* ``access`` is for everyone, for friends or for some users. A directory that a user has no access
+  to is not shown to them, unless ``reveal_locked`` is on
+* Hidden files and what :class:`~aioslsk.config.ExcludeRules` names are not shared.
+  :meth:`.Shares.why_excluded` tells what keeps a file from being shared
+* The directories are scanned when the client starts, and every ``rescan_interval``. The files are
+  not watched. An application that knows what changed calls :meth:`.Shares.refresh`, which is much
+  faster than a scan
+* A directory that cannot be found at a scan, such as a disk that is not connected, becomes
+  ``UNAVAILABLE``. What was known of it is kept for when it is back
 
-        cache = SharesShelveCache(data_directory='documents/shares_cache/')
 
-        async with SoulSeekClient(settings, shares_cache=cache) as client:
-            await client.login()
-
-            # If there were shared items stored in the cache this will output
-            # the total amount of directories and files shared
-            dir_count, file_count = client.shares.get_stats()
-            print(f"currently sharing {dir_count} directories and {file_count} files")
-
-            # Manually write the cache to disk
-            client.shares.write_cache()
-
-    asyncio.run(main())
-
-
-.. _shares_add_remove_scan:
-
-Adding / Removing / Scanning Directories
-----------------------------------------
-
-It is possible to add, remove or update shared directories on the fly. Following example shows how
-to add, remove and scan individual or all directories:
-
-.. code-block:: python
-
-    from aioslsk.shares.model import DirectoryShareMode
-
-    # Add a shared directory only shared with friends
-    shared_dir = client.shares.add_shared_directory(
-        'my/shared/directory',
-        share_mode=DirectoryShareMode.FRIENDS
-    )
-
-    # Update the shared directory
-    client.shares.update_shared_directory(
-        shared_dir,
-        share_mode=DirectoryShareMode.EVERYONE
-    )
-
-    # Scan the directory files and file attributes
-    await client.shares.scan_directory_files(shared_dir)
-    await client.shares.scan_directory_file_attributes(shared_dir)
-
-    # Scanning all current shared directories
-    await client.shares.scan()
-
-    # Removing a shared directory
-    client.shares.remove_shared_directory(shared_dir)
-
-When rescanning an individual or all directories newly found items will be added and items that are
-no longer present will be removed. Attributes will be scanned for the newly found files and files that
-have been modified.
-
-If there is an unfinished upload for a file that is no longer shared it will be aborted.
-
-
-Defining a custom executor for scanning
----------------------------------------
-
-By default the :py:mod:`asyncio` executor is used for scanning shares. You can play around with
-using different types of executors by using the `executor_factory` parameter when creating the
-client. The client will call the factory to create a new executor each time the client is started
-and will destroy it when :meth:`.SoulSeekClient.stop` is called.
-
-Following example shows how to use a :py:class:`concurrent.futures.ProcessPoolExecutor`:
-
-.. code-block:: python
-
-    from concurrent.futures import ProcessPoolExecutor
-    from aioslsk.client import SoulSeekClient
-
-    async def main():
-        client: SoulSeekClient = SoulSeekClient(
-            settings,
-            executor_factory=ProcessPoolExecutor
-        )
-
-Another example using :py:class:`concurrent.futures.ThreadPoolExecutor` with a limited number of
-threads, in this case a maximum of 3 threads:
-
-.. code-block:: python
-
-    from concurrent.futures import ThreadPoolExecutor
-    from aioslsk.client import SoulSeekClient
-
-    def thread_executor_factory() -> ThreadPoolExecutor:
-        return ThreadPoolExecutor(max_workers=3)
-
-    async def main():
-        client: SoulSeekClient = SoulSeekClient(
-            settings,
-            executor_factory=thread_executor_factory
-        )
-
-
-File naming
------------
-
-The :class:`.SharesManager` is also responsible for figuring out where downloads should be stored to
-and what to do with duplicate file names. By default the original filename will be used for the
-local file, when a file already exists a number will be added to name, for example: ``my song.mp3``
-to ``my song (1).mp3``. It is possible to implement your own naming strategies.
-
-Example a strategy that places files in a directory containing the current date:
-
-.. code-block:: python
-
-    from datetime import datetime
-    import os
-    from aioslsk.naming import NamingStrategy, DefaultNamingStrategy
-
-    class DatetimeDirectoryStrategy(NamingStrategy):
-
-        # Override the apply method
-        def apply(self, remote_path: str, local_dir: str, local_filename: str) -> tuple[str, str]:
-            current_datetime = datetime.now().strftime('%Y-%M-%d')
-            return os.path.join(local_dir, current_datetime), local_filename
-
-    # Modify the strategy
-    client.shares.naming_strategies = [
-        DefaultNamingStrategy(),
-        DatetimeDirectoryStrategy(),
-    ]
-
-
-User Management
-===============
-
-The :class:`.UserManager` is responsible for :class:`.User` object storage and management. The
-library holds a weak reference to user objects and will update that object with incoming data, thus
-in order to keep a user a reference can be maintained for it.
-
-.. code-block:: python
-
-    from aioslsk.commands import PeerGetUserInfoCommand, GetUserStatsCommand
-
-    client: SoulSeekClient = SoulSeekClient(settings)
-
-    # Retrieve a user object
-    username = 'someone important'
-    user = self.client.users.get_user_object(username)
-
-    # Get user info (will be stored in the same object)
-    await client(GetUserStatsCommand(username), response=True)
-    await client(PeerGetUserInfoCommand(username), response=True)
-
-    print(f"User {user.name} describes himself as '{user.description}'")
-    print(f"User {user.name} is sharing {user.shared_file_count} files")
-
-
-If necessary you can clear certain parameters for a user, the following code will clear the
-:attr:`.User.picture` and :attr:`.User.description` attributes:
-
-.. code-block:: python
-
-    from aioslsk.user.model import User
-
-    client: SoulSeekClient = SoulSeekClient(settings)
-
-    user: User = client.users.get_user_object('someone')
-    user.clear(info=True)
-
-
-.. _users-tracking:
-
-User Tracking
--------------
-
-The server will send user updates in the following situations:
-
-1. A user has been added with the :ref:`AddUser` message
-
-   * Automatic user status / privileges updates
-
-2. A user is part of the same room you are in
-
-   * Automatic user status / privileges updates
-   * Automatic user shares updates (amount of files / directories shared)
-
-Tracking of a user using the :ref:`AddUser` message can be undone using the :ref:`RemoveUser`
-message. Whenever the server sends an update for a user an event will be emitted, the following
-events can be listened to:
-
-* :class:`.UserStatusUpdateEvent`
-* :class:`.UserStatsUpdateEvent`
-
-There are multiple situations where the library keeps track of a user, internally they are stored as
-flags:
-
-* Requested: User has requested to track a user
-* Friends: Friends will be automatically tracked (see users-friends_ section below)
-* Transfers: Users for which there are unfinished transfers will be tracked to make decisions on upload priority
-
-When the last tracking flag is removed the library will issue a :ref:`RemoveUser` message to the
-server and updates will no longer be received. Following example shows how to track/untrack a user
-and getting the tracking flags:
-
-.. code-block:: python
-
-    from aioslsk.user.model import TrackingFlag
-
-    client: SoulSeekClient = SoulSeekClient(settings)
-
-    # Track a user. TrackingFlag.REQUESTED is the default flag
-    client.users.track_user('interesting user')
-
-    # Get the tracking flags for a user
-    flags = client.users.get_tracking_flags('interesting user')
-    if TrackingFlag.REQUESTED in flags:
-        print("Tracking user because we requested it")
-
-    # Stop tracking a user
-    client.users.untrack_user('interesting user')
-
-Sending the command does not necessarily mean the tracking of the user was successful, if the user
-we attempted to track does not exist then the tracking will fail. Event related to tracking:
-:class:`.UserTrackingStateChangedEvent`
-
-
-.. _users-friends:
-
-Friends
+Uploads
 -------
 
-A list of friends can found in the settings under ``users.friends``. This list is used to:
-
-* Prioritize uploads
-* Lock files depending on whether the user is in the list
-* Automatically request the server to track the users in the list after logging on
-
-To add a friend on the fly simply add it to the set:
+A user who asks for a shared file gets it when it is their turn, there is nothing to start. Uploads
+are in :meth:`.Transfers.list` with the downloads and have the same events. ``upload_slots``
+and ``max_queued_files_per_user`` in :class:`~aioslsk.config.TransferConfig` limit them, and an
+upload policy decides who can have a file and who goes first:
 
 .. code-block:: python
+   :name: upload-policy
 
-    from aioslsk.settings import Settings, CredentialsSettings, UsersSettings
+   from aioslsk import Client, TransferSnapshot, UserSnapshot
+   from aioslsk.hooks import Allow, Reject, RejectReason, UploadRequest
 
-    settings: Settings = Settings(
-        credentials=CredentialsSettings(username='my_user', password='Secret123'),
-        users=UsersSettings(
-            friends={
-                'good friend',
-                'best friend'
-            }
-        )
-    )
-    client: SoulSeekClient = SoulSeekClient(settings)
+   class FriendsFirst:
+       def allow(self, request: UploadRequest, user: UserSnapshot) -> Allow | Reject:
+           if request.size > 2**30 and not user.friend:
+               return Reject(RejectReason.TOO_MANY_MEGABYTES)
 
-    new_friend = 'awesome friend'
+           return Allow()
 
-    # Add a new friend to the list and track him
-    settings.users.friends.add(new_friend)
+       def rank(self, upload: TransferSnapshot, user: UserSnapshot) -> int:
+           # The highest goes first, then whoever waits the longest
+           return 1 if user.friend else 0
 
-    # Remove from the list
-    settings.users.friend.discard(new_friend)
+   client = Client(config, upload_policy=FriendsFirst())
 
 
-Blocking Users
---------------
+Audio attributes
+----------------
 
-A list of blocked users can be found in the settings under ``users.blocked``, changes to this list
-will automatically be picked up. Different flags can be used to block different actions by the user
-which can be found in the :class:`.BlockingFlag` documentation. Note that when using
-``BlockingFlag.UPLOADS`` all uploads to that user will be aborted. Unblocking the user will requeue
-the uploads:
+The length and the quality of audio files are read with mutagen_. Give the client an
+``attribute_extractor`` to do it another way, or to do without:
 
 .. code-block:: python
+   :name: attribute-extractor
 
-    from aioslsk.settings import Settings, CredentialsSettings, UsersSettings
-    from aioslsk.user.model import BlockingFlag
+   from pathlib import Path
+   from aioslsk import AudioAttributes, Client
 
-    settings: Settings = Settings(
-        credentials=CredentialsSettings(username='my_user', password='Secret123'),
-        users=UsersSettings(
-            blocked={
-                'bad_user': BlockingFlag.ALL,
-                'combined_flags': BlockingFlag.SHARES | BlockingFlag.UPLOADS
-            }
-        )
-    )
-    client: SoulSeekClient = SoulSeekClient(settings)
+   def nothing(path: Path) -> AudioAttributes | None:
+       return None
 
-    new_blocked_user = 'ultra_bad_user'
-
-    # Add a new blocked user
-    settings.users.blocked[new_blocked_user] = BlockingFlag.ALL
+   client = Client(config, attribute_extractor=nothing)
 
 
-Interests and Recommendations
-=============================
+.. _mutagen: https://github.com/quodlibet/mutagen
 
-Interests and hated interests are defined in the settings (``interests`` section) are automatically
-advertised to the server after logging on. Commands can be used to add or remove them while after
-being logged in:
+
+The shares of others
+====================
+
+:meth:`.Users.browse` returns everything that a user shares:
 
 .. code-block:: python
+   :name: browse
 
-    from aioslsk.commands import (
-        AddInterestCommand,
-        AddHatedInterestCommand,
-        RemoveInterestCommand,
-        RemoveHatedInterestCommand,
-    )
-
-    # Adding an interested and hated interest
-    await client(AddInterestCommand('funny jokes'))
-    await client(AddHatedInterestCommand('unfunny jokes'))
-
-    # Removing them again
-    await client(RemoveInterestCommand('funny jokes'))
-    await client(RemoveHatedInterestCommand('unfunny jokes'))
+   listing = await client.users.browse('my_friend')
+   for directory in listing.directories:
+       for file in directory.files:
+           print(file.remote_path, file.size)
 
 
-Recommendations can be requested and listened for using the commands and events. There are several
-commands and events, this example is for getting item recommendations:
+Some users share millions of files, which takes much memory and has to come in completely first.
+:meth:`.Users.open_shares` keeps the list in a temporary file and can be used while it comes in:
 
 .. code-block:: python
+   :name: open-shares
 
-    from aioslsk.events import ItemRecommendationsEvent
-    from aioslsk.commands import GetItemRecommendationsCommand
+   async with await client.users.open_shares('my_friend') as shares:
+       status = await shares.wait()
+       print(status, shares.file_count, "files")
 
-    async def on_item_recommendations(event: ItemRecommendationsEvent):
-        if len(event.recommendations) > 0:
-            print(f"Best recommendation for item {event.item} : {event.recommendations[0]}")
+       for directory in await shares.directories():
+           print(directory.path, directory.files)
 
-    client.events.register(ItemRecommendationsEvent, on_item_recommendations)
-
-    await client(GetItemRecommendationsCommand('funny jokes'))
+       for file in await shares.files('Music\\Artist'):
+           print(file.remote_path, file.size)
 
 
-Protocol Messages
+A user that cannot be reached is not an error here: the status is ``FAILED`` and ``shares.error``
+tells why. :class:`.RemoteSharesChanged` tells how far it is
+
+:meth:`.Users.get_directory` asks for the files of one directory
+
+
+Users
+=====
+
+Watch a user to know when they come online:
+
+.. code-block:: python
+   :name: watch
+
+   from aioslsk.events import UserStatusChanged
+
+   def on_status(event: UserStatusChanged) -> None:
+       print(event.user, client.users.get(event.user))
+
+   client.events.on(UserStatusChanged, on_status)
+
+   async with await client.users.watch('my_friend') as watch:
+       print(watch.snapshot())
+
+
+:meth:`.Users.get` only knows users that are followed: the ones that are watched, friends, the
+members of the rooms that we are in, users with an unfinished transfer, and ourselves. It returns
+``None`` for others. They can be asked about, and the answer is not kept:
+
+.. code-block:: python
+   :name: user-info
+
+   status = await client.users.get_status('my_friend')
+   stats = await client.users.get_stats('my_friend')
+   print(status.status, stats.shared_files)
+
+   # From the user, who has to be online
+   info = await client.users.get_info('my_friend')
+   print(info.description, info.queue_size)
+
+
+Friends and blocking
+--------------------
+
+.. code-block:: python
+   :name: friends
+
+   from aioslsk import BlockFlag
+
+   await client.users.add_friend('my_friend')
+   print(client.users.friends)
+
+   await client.users.block('someone', BlockFlag.MESSAGES | BlockFlag.UPLOADS)
+   print(client.users.blocked)
+   await client.users.unblock('someone')
+
+
+Both are settings. A friend is followed and gets what is shared with friends
+
+
+Private messages
+================
+
+.. code-block:: python
+   :name: chat
+
+   from aioslsk.events import PrivateMessageReceived
+
+   async def answer(event: PrivateMessageReceived) -> None:
+       if not event.from_server:
+           await client.chat.send(event.username, "I am not here")
+
+   client.events.on(PrivateMessageReceived, answer)
+   await client.chat.send('my_friend', 'Hi!')
+
+
+The server keeps messages for a user that is offline
+
+
+Rooms
+=====
+
+.. code-block:: python
+   :name: rooms
+
+   from aioslsk.events import RoomMessageReceived, RoomUserJoined
+
+   client.events.on(RoomMessageReceived, lambda event: print(event.room, event.user, event.text))
+   client.events.on(RoomUserJoined, lambda event: print(event.user, "joined", event.room))
+
+   rooms = await client.rooms.list()
+   print(rooms.public)
+
+   room = await client.rooms.join('my room')
+   print(room.members.keys(), room.tickers)
+
+   await client.rooms.send_message('my room', 'Hello')
+   await client.rooms.set_ticker('my room', 'What I say to everyone')
+   await client.rooms.leave('my room')
+
+
+Rooms that are joined at every start are settings:
+
+.. code-block:: python
+   :name: auto-join
+
+   await client.rooms.set_auto_join('my room')
+   print(client.rooms.auto_join)
+
+
+After a reconnect the rooms that we were in are joined again
+
+A private room is made with ``join('my room', private=True)``, which makes us its owner. See
+:class:`.Rooms` for its members and operators
+
+
+Interests
+=========
+
+.. code-block:: python
+   :name: interests
+
+   await client.interests.add('jazz')
+   await client.interests.add_hated('silence')
+
+   for recommendation in (await client.interests.recommendations()).recommendations:
+       print(recommendation.item, recommendation.score)
+
+   for user in await client.interests.similar_users('jazz'):
+       print(user.username)
+
+   print((await client.users.get_interests('my_friend')).liked)
+
+
+Our own interests are settings
+
+
+Our own account
+===============
+
+.. code-block:: python
+   :name: session
+
+   from aioslsk import UserStatus
+
+   await client.session.set_status(UserStatus.AWAY)
+   print(client.session.username, client.session.listening_ports)
+   print("privileges left :", await client.session.check_privileges())
+
+   # The settings have the new password after this, save them
+   await client.session.change_password('Secret456')
+
+
+Others see the description and the picture of :class:`~aioslsk.config.UserInfoConfig`
+
+
+Protocol messages
 =================
 
-It is possible to send messages directly to the server or a peer instead of using the shorthand
-methods. For this the :attr:`.SoulSeekClient.network` parameter of the client can be used, example
-for sending the :class:`.GetUserStatus` message to the server:
+:attr:`.Client.raw` sends and receives the messages of the protocol, for what the rest of the client
+does not have. The messages are described in :doc:`./MESSAGES`, they can change in a minor version:
 
 .. code-block:: python
+   :name: raw
 
-    from aioslsk.protocol.messages import GetUserStatus
+   from aioslsk.protocol import messages as m
 
-    client: SoulSeekClient = SoulSeekClient(settings)
+   await client.raw.send_server(m.SetStatus.Request(status=2))
 
-    # Example, request user status for 2 users
-    await client.network.send_server_messages(
-        GetUserStatus.Request("user one"),
-        GetUserStatus.Request("user two")
-    )
+   reply = await client.raw.request_server(
+       m.GetUserStats.Request('my_friend'),
+       expect=m.GetUserStats.Response,
+       match=lambda reply: reply.username == 'my_friend',
+   )
+   print(reply.user_stats)
 
-For peers it works the same way, except you need to provide the username as the first parameter and
-then the messages you want to send:
+   async with client.raw.observe(m.PrivateChatMessage.Response) as messages:
+       async for raw in messages:
+           print(raw.message.username, raw.message.message)
+
+
+Errors
+======
+
+The errors of the library are all an :class:`.AioSlskError`. A wrong argument is a
+:class:`ValueError` or a :class:`TypeError` as usual. An answer that does not come is a
+:class:`.RequestTimeoutError`:
 
 .. code-block:: python
+   :name: errors
 
-    from aioslsk.protocol.messages import PeerUserInfoRequest
+   from aioslsk.errors import PeerError, RequestTimeoutError
 
-    client: SoulSeekClient = SoulSeekClient(settings)
+   try:
+       info = await client.users.get_info('nobody')
 
-    # Example, request peer user info for user "some user"
-    await client.network.send_peer_messages(
-        "some user",
-        PeerUserInfoRequest.Request()
-    )
+   except PeerError as exc:
+       print("the user cannot be reached :", exc)
 
-Keep in mind that sending a messages to peers is more unreliable than sending to the server. The
-:meth:`.Network.send_peer_messages` method will raise an exception if a connection to the peer
-failed. Both :meth:`.Network.send_peer_messages` and :meth:`.Network.send_server_messages` have a
-parameter called ``raise_on_error``, when set to ``True`` an exception will be raised otherwise the
-methods will return a list containing tuples containing the message and the result of the message
-attempted to send, ``None`` in case of success and an ``Exception`` object in case of failure.
+   except RequestTimeoutError:
+       print("the user did not answer")
+
+
+See :mod:`aioslsk.errors` for all of them
 
 
 Logging
 =======
 
-The library makes use of the standard Python :py:mod:`logging` module. Generally the log levels
-used have the following meaning:
-
-* ``ERROR`` : Indicates an unexpected error has occurred, this might indicate: there is an error in
-  the library itself, another peer sent us some data that could not be processed or there is some
-  invalid configuration
-* ``WARNING`` : An error has occurred but the library can recover from it. These messages are
-  expected behaviour and can usually be safely ignored. A warning will be logged for example if no
-  connection to a peer could be made
-* ``INFO`` : High level informational messages such as when an action has
-  occurred
-* ``DEBUG`` : Messages which are useful for debugging the library itself. When this log level is
-  enabled all protocol messages will be logged
-
-
-Message Fitering
-----------------
-
-When enabling the ``DEBUG`` level all protocol messages will be logged, the library provides a way
-to filter out certain messages with premade filters defined in the :mod:`aioslsk.log_utils` module,
-these filters can be installed on the logging loggers / handlers using both Python or a logging
-configuration. The example below filters out all incoming room messages:
+The library uses the :mod:`logging` module and only makes loggers below ``aioslsk``. It does not
+configure anything:
 
 .. code-block:: python
+   :name: logging
 
-    import logging
-    from aioslsk.log_utils import MessageFilter
-    from aioslsk.protocol.messages import RoomChatMessage
+   import logging
 
-    logger = logging.getLogger('aioslsk.network.connection')
-    room_filter = MessageFilter([RoomChatMessage.Response])
-    logger.addFilter(room_filter)
-
-The equivelant of this in a logging config file (JSON):
-
-.. code-block:: json
-
-    {
-        "filters": {
-            "filter_search": {
-                "()": "aioslsk.log_utils.MessageFilter",
-                "message_types": [
-                    "RoomChatMessage.Response"
-                ]
-            }
-        },
-        "loggers": {
-            "aioslsk": {
-                "level": "DEBUG",
-                "handlers": [
-                    "file_handler"
-                ],
-                "propagate": false
-            },
-            "aioslsk.network.connection": {
-                "level": "DEBUG",
-                "handlers": [
-                    "file_handler"
-                ],
-                "filters": ["filter_search"],
-                "propagate": false
-            }
-        }
-    }
-
-A common use case is to filter out distributed search messages, a specific filter is available for
-this case: :class:`aioslsk.log_utils.DistributedSearchMessageFilter` :
-
-.. code-block:: json
-
-    {
-        "filters": {
-            "filter_search": {
-                "()": "aioslsk.log_utils.DistributedSearchMessageFilter"
-            }
-        }
-    }
+   logging.basicConfig(level=logging.WARNING)
+   logging.getLogger('aioslsk').setLevel(logging.INFO)
 
 
-.. note::
-
-    A filter can be applied to a logger and on a handler. When using the logger method the filters
-    should be applied to the logger of the :mod:`aioslsk.network.connection` module, applying it to
-    the root ``aioslsk`` logger will not work as filters do not get propagated to child loggers
-
-
-Truncating Messages
--------------------
-
-At the ``DEBUG`` level all incoming and outgoing messages will be outputted to the logging handler.
-Messages related to file listings such as search results, peer shares responses, directory listings
-can become very long. If you would still like to use this log level but want to truncate the
-messages you can modify the output formatting. Here is an example of a formatting string that
-truncates messages to 1000 characters:
-
-::
-
-    [%(asctime)s][%(levelname)-8s][%(module)s]: %(message).1000s
+The names of the loggers below that are not part of the public API. Messages of the protocol are not
+logged, :meth:`.Raw.observe` shows them
