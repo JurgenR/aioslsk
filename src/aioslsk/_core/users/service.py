@@ -11,7 +11,7 @@ from ..._model.enums import UploadPermission, UserStatus
 from ..._model.errors import PeerError, RequestTimeoutError
 from ..._model.events import Event, UserInfoReceived
 from ..._model.paths import REMOTE_SEPARATOR
-from ..._model.shares import DirectoryListing, SharesListing
+from ..._model.shares import DirectoryListing, RemoteFile, SharesListing
 from ..._model.users import PeerAddress, UserInfo, UserStats, UserStatusInfo
 from ..._store.remote_shares import RemoteShareFiles
 from ..._transport.connection import MessageConnection
@@ -208,8 +208,7 @@ class UserService:
             key=ticket,
         )
         found = [answer for answer in reply.directories if answer.name.rstrip(REMOTE_SEPARATOR) == directory]
-        listings = await run_uninterruptible(None, _listings, found)
-        return listings[0] if listings else DirectoryListing(directory, ())
+        return await run_uninterruptible(None, _merged, directory, found)
 
     async def _ask_peer(
         self,
@@ -281,3 +280,15 @@ def _listings(directories: Iterable[DirectoryData] | None) -> tuple[DirectoryLis
         listings.append(DirectoryListing(name, remote_files(directory.files, name)))
 
     return tuple(listings)
+
+
+def _merged(directory: str, answers: Iterable[DirectoryData]) -> DirectoryListing:
+    """One directory of what can be sent in more than one part, a file that
+    is in it twice is there once
+    """
+    files: dict[str, RemoteFile] = {}
+    for listing in _listings(answers):
+        for file in listing.files:
+            files.setdefault(file.remote_path, file)
+
+    return DirectoryListing(directory, tuple(files.values()))

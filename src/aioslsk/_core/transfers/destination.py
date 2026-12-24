@@ -8,11 +8,14 @@ download finishes, from the download directory as it is then
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 import errno
 import os
 from pathlib import Path, PurePath
+import sys
 from typing import TYPE_CHECKING
+import unicodedata
 
 from ..._model.config import INCOMPLETE_DIRECTORY, DownloadConfig
 from ..._model.errors import UnsafeDownloadPathError
@@ -119,17 +122,33 @@ class DestinationPlanner:
         self._check_inside(planned)
         return planned
 
-    def plan_below(self, remote_path: str, depth: int, base: str | None = None) -> PlannedDestination:
-        """Decide where a file of a folder download goes: it keeps the folders
-        that it is in, the layout and the policy have no say in it
+    def plan_below(
+        self, directories: Iterable[str], depth: int, base: str | None = None
+    ) -> dict[str, PlannedDestination]:
+        """Decide where the files of a folder download go: they keep the
+        folders that they are in, the layout and the policy have no say in it
 
+        Two folders of the user stay two folders, also when their names are
+        the same after they were made safe
+
+        This can take long for many directories, nothing of the planner is
+        changed so it can run in a thread
+
+        :param directories: all remote directories that have a file
         :param depth: how many of the first folders are left out
         :param base: what the folders are put in, from :meth:`override`.
             Without it that is the download directory
+        :return: by remote directory
         """
-        portable = self._config().portable_filenames
-        folders = split_remote_path(remote_path)[depth:-1]
-        names = [sanitize_path_component(folder, portable=portable) for folder in folders]
+        folders = {directory: tuple(split_remote_path(directory)[depth:]) for directory in directories}
+        names = _folder_names(folders.values(), portable=self._config().portable_filenames)
+        return {
+            directory: self._plan_in(base, [names[path[: end + 1]] for end in range(len(path))])
+            for directory, path in folders.items()
+        }
+
+    @staticmethod
+    def _plan_in(base: str | None, names: list[str]) -> PlannedDestination:
         if base is None:
             return PlannedDestination(LAYOUT_SEPARATOR.join(names))
 
@@ -294,3 +313,59 @@ def _as_path(value: StrPath, what: str) -> Path:
         raise UnsafeDownloadPathError(os.fspath(value), f"the {what} has a NUL in it")
 
     return to_path(value)
+
+
+def _folder_names(paths: Iterable[tuple[str, ...]], *, portable: bool) -> dict[tuple[str, ...], str]:
+    """The local names of the folders of a user, by their whole path. Folders
+    in the same one get different names
+
+    :param paths: the folders by their remote names, the ones that they are in
+        are named too
+    """
+    inside: dict[tuple[str, ...], dict[str, None]] = {}
+    for path in dict.fromkeys(paths):
+        for end in range(len(path)):
+            inside.setdefault(path[:end], {})[path[end]] = None
+
+    return {
+        (*parent, folder): name
+        for parent, folders in inside.items()
+        for folder, name in _distinct_names(folders, portable=portable).items()
+    }
+
+
+def _distinct_names(folders: Iterable[str], *, portable: bool) -> dict[str, str]:
+    """Make the names of folders safe, with a number where that gives a name
+    that another one has
+    """
+    # Where capitals make no difference for the disk they make none here
+    fold = portable or sys.platform in ('win32', 'darwin')
+
+    def key(name: str) -> str:
+        return unicodedata.normalize('NFC', name).casefold() if fold else name
+
+    names: dict[str, str] = {}
+    taken: set[str] = set()
+    changed: list[tuple[str, str]] = []
+    for folder in folders:
+        name = sanitize_path_component(folder, portable=portable)
+        if name == folder and key(name) not in taken:
+            names[folder] = name
+            taken.add(key(name))
+        else:
+            changed.append((folder, name))
+
+    # After the names that are good as they are, so that those stay
+    numbers: dict[str, int] = {}
+    for folder, safe in changed:
+        name, number = safe, numbers.get(key(safe), 0)
+        while key(name) in taken:
+            number += 1
+            suffix = f' ({number})'
+            name = sanitize_path_component(folder, portable=portable, reserve=len(suffix)) + suffix
+
+        numbers[key(safe)] = number
+        names[folder] = name
+        taken.add(key(name))
+
+    return names

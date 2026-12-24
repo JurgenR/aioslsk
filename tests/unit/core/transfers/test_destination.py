@@ -317,32 +317,33 @@ class TestNulBeforeExpansion:
 class TestFolderDownloads:
     """A file keeps the folders that it is in, from the one that was asked for"""
 
-    FILE = 'Music\\Album\\CD1\\song.mp3'
+    FOLDER = 'Music\\Album\\CD1'
+    FILE = FOLDER + '\\song.mp3'
 
     def test_the_layout_and_the_policy_are_not_used(self, root: Path):
         def policy(request):
             raise AssertionError('the policy was asked')
 
-        plan = planner(root, '{username}/{path}', policy).plan_below(self.FILE, 1)
+        plan = planner(root, '{username}/{path}', policy).plan_below([self.FOLDER], 1)[self.FOLDER]
 
         assert plan == PlannedDestination('Album/CD1')
         assert planner(root).target(plan, self.FILE) == root / 'Album' / 'CD1' / 'song.mp3'
 
     def test_below_a_relative_directory(self, root: Path):
         p = planner(root)
-        plan = p.plan_below(self.FILE, 1, p.override('new/music'))
+        plan = p.plan_below([self.FOLDER], 1, p.override('new/music'))[self.FOLDER]
 
         assert plan == PlannedDestination('', 'new/music/Album/CD1')
         assert p.target(plan, self.FILE) == root / 'new' / 'music' / 'Album' / 'CD1' / 'song.mp3'
 
     def test_below_the_download_directory_itself(self, root: Path):
         p = planner(root)
-        plan = p.plan_below(self.FILE, 1, p.override('.'))
+        plan = p.plan_below([self.FOLDER], 1, p.override('.'))[self.FOLDER]
         assert p.target(plan, self.FILE) == root / 'Album' / 'CD1' / 'song.mp3'
 
     def test_below_an_absolute_directory(self, root: Path, tmp_path: Path):
         p = planner(root)
-        plan = p.plan_below(self.FILE, 1, p.override(tmp_path / 'else'))
+        plan = p.plan_below([self.FOLDER], 1, p.override(tmp_path / 'else'))[self.FOLDER]
         assert p.target(plan, self.FILE) == tmp_path / 'else' / 'Album' / 'CD1' / 'song.mp3'
 
     @given(remote=remote_paths, depth=st.integers(0, 3), portable=st.booleans(), base=st.sampled_from([None, '', 'x']))
@@ -350,5 +351,49 @@ class TestFolderDownloads:
         root = tmp_path_factory.getbasetemp() / 'root'
         for directory, inside in ((base, root), (str(root / 'abs'), root / 'abs')):
             p = planner(root, portable_filenames=portable)
-            target = p.target(p.plan_below(remote, depth, directory), remote)
+            folder = remote.rpartition('\\')[0]
+            target = p.target(p.plan_below([folder], depth, directory)[folder], remote)
             assert is_inside(target, inside) and target != inside
+
+    @staticmethod
+    def folders(root: Path, *names: str, portable: bool = True) -> list[str]:
+        """The local folders of folders that are together in one"""
+        directories = [f'Music\\Album\\{name}' for name in names]
+        plans = planner(root, portable_filenames=portable).plan_below(directories, 1)
+        assert list(plans) == directories
+        return [plans[directory].layout_dir.removeprefix('Album/') for directory in directories]
+
+    @pytest.mark.parametrize(
+        ('names', 'expected'),
+        [
+            (['Disc:1', 'Disc?1', 'Disc*1'], ['Disc_1', 'Disc_1 (1)', 'Disc_1 (2)']),
+            (['CD1', 'cd1'], ['CD1', 'cd1 (1)']),
+            (['Caf\u00e9', 'Cafe\u0301'], ['Caf\u00e9', 'Cafe\u0301 (1)']),
+            (['Live', 'Live.', 'Live '], ['Live', 'Live_', 'Live_ (1)']),
+            # A name that is good stays as it is, wherever it comes
+            (['Disc:1', 'Disc?1', 'Disc_1 (1)', 'Disc_1'], ['Disc_1 (2)', 'Disc_1 (3)', 'Disc_1 (1)', 'Disc_1']),
+            (['AC:DC\\Live', 'AC?DC\\Live', 'AC:DC\\Demo'], ['AC_DC/Live', 'AC_DC (1)/Live', 'AC_DC/Demo']),
+        ],
+    )
+    def test_two_folders_stay_two(self, root: Path, names: list[str], expected: list[str]):
+        assert self.folders(root, *names) == expected
+
+    def test_long_names_that_are_cut(self, root: Path):
+        first, second = self.folders(root, 'x' * 300 + 'a', 'x' * 300 + 'b')
+
+        assert first == 'x' * MAX_NAME_BYTES
+        assert second == 'x' * (MAX_NAME_BYTES - 4) + ' (1)'
+
+    @pytest.mark.skipif(sys.platform in ('win32', 'darwin'), reason="capitals make no difference on this disk")
+    def test_capitals_make_a_difference_where_the_names_need_not_be_portable(self, root: Path):
+        assert self.folders(root, 'CD1', 'cd1', 'a:b', 'a?b', portable=False) == ['CD1', 'cd1', 'a:b', 'a?b']
+
+    def test_many_folders_with_the_same_name(self, root: Path):
+        names = [f'{a}{b}{c}' for a in '<>:|?*' for b in '<>:|?*' for c in '<>:|?*']
+        assert len(set(self.folders(root, *names))) == len(names)
+
+    @given(names=st.lists(st.text('aA:?. _()1\u00e9', min_size=1, max_size=6), unique=True), portable=st.booleans())
+    def test_no_two_get_the_same(self, tmp_path_factory, names: list[str], portable: bool):
+        found = self.folders(tmp_path_factory.getbasetemp(), *names, portable=portable)
+
+        assert len({name.casefold() if portable else name for name in found}) == len(names)

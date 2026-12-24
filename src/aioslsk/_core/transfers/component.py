@@ -16,14 +16,14 @@ from typing import Protocol
 from ..._model.config import TransferConfig
 from ..._model.events import Event
 from ..._model.hooks import DestinationPolicy
-from ..._model.paths import StrPath, to_path
+from ..._model.paths import REMOTE_SEPARATOR, StrPath, to_path
 from ..._model.storage import DownloadStorage
 from ..._store.transfer_store import TransferStore
 from ..._transport.requests import RequestRegistry
 from ..._transport.router import Router
 from ..._util.clock import Clock
 from ..._util.config_view import ConfigView
-from ..._util.tasks import TaskScope, run_to_completion
+from ..._util.tasks import TaskScope, run_to_completion, run_uninterruptible
 from .controller import TransferController, UploadPorts
 from .controller import TransferUsers as ControllerUsers
 from .destination import DestinationPlanner, PlannedDestination
@@ -161,12 +161,16 @@ class Transfers:
         """
         self.check_directory(directory)
         base = None if directory is None else self.planner.override(directory)
+        planned = await run_uninterruptible(None, self._plan_folders, remote_paths, depth, base)
         for start in range(0, len(remote_paths), QUEUE_BATCH):
             batch = remote_paths[start : start + QUEUE_BATCH]
-            plans = [self.planner.plan_below(path, depth, base) for path in batch]
+            plans = [planned[_directory_of(path)] for path in batch]
             # The transfers are made whether or not the caller waits, so who
             # leaves waits for this batch to know them
             await run_to_completion(self._queue(username, batch, plans, queued))
+
+    def _plan_folders(self, remote_paths: Sequence[str], depth: int, base: str | None) -> dict[str, PlannedDestination]:
+        return self.planner.plan_below(dict.fromkeys(map(_directory_of, remote_paths)), depth, base)
 
     async def _queue(
         self,
@@ -223,3 +227,7 @@ class Transfers:
             raise ValueError(
                 "there is no download directory: set Config.transfers.download.directory or give an absolute directory"
             ) from exc
+
+
+def _directory_of(remote_path: str) -> str:
+    return remote_path.rpartition(REMOTE_SEPARATOR)[0]

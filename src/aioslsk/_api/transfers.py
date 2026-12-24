@@ -4,21 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import builtins
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
+import logging
 from typing import Protocol
 
 from .._model.enums import TransferDirection, TransferState
 from .._model.errors import AioSlskError, ClientStoppedError, TransferRemovedError
-from .._model.paths import StrPath, split_remote_path
+from .._model.paths import REMOTE_SEPARATOR, StrPath, split_remote_path
 from .._model.shares import DirectoryListing, SharesListing
 from .._model.transfers import TransferStats
 from .._model.types import TransferId
 from .._core.transfers.record import TransferRecord
+from .._util.tasks import run_uninterruptible
 from .handles import Transfer, TransferComponent
 from .run import RunAccess
 from .users import BROWSE_TIMEOUT
 
 __all__ = ['DirectoryDownloadError', 'Transfers']
+
+logger = logging.getLogger(__name__)
 
 
 class DirectoryLister(Protocol):
@@ -137,8 +141,13 @@ class Transfers:
         ``Album/CD1/song.mp3``. The layout of the settings and a destination
         policy are not used
 
+        Two directories of the user stay two folders. When their names cannot
+        be told apart on this disk, one gets a number: ``Disc_1 (1)``
+
         A download that exists for a file is returned as it is, like
-        :meth:`download` does. Files that the user locked for us are left out
+        :meth:`download` does. Files that the user locked for us are left out,
+        and so are files whose name is not one name, such as ``CD1\\song.mp3``
+        in the list of ``Album``
 
         :param remote_directory: as the user calls it
         :param recursive: also what is in the directories below it. For this
@@ -157,8 +166,12 @@ class Transfers:
             cannot be read
         :raise RequestTimeoutError: the user did not answer in time
         :raise DirectoryDownloadError: queueing failed. ``queued`` has the
-            downloads that are queued, they stay. A cancellation while files
-            are queued has the same attribute on the ``CancelledError``
+            downloads that are queued, they stay
+        :raise asyncio.CancelledError: at most the 200 files that are being
+            stored are waited for. When files were queued already it has the
+            same ``queued``, for who catches it around this call. It is lost
+            where asyncio makes an exception of its own, as ``gather()`` does:
+            :meth:`list` has the downloads in any case
         :raise ClientStoppedError: the client is stopped
         """
         depth = len(split_remote_path(remote_directory)) - 1
@@ -168,13 +181,7 @@ class Transfers:
         transfers, store_id = self._current()
         transfers.check_directory(directory)
         users = self._access.current().user_service
-        if recursive:
-            listings = (await users.browse(username, BROWSE_TIMEOUT, remote_directory)).directories
-        else:
-            listings = (await users.get_directory(username, remote_directory),)
-
-        # A user can send a directory twice
-        paths = tuple(dict.fromkeys(file.remote_path for listing in listings for file in listing.files))
+        paths = await self._paths_in(users, username, remote_directory, recursive)
         queued: builtins.list[Transfer] = []
 
         def add(records: Sequence[TransferRecord]) -> None:
@@ -191,6 +198,22 @@ class Transfers:
             raise DirectoryDownloadError(username, remote_directory, queued) from exc
 
         return queued
+
+    @staticmethod
+    async def _paths_in(
+        users: DirectoryLister, username: str, remote_directory: str, recursive: bool
+    ) -> tuple[str, ...]:
+        """The files to queue, without keeping the lists that they are from"""
+        if recursive:
+            listings = (await users.browse(username, BROWSE_TIMEOUT, remote_directory)).directories
+        else:
+            listings = (await users.get_directory(username, remote_directory),)
+
+        paths, refused = await run_uninterruptible(None, _file_paths, listings)
+        if refused:
+            logger.warning("%s sent %d files without a usable name, they are not queued", username, refused)
+
+        return paths
 
     def get(self, transfer_id: int) -> Transfer | None:
         """The transfer with this id, ``None`` when there is none
@@ -247,3 +270,22 @@ class Transfers:
         for record in tuple(transfers.service):
             if record.state in states:
                 await transfers.controller.remove(record)
+
+
+def _file_paths(listings: Iterable[DirectoryListing]) -> tuple[tuple[str, ...], int]:
+    """
+    :return: the paths of the files, each of them once, and how many files
+        have a name that is not the name of one file
+    """
+    paths: dict[str, None] = {}
+    refused = 0
+    for listing in listings:
+        start = len(listing.directory) + len(REMOTE_SEPARATOR)
+        for file in listing.files:
+            name = file.remote_path[start:]
+            if name in ('', '.', '..') or REMOTE_SEPARATOR in name:
+                refused += 1
+            else:
+                paths[file.remote_path] = None
+
+    return tuple(paths), refused

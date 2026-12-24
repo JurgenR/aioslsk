@@ -134,6 +134,32 @@ class TestDownloadDirectory:
         rig.user_service = Lister(*[listing(self.ALBUM, 'a')] * 2)
         assert len(await rig.api.download_directory('alice', self.ALBUM)) == 1
 
+    @pytest.mark.parametrize('recursive', [True, False])
+    async def test_a_name_that_is_not_one_name_is_left_out(
+        self, rig: Rig, recursive: bool, caplog: pytest.LogCaptureFixture
+    ):
+        """It would be put in another folder, or in the place of the folder"""
+        rig.user_service = Lister(listing(self.ALBUM, 'CD1\\x', '', 'a', '..', '.', 'b\\', '\\c', 'd..'))
+
+        found = await rig.api.download_directory('alice', self.ALBUM, recursive=recursive)
+
+        album = rig.root / 'downloads' / 'Album'
+        assert [transfer.remote_path for transfer in found] == ['Music\\Album\\a', 'Music\\Album\\d..']
+        assert [transfer.snapshot().destination for transfer in found] == [album / 'a', album / 'd__']
+        assert 'alice sent 6 files' in caplog.text
+
+    async def test_folders_that_get_the_same_name(self, rig: Rig):
+        rig.user_service = Lister(
+            listing(self.ALBUM + '\\Disc:1', 'a', 'b'), listing(self.ALBUM + '\\Disc?1', 'a', 'b')
+        )
+
+        found = await rig.api.download_directory('alice', self.ALBUM)
+
+        album = rig.root / 'downloads' / 'Album'
+        places = [album / folder / name for folder in ('Disc_1', 'Disc_1 (1)') for name in 'ab']
+        assert [transfer.snapshot().destination for transfer in found] == places
+        assert await rig.api.download_directory('alice', self.ALBUM) == found
+
     async def test_a_directory_that_is_not_shared(self, rig: Rig):
         rig.user_service = Lister()
         assert await rig.api.download_directory('alice', self.ALBUM) == []
@@ -209,6 +235,22 @@ class TestDownloadDirectory:
 
         assert task.cancelled()
         assert len(found) == 3 and found == rig.api.list()
+
+    async def test_a_cancellation_while_the_user_is_asked(self, rig: Rig, scope: TaskScope):
+        asked = asyncio.Event()
+
+        async def browse(*args: object) -> SharesListing:
+            asked.set()
+            await asyncio.Event().wait()
+            raise AssertionError
+
+        rig.user_service.browse = browse  # type: ignore[method-assign]
+        task = scope.spawn(rig.api.download_directory('alice', self.ALBUM), name='folder')
+        await asked.wait()
+        task.cancel()
+        await asyncio.wait([task])
+
+        assert task.cancelled() and rig.api.list() == []
 
 
 class TestHandle:

@@ -663,6 +663,19 @@ class TestDirectory:
         assert await first == DirectoryListing('Music\\a', (file('Music\\a\\1', ''),))
         assert await second == DirectoryListing('Music', (file('Music\\2.ogg', 'ogg'),))
 
+    async def test_one_that_is_sent_in_parts(self, s: Service, scope: TaskScope):
+        task = scope.spawn(s.service.get_directory('alice', 'Music'), name='ask')
+        await let_the_loop_run()
+        ticket = s.pool.sent[0][1].ticket  # type: ignore[attr-defined]
+        parts = [
+            DirectoryData('Music', [data('b'), data('a')]),
+            DirectoryData('Music\\x', [data('0')]),
+            DirectoryData('Music\\', [data('c'), data('b')]),
+        ]
+        await s.from_peer('alice', m.PeerDirectoryContentsReply.Request(ticket, 'Music', parts))
+
+        assert [found.remote_path for found in (await task).files] == ['Music\\b', 'Music\\a', 'Music\\c']
+
     async def test_one_that_is_not_shared(self, s: Service, scope: TaskScope):
         task = scope.spawn(s.service.get_directory('alice', 'Nothing'), name='ask')
         await let_the_loop_run()
