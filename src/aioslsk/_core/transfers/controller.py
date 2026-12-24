@@ -505,6 +505,12 @@ class TransferController:
         # A finalisation that is under way is waited for: the file is in its
         # place afterwards
         async with self._service.lock(record):
+            if record.state is not TransferState.COMPLETE and (
+                directory in (None, record.data.directory_override)
+                and filename in (None, record.data.filename_override)
+            ):
+                return  # it goes there already, a finalisation can go on
+
             if record.state is TransferState.COMPLETE or not await self.finisher.give_up_place_locked(record):
                 raise InvalidTransition(record, record.state, "its file is in its place")
 

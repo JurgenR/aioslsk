@@ -158,29 +158,23 @@ class StorageFinisher:
             return False
 
         try:
-            existing = await self._storage.find_existing(self._planner.target_of(record), size)
+            target = self._planner.target_of(record)
 
         except (OSError, UnsafeDownloadPathError) as exc:
             # Not a reason to do without the file: it is received like any other
             logger.warning("cannot look for the file of transfer %d", record.id, exc_info=exc)
             return False
 
-        if existing is None:
-            return False
-
-        # What an earlier try received is not needed any more, and the
-        # completed transfer does not know of it
-        before = self._service.snapshot(record)
         log = _Log(self._service, self._decisions, record)
-        await log.commit(existing)
-        if before.incomplete_path is not None:
-            try:
-                await self._storage.discard(before, log)
+        try:
+            return await self._storage.adopt_existing(self._service.snapshot(record), size, target, log)
 
-            except OSError:
-                logger.warning("transfer %d is complete, its clean-up failed", record.id, exc_info=True)
+        except Exception:
+            if not log.committed:
+                raise
 
-        return True
+            logger.warning("transfer %d is complete, its clean-up failed", record.id, exc_info=True)
+            return True
 
     async def give_up_place_locked(self, record: TransferRecord) -> bool:
         """The file of a transfer that is not running is to go somewhere else.
@@ -189,23 +183,22 @@ class StorageFinisher:
 
         :return: ``False`` when it is too late: the file is in its place and
             the transfer is complete
-        :raise OSError: what the finalisation did could not be taken back
+        :raise OSError: what the finalisation did could not be taken back, or
+            not without losing data
         """
         if record.data.finalisation is None or record.state not in RECOVERABLE:
             return True
 
         log = _Log(self._service, self._decisions, record, recovering=True)
-        before = self._service.snapshot(record)
-        verdict = await self._storage.recover(before, record.data.partial_size, log)
-        if verdict.kind is RecoveryKind.COMPLETE:
-            await log.commit(verdict.local_path)
+        try:
+            return await self._storage.undo_finalise(self._service.snapshot(record), log)
+
+        except Exception:
+            if not log.committed:
+                raise
+
+            logger.warning("transfer %d is complete, its clean-up failed", record.id, exc_info=True)
             return False
-
-        if verdict.kind is not RecoveryKind.FAILED:
-            await self._storage.undo_finalise(before, log)
-
-        # When it is not clear what happened that is for a resume to tell
-        return True
 
     # Throwing away
 

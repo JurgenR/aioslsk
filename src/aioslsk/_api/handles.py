@@ -188,7 +188,10 @@ class Transfer:
 
     async def set_destination(self, *, directory: StrPath | None = None, filename: str | None = None) -> None:
         """Change where the file goes, at any moment before the download is
-        ``COMPLETE``. What is left out stays as it is
+        ``COMPLETE``. What is left out stays as it is, also what an earlier
+        call chose
+
+        No event tells of it, :meth:`snapshot` has the new ``destination``
 
         :param directory: absolute or relative to the download directory
         :param filename: the name of the file instead of the remote one, it
@@ -200,7 +203,8 @@ class Transfer:
         :raise UnsafeDownloadPathError: ``directory`` leaves the download
             directory
         :raise OSError: the file was being put in its place when that failed,
-            and that cannot be taken back
+            and that cannot be taken back without losing data. ``resume()``
+            goes on with the place that it had
         :raise ClientStoppedError: the client is stopped
         :raise TransferRemovedError: the transfer was removed
         """

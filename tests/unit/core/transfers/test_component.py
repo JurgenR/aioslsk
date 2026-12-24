@@ -473,9 +473,9 @@ class TestFinalisationRacesWithTheHandle:
     async def test_the_download_completes_and_there_is_one_file(
         self, tmp_path: Path, clock: ManualClock, scope: TaskScope, phase: str, operation: str
     ):
-        # The name is reserved first only where there are no links, and the partial file is on another
-        # device, so that the copy has its phases too
-        rig = Rig(tmp_path, clock, scope, use_links=phase != 'TARGET_RESERVED')
+        # A link does not need to say that it was made, and the partial file is on another device, so that
+        # the copy has its phases too
+        rig = Rig(tmp_path, clock, scope, use_links=phase != 'MOVED')
         try:
             await self.check(rig, phase, operation)
 
@@ -1217,10 +1217,14 @@ class TestSetDestination:
             await rig.transfers.stop()
             await rig.storage.close()  # type: ignore[attr-defined]
 
+    @pytest.mark.parametrize('across', [False, True])
+    @pytest.mark.parametrize('use_links', [True, False])
     async def test_a_file_that_got_there_after_all_completes_the_download(
-        self, tmp_path: Path, clock: ManualClock, scope: TaskScope
+        self, tmp_path: Path, clock: ManualClock, scope: TaskScope, use_links: bool, across: bool
     ):
-        rig = Rig(tmp_path, clock, scope, use_links=False)
+        rig = Rig(tmp_path, clock, scope, use_links=use_links)
+        if across:
+            rig.ops.device = lambda path: 1 if '.incomplete' in str(path) else 2  # type: ignore[method-assign]
         try:
             record = await rig.download()
             rig.ops.fail('fsync_dir', OSError(5, 'sync'))
@@ -1233,7 +1237,60 @@ class TestSetDestination:
 
             assert (record.state, record.data.local_path) == (S.COMPLETE, rig.target)
             assert rig.target.read_bytes() == DATA
+            assert not (rig.target.parent / 'albums').exists()
+            assert [path.name for path in rig.target.parent.iterdir() if path.is_file()] == ['track.flac']
 
         finally:
             await rig.transfers.stop()
             await rig.storage.close()  # type: ignore[attr-defined]
+
+    async def failed(self, rig: Rig, operation: str) -> TransferRecord:
+        """A download whose finalisation failed at one operation of the disk"""
+        record = await rig.download()
+        rig.ops.fail(operation, OSError(5, 'the disk'))
+        with pytest.raises(OSError, match='the disk'):
+            await rig.transfers.controller.finalise(record)
+        rig.transfers.controller._move(record, S.FAILED, failure())
+        return record
+
+    async def test_the_only_copy_of_the_data_is_not_removed(self, rig: Rig):
+        rig.ops.device = lambda path: 1 if '.incomplete' in str(path) else 2  # type: ignore[method-assign]
+        record = await self.failed(rig, 'link')
+        assert record.data.incomplete_path is not None
+        record.data.incomplete_path.unlink()
+
+        with pytest.raises(OSError, match='all there is'):
+            await rig.transfers.set_destination(record, directory='albums')
+
+        assert record.data.directory_override is None
+        await rig.transfers.controller.resume(record)
+        assert (record.state, record.data.local_path) == (S.COMPLETE, rig.target)
+        assert rig.target.read_bytes() == DATA
+
+    async def test_the_place_that_it_has_already_leaves_a_finalisation_alone(self, rig: Rig):
+        record = await self.failed(rig, 'fsync_dir')
+
+        await rig.transfers.set_destination(record)
+        assert record.state is S.FAILED and record.data.finalisation is not None
+
+        await rig.transfers.controller.resume(record)
+        assert (record.state, record.data.local_path) == (S.COMPLETE, rig.target)
+
+    @pytest.mark.parametrize('operation', ['abort', 'restart', 'remove'])
+    async def test_a_file_that_nobody_was_told_of_goes_with_the_rest(self, rig: Rig, operation: str):
+        record = await self.failed(rig, 'fsync_dir')
+        assert rig.target.exists()
+
+        await getattr(rig.transfers.controller, operation)(record)
+
+        assert not rig.target.exists()
+
+    async def test_a_name_that_somebody_else_took_meanwhile_stays_theirs(self, rig: Rig):
+        record = await self.failed(rig, 'fsync_dir')
+        rig.target.unlink()
+        rig.target.write_bytes(DATA)
+
+        await rig.transfers.set_destination(record, directory='albums')
+        await rig.transfers.controller.abort(record)
+
+        assert rig.target.read_bytes() == DATA

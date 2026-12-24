@@ -29,7 +29,9 @@ from aioslsk._core.transfers.record import InvalidTransition, TransferRecord
 from aioslsk._core.transfers.service import TransferService
 from aioslsk._model.config import DownloadConfig, LimitsConfig, TransferConfig
 from aioslsk._model.enums import AttemptStep, TransferState, UserStatus
+from aioslsk._model.errors import StoreError
 from aioslsk._model.events import Event, TransferAdded, TransferStateChanged
+from aioslsk._store.transfer_store import StoredTransfer
 from aioslsk._transport.connection import FileConnection
 from aioslsk._transport.connector import IncomingPeer
 from aioslsk._transport.limits import RateLimits
@@ -92,9 +94,12 @@ class DownloadMachine(RuleBasedStateMachine):
     def run(self, coro):  # type: ignore[no-untyped-def]
         return self.loop.run_until_complete(coro)
 
-    @initialize(use_links=st.booleans(), skip=st.booleans())
-    def begin(self, use_links: bool, skip: bool) -> None:
+    @initialize(use_links=st.booleans(), skip=st.booleans(), across=st.booleans())
+    def begin(self, use_links: bool, skip: bool, across: bool) -> None:
         self.use_links = use_links
+        if across:
+            self.ops.device = lambda path: 1 if '.incomplete' in str(path) else 2  # type: ignore[method-assign]
+
         self.config = replace(self.config, skip_existing=skip)
         self.run(self._start())
 
@@ -141,6 +146,8 @@ class DownloadMachine(RuleBasedStateMachine):
                 self.wrong.append(f"{path} is not there when its transfer is complete")
             else:
                 self.finished.setdefault(path, path.read_bytes())
+                if not self.config.skip_existing and path.read_bytes() != CONTENT[event.snapshot.remote_path]:
+                    self.wrong.append(f"{path} has the content of something else")
 
     def teardown(self) -> None:
         if hasattr(self, 'controller'):
@@ -212,18 +219,30 @@ class DownloadMachine(RuleBasedStateMachine):
     @rule(
         number=index,
         part=st.sampled_from([0, 100, None, None]),
-        fault=st.sampled_from([None, None, None, 'write', 'link', 'replace', 'open_new']),
+        fault=st.sampled_from(
+            [None, None, None, None, 'write', 'link', 'replace', 'open_new', 'copy', 'fsync_dir', 'commit']
+        ),
     )
     def offer(self, number: int, part: int | None, fault: str | None) -> None:
         """The peer offers a file and sends it, or a part of it"""
         record = self._pick(number)
-        if fault is not None:
+        if fault == 'commit':
+            self.store.write_through_hook = self._refuse_the_commit
+
+        elif fault is not None:
             self.ops.fail(fault, OSError(errno.EIO, 'the disk'))
 
         try:
             self.run(self._offer(record, part))
         finally:
             self.ops.faults.clear()
+            self.store.write_through_hook = None
+
+    def _refuse_the_commit(self, row: StoredTransfer) -> None:
+        """The file has its name, and the row does not say so"""
+        if row.state is S.COMPLETE:
+            self.store.rows[row.id] = replace(row, state=S.QUEUED, finished_at=None, local_path=None)
+            raise StoreError('the database')
 
     async def _offer(self, record: TransferRecord, part: int | None) -> None:
         self.tickets += 1
