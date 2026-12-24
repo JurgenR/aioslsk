@@ -529,6 +529,29 @@ class TestAnswering:
         assert not going_on.active
         assert bob.search.active == ()
 
+    async def test_a_result_does_not_change_what_the_server_said(self, make, music: Path, tmp_path: Path):
+        """A reply tells the speed of the user too, v1 put it over the one of
+        the server
+        """
+        alice = make(SharedDirectoryConfig(music))
+        await alice.client.start()
+        await alice.idle()
+        config = replace(alice.client.config, credentials=Credentials('bob', 'secret'), data_dir=tmp_path / 'bob')
+        bob = type(alice.client)(replace(config, shares=SharesConfig()))
+        await bob.start()
+        try:
+            async with await bob.users.watch('alice'):
+                await eventually(lambda: bob.users.get('alice') and bob.users.get('alice').stats)
+                before = bob.users.get('alice')
+
+                async with await bob.search.start('song', user='alice') as search:
+                    await search.collect(max_results=1)
+
+                assert bob.users.get('alice') == before
+
+        finally:
+            await bob.stop()
+
     async def test_the_wishlist(self, make, music: Path):
         alice = make(SharedDirectoryConfig(music))
         await alice.client.search.wishlist.add('song')

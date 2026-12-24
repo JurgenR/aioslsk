@@ -275,7 +275,18 @@ class StorageFinisher:
             return RecoveryKind.NOTHING
 
         log = _Log(self._service, self._decisions, record, recovering=True)
-        verdict = await self._storage.recover(self._service.snapshot(record), record.data.partial_size, log)
+        try:
+            verdict = await self._storage.recover(self._service.snapshot(record), record.data.partial_size, log)
+
+        except OSError as exc:
+            if record.data.finalisation is None or not (resuming or record.state is TransferState.QUEUED):
+                # Nothing is lost by leaving it as it is
+                logger.warning("cannot look at the data of transfer %d : %s", record.id, exc)
+                return RecoveryKind.NOTHING
+
+            await self._fail(record, f"finalisation interrupted : {exc}", forget=False)
+            return RecoveryKind.FAILED
+
         kind = verdict.kind
 
         if kind is RecoveryKind.COMPLETE:
@@ -293,7 +304,7 @@ class StorageFinisher:
                 kind = RecoveryKind.COMPLETE if record.state is TransferState.COMPLETE else RecoveryKind.NOTHING
 
             except OSError as exc:
-                await self._fail(record, f"finalisation interrupted : {exc}")
+                await self._fail(record, f"finalisation interrupted : {exc}", forget=False)
                 kind = RecoveryKind.FAILED
 
         elif kind is RecoveryKind.FAILED:
@@ -311,12 +322,18 @@ class StorageFinisher:
         except OSError:
             logger.warning("could not clean up after transfer %d", record.id, exc_info=True)
 
-    async def _fail(self, record: TransferRecord, message: str) -> None:
+    async def _fail(self, record: TransferRecord, message: str, *, forget: bool = True) -> None:
+        """
+        :param forget: what the finalisation had done, so that the download
+            starts anew. Not when the disk is what failed: a resume goes on
+            with it
+        """
         logger.warning("transfer %d : %s", record.id, message)
-        record.data.finalisation = None
-        self._decisions.fail_locked(record, FailureInfo(TransferFailure.LOCAL_IO_ERROR, None, message))
+        if forget:
+            record.data.finalisation = None
 
-        await self._service.store_finalisation(record, None)
+        self._decisions.fail_locked(record, FailureInfo(TransferFailure.LOCAL_IO_ERROR, None, message))
+        await self._service.store_finalisation(record, record.data.finalisation)
 
     async def cleanup(self) -> None:
         """Delete what the downloads that are over left behind"""

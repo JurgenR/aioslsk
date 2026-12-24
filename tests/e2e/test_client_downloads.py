@@ -26,7 +26,7 @@ from aioslsk._model.config import (
     SharesConfig,
     TransferConfig,
 )
-from aioslsk._model.enums import PeerConnectMode, TransferFailure, TransferState
+from aioslsk._model.enums import OnExists, PeerConnectMode, TransferFailure, TransferState
 from aioslsk.errors import (
     AioSlskError,
     ClientStoppedError,
@@ -220,6 +220,37 @@ class TestDownload:
         assert snapshot.state is TransferState.COMPLETE  # type: ignore[attr-defined]
         assert digest(world.target.read_bytes()) == digest(DATA)
         assert [offer.offset for offer in alice.offers] == [0, 120_000]
+
+    async def test_two_files_with_one_name_at_the_same_time(self, world: World):
+        """v1 let the second one write into the file of the first"""
+        other = FILE.replace('Album', 'Live')
+        alice = await world.uploader(cut_at=120_000)
+        alice.files[other] = DATA[::-1]
+        bob = await world.start('bob')
+
+        first, second = await asyncio.gather(
+            bob.transfers.download('alice', FILE), bob.transfers.download('alice', other)
+        )
+        snapshots = [await finished(transfer.wait()) for transfer in (first, second)]
+
+        paths = [snapshot.local_path for snapshot in snapshots]  # type: ignore[attr-defined]
+        assert [digest(path.read_bytes()) for path in paths] == [digest(DATA), digest(DATA[::-1])]
+        assert {path.name for path in paths} == {'01 - Track.flac', '01 - Track (1).flac'}
+
+    async def test_a_file_that_is_there_is_replaced(self, world: World):
+        await world.uploader()
+        world.target.parent.mkdir()
+        world.target.write_bytes(b'an older one')
+        config = world.config('bob')
+        download = replace(config.transfers.download, on_exists=OnExists.OVERWRITE)
+        bob = StrictClient(replace(config, transfers=replace(config.transfers, download=download)))
+        world.clients.append(bob)
+        await bob.start()
+
+        snapshot = await finished((await bob.transfers.download('alice', FILE)).wait())
+
+        assert snapshot.local_path == world.target  # type: ignore[attr-defined]
+        assert digest(world.target.read_bytes()) == digest(DATA)
 
     async def test_a_restart_downloads_the_file_again(self, world: World):
         alice = await world.uploader()

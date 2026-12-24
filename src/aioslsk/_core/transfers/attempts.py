@@ -610,11 +610,40 @@ class AttemptRunner:
         except OSError as exc:
             return _local_failure(exc, progressed=False)
 
+        outcome: AttemptOutcome | None = None
+        refused: OSError | None = None
+        try:
+            outcome = await self._receive_into(attempt, file, writer)
+
+        finally:
+            refused = await run_to_completion(self._close_partial(record, writer))
+
+        if refused is not None:
+            return _local_failure(refused, progressed=False)
+
+        if outcome is not None:
+            return outcome
+
+        try:
+            await self._hooks.finalise(record)
+        except OSError as exc:
+            return _local_failure(exc, progressed=attempt.moved > 0)
+
+        return AttemptOutcome.completed()
+
+    async def _receive_into(
+        self, attempt: TransferAttempt, file: FileConnection, writer: PartialWriter
+    ) -> AttemptOutcome | None:
+        """Receive what is missing
+
+        :return: why it is not all there, ``None`` when it is
+        """
+        record = attempt.transfer
         try:
             # The identity of the partial data is on disk before a byte is
             # written to it
             self.own(attempt)
-            self._service.set_partial(record, writer.incomplete_path, size, writer.offset)
+            self._service.set_partial(record, writer.incomplete_path, attempt.size, writer.offset)
             await self._service.save_durable(record)
 
             try:
@@ -624,7 +653,7 @@ class AttemptRunner:
 
             self.transferring(attempt)
             try:
-                await file.receive_into(writer, size - writer.offset, lambda count: self.moved(attempt, count))
+                await file.receive_into(writer, attempt.size - writer.offset, lambda count: self.moved(attempt, count))
                 await writer.flush()
             except ConnectionLost as exc:
                 return AttemptOutcome.failed(TransferFailure.INTERRUPTED, str(exc), progressed=attempt.moved > 0)
@@ -632,15 +661,30 @@ class AttemptRunner:
         except OSError as exc:
             return _local_failure(exc, progressed=attempt.moved > 0)
 
-        finally:
-            await run_to_completion(_close(writer))
+        return None
+
+    async def _close_partial(self, record: TransferRecord, writer: PartialWriter) -> OSError | None:
+        """Close the partial data
+
+        :return: why what was written may not be there, and then the transfer
+            has as much as the storage says
+        """
+        refused = await _close(writer)
+        if refused is None:
+            return None
 
         try:
-            await self._hooks.finalise(record)
-        except OSError as exc:
-            return _local_failure(exc, progressed=attempt.moved > 0)
+            stored = await self._storage.stored_size(self._service.snapshot(record))
 
-        return AttemptOutcome.completed()
+        except OSError:
+            stored = 0
+
+        partial_size = record.data.partial_size
+        if partial_size is not None and not record.removed:
+            received = min(stored, record.activity.bytes_transferred)
+            self._service.set_partial(record, record.data.incomplete_path, partial_size, received)
+
+        return refused
 
     async def _open(self, record: TransferRecord, size: int) -> PartialWriter:
         """Open the partial data, allowing it to continue only when the stored
@@ -657,11 +701,15 @@ class AttemptRunner:
         return writer
 
 
-async def _close(writer: PartialWriter) -> None:
+async def _close(writer: PartialWriter) -> OSError | None:
     try:
         await writer.close()
-    except OSError:
-        logger.exception("the partial data could not be closed")
+
+    except OSError as exc:
+        logger.warning("the partial data could not be closed : %s", exc)
+        return exc
+
+    return None
 
 
 def _local_failure(exc: OSError, *, progressed: bool) -> AttemptOutcome:

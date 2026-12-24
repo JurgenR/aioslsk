@@ -84,10 +84,7 @@ class _Writer:
             while written < len(view):
                 written += ops.write(fd, view[written : written + WRITE_SIZE])
         except BaseException:
-            try:
-                ops.truncate(fd, self.position)
-            except OSError:
-                logger.warning("could not cut %s back to %d bytes", self.incomplete_path, self.position)
+            self._cut(fd, self.position)
             raise
 
         self.position += len(data)
@@ -116,12 +113,30 @@ class _Writer:
         await self._storage._io(self._close, fd)
 
     def _close(self, fd: int) -> None:
-        """Synced, so that what stops here is not lost with the power"""
+        """Synced, so that what stops here is not lost with the power
+
+        Some disks tell only now that they refuse what was written, and they
+        tell it once. Nobody knows which bytes are there then, so what this
+        writer added is cut off again
+        """
         ops = self._storage._ops
         try:
-            ops.fsync(fd)
+            try:
+                ops.fsync(fd)
+
+            except OSError:
+                self._cut(fd, self.offset)
+                raise
+
         finally:
             ops.close(fd)
+
+    def _cut(self, fd: int, size: int) -> None:
+        try:
+            self._storage._ops.truncate(fd, size)
+
+        except OSError:
+            logger.warning("could not cut %s back to %d bytes", self.incomplete_path, size)
 
 
 class FileSystemDownloadStorage:
@@ -525,20 +540,26 @@ class FileSystemDownloadStorage:
                     continue
 
                 for entry in entries:
-                    if not entry.is_file(follow_symlinks=False):
-                        continue
-
                     match = next((m for pattern in patterns if (m := pattern.match(entry.name))), None)
                     if match is not None:
                         if TransferId(int(match.group(1))) not in live:
-                            logger.info("removing %s, its download is over", entry.path)
-                            self._remove(Path(entry.path))
+                            self._remove_leftover(entry)
 
                     elif patterns[0] is self._partial and self._foreign.match(entry.name):
                         foreign += 1
 
         if foreign:
             logger.info("%d files in the download folders belong to another installation, they are left alone", foreign)
+
+    def _remove_leftover(self, entry: os.DirEntry[str]) -> None:
+        try:
+            if entry.is_file(follow_symlinks=False):
+                logger.info("removing %s, its download is over", entry.path)
+                self._remove(Path(entry.path))
+
+        except OSError as exc:
+            # The next start tries again
+            logger.warning("cannot remove %s : %s", entry.path, exc)
 
 
 def _record_or_none(data: str) -> FinalisationRecord | None:

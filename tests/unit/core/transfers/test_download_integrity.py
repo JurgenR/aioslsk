@@ -343,6 +343,38 @@ class TestFaults:
         assert outcome.kind is OutcomeKind.COMPLETED
         assert digest(w.target.read_bytes()) == digest(DATA)
 
+    @pytest.mark.parametrize('first', [0, 2000])
+    async def test_a_disk_that_tells_at_the_end_that_it_refused_the_bytes(self, w: World, first: int):
+        """It tells that once: a later sync of the same file goes well"""
+        record = await w.service.add_download('alice', FILE)
+        if first:
+            await w.run(record, DATA, send=first)
+            requeue(w, record)
+
+        w.ops.fail('fsync', OSError(errno.ENOSPC, 'no space left'))
+        _, outcome = await w.run(record, DATA)
+
+        assert (outcome.kind, outcome.failure) == (OutcomeKind.FAILED, TransferFailure.INSUFFICIENT_SPACE)
+        assert record.data.finalisation is None and not w.target.exists()
+        assert record.data.incomplete_path is not None
+        assert record.data.incomplete_path.read_bytes() == DATA[:first]
+        assert record.activity.bytes_transferred == first
+
+        requeue(w, record)
+        offset, outcome = await w.run(record, DATA)
+
+        assert (offset, outcome.kind) == (first, OutcomeKind.COMPLETED)
+        assert digest(w.target.read_bytes()) == digest(DATA)
+
+    async def test_the_same_when_the_connection_was_cut(self, w: World):
+        record = await w.service.add_download('alice', FILE)
+        w.ops.fail('fsync', OSError(errno.EIO, 'input/output error'))
+
+        _, outcome = await w.run(record, DATA, send=2000)
+
+        assert (outcome.kind, outcome.failure) == (OutcomeKind.FAILED, TransferFailure.LOCAL_IO_ERROR)
+        assert record.activity.bytes_transferred == 0
+
     @pytest.mark.skipif(sys.platform == 'win32', reason="Windows does not delete a file that is open")
     async def test_a_partial_file_that_was_deleted_during_the_download(self, w: World):
         record = await w.service.add_download('alice', FILE)

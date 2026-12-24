@@ -88,7 +88,12 @@ class PartialWriter(Protocol):
         """The last byte was written: hand over what is still in a buffer"""
 
     async def close(self) -> None:
-        """Flush and release, also after a failure"""
+        """Flush and release, also after a failure
+
+        :raise OSError: what was written may not be there. A download does not
+            complete with it, and goes on with as much as
+            :meth:`DownloadStorage.stored_size` tells
+        """
 
 
 class FinalisationLog(Protocol):
