@@ -488,7 +488,13 @@ class Finaliser:
 
     def _create_placeholder(self, candidate: Path) -> list[int] | None:
         self._ops.create_placeholder(candidate)
-        return self._ops.identity(candidate)
+        try:
+            return self._ops.identity(candidate)
+
+        except OSError:
+            # It was made just now, and nothing tells that it is ours
+            self._ops.unlink(candidate)
+            raise
 
     async def _place(
         self,

@@ -27,6 +27,7 @@ from aioslsk._core.transfers.upload_rules import DefaultUploadPolicy
 from aioslsk._core.transfers.uploads import CLOSE_TIMEOUT, REPLY_TIMEOUT
 from aioslsk._model.config import Config, Credentials, DownloadConfig, SharesConfig, TransferConfig, UsersConfig
 from aioslsk._model.enums import (
+    AttemptStep,
     BlockFlag,
     QueueWait,
     RejectReason,
@@ -40,6 +41,8 @@ from aioslsk._model.events import Event
 from aioslsk._model.hooks import Allow, Reject, UploadRequest
 from aioslsk._model.users import UserSnapshot
 from aioslsk._transport.connection import FileConnection
+from aioslsk._transport.connector import IncomingPeer
+from aioslsk._transport.constants import DISCONNECT_TIMEOUT, TRANSFER_TIMEOUT
 from aioslsk._transport.requests import RequestRegistry
 from aioslsk._transport.types import PeerKind
 from aioslsk._util.clock import ManualClock
@@ -123,6 +126,22 @@ class Connector:
         self.ends.append(theirs)
         self.made.append(file_connection(ours, self.clock))
         return self.made[-1]
+
+
+async def is_stalled(connection: FileConnection) -> None:
+    """Wait until the system takes nothing more of us"""
+    transport = connection._writer.transport
+    sizes: list[int] = []
+
+    def stands_still() -> bool:
+        size = transport.get_write_buffer_size() if connection._writer._protocol._paused else 0  # type: ignore[attr-defined]
+        if not size or sizes[-1:] != [size]:
+            sizes.clear()
+
+        sizes.append(size)
+        return len(sizes) > 500
+
+    await eventually(stands_still)
 
 
 class Setup:
@@ -269,6 +288,69 @@ class TestSending:
         await s.waits(record)
         assert s.controller.attempts.uploads == 0
         assert s.refusals() == []
+
+    async def test_a_user_who_does_not_say_where_to_start(self, s: Setup, clock: ManualClock):
+        s.share()
+        record = await s.upload()
+        end = await s.connected()
+        await end.reader.readexactly(4)
+        await eventually(lambda: record.activity.step is AttemptStep.EXCHANGING_OFFSET)
+        await let_the_loop_run()
+
+        await clock.advance(TRANSFER_TIMEOUT)
+
+        await s.waits(record)
+        assert await end.reader.read() == b''
+        assert s.controller.attempts.uploads == 0
+
+    async def test_a_user_who_stops_reading(self, s: Setup, clock: ManualClock):
+        s.share(data=DATA * 2000)
+        record = await s.upload()
+        end = await s.connected()
+        end.writer.write(struct.pack('<Q', 0))
+        await end.reader.readexactly(100)
+        [connection] = s.connector.made
+        await is_stalled(connection)
+        await clock.advance(TRANSFER_TIMEOUT / 2)
+        assert record.state is S.TRANSFERRING
+
+        # In steps: the system can still take a little, and then the wait
+        # begins again
+        started = clock.monotonic()
+        while record.state is S.TRANSFERRING:
+            assert clock.monotonic() - started < 3 * TRANSFER_TIMEOUT
+            await clock.advance(DISCONNECT_TIMEOUT / 2)
+            await let_the_loop_run()
+
+        await s.waits(record)
+        assert s.controller.attempts.uploads == 0
+
+    async def test_a_download_from_the_user_with_the_same_ticket(self, s: Setup):
+        """The ticket of an upload is ours and that of a download is theirs"""
+        s.share()
+        record = await s.upload()
+        end = await s.connected()
+        [ticket] = struct.unpack('<I', await end.reader.readexactly(4))
+        download = await s.service.add_download('alice', SONG)
+
+        s.controller.peer_offered(download, ticket, 3, FakePeerConnection())  # type: ignore[arg-type]
+        await eventually(lambda: download.activity.step is AttemptStep.AWAITING_CONNECTION)
+        async with socket_pair() as (ours, theirs):
+            connection = file_connection(ours, s.clock)
+            s.controller.attempts.accept_file_connection(
+                IncomingPeer('alice', PeerKind.FILE, connection, 0, indirect=False)
+            )
+            theirs.writer.write(struct.pack('<I', ticket))
+            assert await theirs.reader.readexactly(8) == bytes(8)
+            assert download.state is S.TRANSFERRING
+            theirs.writer.close()
+            await eventually(lambda: download.state is S.QUEUED)
+
+        assert record.activity.step is AttemptStep.EXCHANGING_OFFSET
+        end.writer.write(struct.pack('<Q', 0))
+        assert await end.reader.readexactly(len(DATA)) == DATA
+        end.writer.close()
+        await eventually(lambda: record.state is S.COMPLETE)
 
     @pytest.mark.parametrize('size', [len(DATA) - 1, len(DATA) + 1])
     async def test_a_file_that_changes_after_the_offer_is_not_sent(self, s: Setup, size: int):
@@ -423,17 +505,7 @@ class TestPermission:
         # They stop reading, until the system takes nothing more of us
         [connection] = s.connector.made
         transport = connection._writer.transport
-        sizes: list[int] = []
-
-        def is_stalled() -> bool:
-            size = transport.get_write_buffer_size() if connection._writer._protocol._paused else 0
-            if not size or sizes[-1:] != [size]:
-                sizes.clear()
-
-            sizes.append(size)
-            return len(sizes) > 500
-
-        await eventually(is_stalled)
+        await is_stalled(connection)
         s.users.blocked['alice'] = BlockFlag.UPLOADS
 
         base = Config(Credentials('me', 'x'), data_dir=s.root)
@@ -485,6 +557,31 @@ class TestTheAnswerToAnOffer:
 
         await s.waits(record)
         assert len(s.requests) == 0
+
+    async def test_an_answer_that_comes_late(self, s: Setup):
+        """It is not taken for the answer to the next offer"""
+        s.share()
+        s.peers.answer = None
+        record = await s.upload()
+        await eventually(lambda: s.offers() == 1)
+        await let_the_loop_run()
+        await s.clock.advance(REPLY_TIMEOUT)
+        await s.waits(record)
+        assert record.data.retry.next_attempt_at is not None
+        await s.clock.advance(record.data.retry.next_attempt_at.timestamp() - s.clock.time())
+        await eventually(lambda: s.offers() == 2)
+        await let_the_loop_run()
+        first, second = [message.ticket for _, message in s.peers.of(m.PeerTransferRequest.Request)]
+        assert first != second
+
+        alice = FakeConnection(Channel.PEER, 'alice')
+        s.requests.resolve(m.PeerTransferReply.Request(first, True), alice)  # type: ignore[arg-type]
+        await let_the_loop_run()
+        assert s.connector.ends == []
+
+        s.requests.resolve(m.PeerTransferReply.Request(second, True), alice)  # type: ignore[arg-type]
+        assert await s.take() == DATA
+        await eventually(lambda: record.state is S.COMPLETE)
 
 
 class TestAsking:

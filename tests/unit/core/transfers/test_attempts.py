@@ -23,6 +23,7 @@ from aioslsk._model.enums import AttemptStep, TransferFailure, TransferState
 from aioslsk._model.transfers import FailureInfo, RetryInfo
 from aioslsk._transport.connection import FileConnection
 from aioslsk._transport.connector import IncomingPeer
+from aioslsk._transport.constants import TRANSFER_TIMEOUT
 from aioslsk._transport.limits import RateLimits
 from aioslsk._transport.types import PeerKind
 from aioslsk._util.clock import ManualClock
@@ -280,6 +281,28 @@ class TestFailures:
 
         assert world.outcome.failure is TransferFailure.CONNECTION_FAILED
         assert not world.outcome.progressed
+        assert len(world.registry) == 0
+
+    async def test_the_peer_stops_sending(self, world: World):
+        record = await world.download()
+        world.start(record)
+        async with socket_pair() as (ours, theirs):
+            world.offer(ours)
+            uploader = Uploader(theirs)
+            await uploader.send_ticket()
+            await uploader.read_offset()
+            await uploader.send(DATA[:100])
+            await eventually(lambda: record.activity.bytes_transferred == 100)
+            await let_the_loop_run()
+            await world.clock.advance(TRANSFER_TIMEOUT - 1)
+            assert not world.ended
+
+            await world.clock.advance(1)
+            await eventually(lambda: world.ended)
+            assert await uploader.is_closed_by_us()
+
+        assert world.outcome.failure is TransferFailure.INTERRUPTED
+        assert world.outcome.progressed
         assert len(world.registry) == 0
 
     async def test_the_peer_drops_the_connection_in_the_file(self, world: World):
@@ -572,6 +595,35 @@ class TestFileConnections:
             await uploader.send_ticket()
 
             assert await uploader.is_closed_by_us()
+
+    async def test_one_of_an_earlier_try_is_not_used_by_the_next(self, world: World):
+        """The peer offers the file again when it did not get through, and its
+        first connection comes after all
+        """
+        record = await world.download()
+        world.start(record)
+        await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+        await world.clock.advance(FILE_CONNECTION_TIMEOUT)
+        await eventually(lambda: world.ended)
+        world.ended.clear()
+        world.service.move(record, S.QUEUED)
+        world.start(record, ticket=TICKET + 1)
+        await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+
+        async with socket_pair() as (a_ours, a_theirs), socket_pair() as (b_ours, b_theirs):
+            world.offer(a_ours)
+            late = Uploader(a_theirs)
+            await late.send_ticket()
+            assert await late.is_closed_by_us()
+
+            world.offer(b_ours)
+            uploader = Uploader(b_theirs)
+            await uploader.send_ticket(TICKET + 1)
+            await uploader.read_offset()
+            await uploader.send(DATA)
+            await eventually(lambda: world.ended)
+
+        assert world.outcome.kind is OutcomeKind.COMPLETED
 
     async def test_a_second_one_for_the_same_ticket_is_closed(self, world: World):
         record = await world.download()

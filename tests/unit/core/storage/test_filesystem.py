@@ -440,6 +440,17 @@ class TestCleanup:
 
         assert {p.name for p in s.incomplete.iterdir()} == {f'{INSTALL}-2-b.flac'}
 
+    async def test_a_file_that_cannot_be_removed_does_not_stop_the_others(
+        self, s: Setup, caplog: pytest.LogCaptureFixture
+    ):
+        self.make(s.incomplete, f'{INSTALL}-1-a.flac', f'{INSTALL}-2-b.flac')
+        s.ops.fail('unlink', PermissionError(errno.EACCES, 'denied'))
+
+        await s.storage.cleanup(set(), [])
+
+        assert len(list(s.incomplete.iterdir())) == 1
+        assert "cannot remove" in caplog.text
+
     async def test_the_files_of_another_installation_are_left_alone(self, s: Setup, caplog: pytest.LogCaptureFixture):
         self.make(s.incomplete, 'zzz999-1-a.flac', 'zzz999-2-b.flac', f'{INSTALL}-1-mine.flac')
 

@@ -423,6 +423,69 @@ class TestRecover:
         assert record.data.finalisation is None
         assert s.store.durable[-1].state is S.COMPLETE
 
+    async def cut_short(self, s: Setup, state: TransferState) -> TransferRecord:
+        """The file got its name, which was not stored"""
+        record = await s.download()
+        s.ops.fail('fsync_dir', OSError(errno.EIO, 'sync'))
+        with pytest.raises(OSError, match='sync'):
+            await s.controller.finalise(record)
+
+        s.controller._move(record, state)
+        return record
+
+    @pytest.mark.parametrize('operation', ['stamp', 'identity', 'fsync_dir'])
+    async def test_a_disk_that_fails_does_not_stop_the_start(self, s: Setup, operation: str):
+        """Only this download is failed, and it can go on where it was"""
+        record = await self.cut_short(s, S.QUEUED)
+        other = await s.service.add_download('bob', REMOTE)
+        s.ops.fail(operation, OSError(errno.EIO, 'the disk'), times=5)
+
+        await s.controller.start()
+
+        assert (record.state, other.state) == (S.FAILED, S.QUEUED)
+        assert record.data.failure is not None
+        assert record.data.failure.reason is TransferFailure.LOCAL_IO_ERROR
+        assert record.data.finalisation is not None
+        assert s.store.durable[-1].finalisation == record.data.finalisation
+
+        s.ops.faults.clear()
+        await s.controller.resume(record)
+
+        assert (record.state, record.data.local_path) == (S.COMPLETE, s.target)
+        assert s.target.read_bytes() == DATA
+        await s.controller.stop()
+
+    async def test_a_download_that_is_paused_stays_so_when_the_disk_fails(self, s: Setup):
+        record = await self.cut_short(s, S.PAUSED)
+        s.ops.fail('stat_size', OSError(errno.EIO, 'the disk'))
+
+        await s.controller.start()
+
+        assert record.state is S.PAUSED and record.data.finalisation is not None
+        await s.controller.stop()
+
+    async def test_a_resume_on_a_disk_that_fails_can_be_done_again(self, s: Setup):
+        """It says so, and does not download a file that is there already"""
+        record = await self.cut_short(s, S.PAUSED)
+        s.ops.fail('stat_size', OSError(errno.EIO, 'the disk'))
+
+        with pytest.raises(InvalidTransition, match='the disk'):
+            await s.controller.resume(record)
+
+        assert record.state is S.FAILED and record.data.finalisation is not None
+        await s.controller.resume(record)
+        assert (record.state, record.data.local_path) == (S.COMPLETE, s.target)
+
+    async def test_partial_data_that_cannot_be_looked_at_is_left_to_the_next_try(self, s: Setup):
+        record = await s.download(S.QUEUED)
+        s.ops.fail('stat_size', OSError(errno.EIO, 'the disk'))
+
+        await s.controller.start()
+
+        assert record.state is S.QUEUED and record.data.incomplete_path is not None
+        assert record.data.incomplete_path.read_bytes() == DATA
+        await s.controller.stop()
+
     async def test_a_record_that_cannot_be_read_fails_the_transfer_and_deletes_nothing(self, s: Setup):
         record = await s.download(S.QUEUED)
         record.data.finalisation = '{broken'
