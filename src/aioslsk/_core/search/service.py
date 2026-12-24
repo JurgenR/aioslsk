@@ -198,6 +198,11 @@ class SearchService:
         finally:
             search.reading -= 1
 
+        # Fewer can be kept by now
+        if search.active and len(search.results) >= self._config().max_kept_results:
+            search.dropped += 1
+            return
+
         self._add(search, username, message, files, locked)
 
     def _add(

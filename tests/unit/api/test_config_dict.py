@@ -7,8 +7,9 @@ from __future__ import annotations
 import dataclasses
 from datetime import timedelta
 import json
+import math
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -36,6 +37,7 @@ from aioslsk.config import (
     UsersConfig,
     WishlistEntry,
 )
+from aioslsk._model.plain import from_plain
 
 CREDENTIALS = {'username': 'alice', 'password': 's3cret'}
 
@@ -125,7 +127,7 @@ def test_the_full_configuration_has_no_defaults(tmp_path: Path):
 def test_a_configuration_comes_back_from_json_as_it_was(make: Any, tmp_path: Path):
     config = make(tmp_path)
 
-    assert Config.from_dict(json.loads(json.dumps(config.to_dict()))) == config
+    assert Config.from_dict(json.loads(json.dumps(config.to_dict(), allow_nan=False))) == config
     assert Config.from_dict(config.to_dict()) == config
 
 
@@ -205,3 +207,34 @@ def test_paths_can_be_pathlib(tmp_path: Path):
     config = Config.from_dict({'credentials': CREDENTIALS, 'data_dir': tmp_path})
 
     assert config.data_dir == tmp_path
+
+
+@pytest.mark.parametrize('value', [math.nan, math.inf, -math.inf, 10**400])
+@pytest.mark.parametrize(
+    ('path', 'error'),
+    [
+        ('network.reconnect.initial_delay', r'^network\.reconnect : initial_delay must be a number'),
+        ('network.reconnect.max_delay', r'^network\.reconnect : max_delay must be a number'),
+        ('transfers.progress_interval', r'^transfers : progress_interval must be a number'),
+    ],
+)
+def test_a_number_that_json_does_not_have(value: float, path: str, error: str):
+    values: dict[str, Any] = {'credentials': {'username': 'me', 'password': 'secret'}}
+    *sections, last = path.split('.')
+    inside = values
+    for section in sections:
+        inside = inside.setdefault(section, {})
+
+    inside[last] = value
+
+    with pytest.raises(ValueError, match=error):
+        Config.from_dict(values)
+
+
+@pytest.mark.parametrize('hint', [complex, int | complex, list[int], Literal['a'], Any])
+def test_an_annotation_that_is_not_known(hint: Any):
+    """A setting of another kind is not let through unchecked"""
+    kind = dataclasses.make_dataclass('Kind', [('field', hint)])
+
+    with pytest.raises(TypeError, match='field has an annotation'):
+        from_plain(kind, {'field': 'x'})

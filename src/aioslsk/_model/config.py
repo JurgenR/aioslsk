@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
+import math
 import os
 from pathlib import Path
 import string
@@ -58,6 +59,18 @@ DEFAULT_EXCLUDED_NAMES: tuple[str, ...] = ('Thumbs.db', 'desktop.ini')
 LAYOUT_FIELDS: frozenset[str] = frozenset({'username', 'parent', 'path'})
 
 
+def _check_finite(name: str, value: float) -> None:
+    """Also one that is not a number: no comparison finds that"""
+    try:
+        finite = math.isfinite(value)
+
+    except OverflowError:
+        finite = False
+
+    if not finite:
+        raise ValueError(f"{name} must be a number that is not infinite")
+
+
 def _check_port(name: str, port: int | None) -> None:
     if port is not None and not 0 <= port <= MAX_PORT:
         raise ValueError(f"{name} must be between 0 and {MAX_PORT}, got {port}")
@@ -99,6 +112,8 @@ class Reconnect:
     """Seconds between attempts, at most"""
 
     def __post_init__(self) -> None:
+        _check_finite('initial_delay', self.initial_delay)
+        _check_finite('max_delay', self.max_delay)
         if self.initial_delay <= 0:
             raise ValueError(f"initial_delay must be above 0, got {self.initial_delay}")
         if self.max_delay < self.initial_delay:
@@ -244,6 +259,7 @@ class TransferConfig:
     max_queued_bytes_per_user: int | None = None
 
     def __post_init__(self) -> None:
+        _check_finite('progress_interval', self.progress_interval)
         if self.upload_slots < 0:
             raise ValueError(f"upload_slots cannot be negative, got {self.upload_slots}")
 

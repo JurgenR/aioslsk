@@ -159,8 +159,6 @@ class StoredShare:
     """When the last scan got to the end of it"""
     scanned_with: str | None = None
     """The rules that it was scanned with"""
-    mount: str | None = None
-    """Where the disk was mounted that its files were found on"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,9 +320,7 @@ class SharesIndex:
 
     async def shares(self) -> tuple[StoredShare, ...]:
         def read(connection: sqlite3.Connection) -> tuple[StoredShare, ...]:
-            rows = connection.execute(
-                "SELECT id, path, default_name, scanned_at, scanned_with, mount FROM shares ORDER BY id"
-            )
+            rows = connection.execute("SELECT id, path, default_name, scanned_at, scanned_with FROM shares ORDER BY id")
             return tuple(StoredShare(*row) for row in rows)
 
         return await self._read(read)
@@ -339,8 +335,19 @@ class SharesIndex:
 
         await self._write(store)
 
+    async def mount(self, share_id: int) -> str | None:
+        """Where the disk was mounted that the files of a share were found on"""
+
+        def read(connection: sqlite3.Connection) -> str | None:
+            row = connection.execute("SELECT mount FROM shares WHERE id = ?", (share_id,)).fetchone()
+            return None if row is None or row[0] is None else str(row[0])
+
+        return await self._read(read)
+
     async def set_mount(self, share_id: int, mount: str | None) -> None:
-        """Remember where the disk is mounted that a share is on"""
+        """Remember where the disk is mounted that a share is on, ``None`` to
+        forget it
+        """
 
         def store(connection: sqlite3.Connection) -> None:
             connection.execute("UPDATE shares SET mount = ? WHERE id = ?", (mount, share_id))

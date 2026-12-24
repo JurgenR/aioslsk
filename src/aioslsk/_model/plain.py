@@ -20,6 +20,7 @@ __all__ = ['from_plain', 'to_plain']
 
 T = TypeVar('T')
 
+SCALARS: tuple[type, ...] = (bool, int, float, str, bytes, timedelta)
 UNIONS: tuple[object, ...] = (types.UnionType, typing.Union)
 
 
@@ -100,7 +101,7 @@ def _build(hint: Any, value: object, path: str) -> object:
         item_hint = typing.get_args(hint)[0]
         return origin(_build(item_hint, item, f"{path}[{index}]") for index, item in enumerate(value))
 
-    if origin is not None and issubclass(origin, Mapping):
+    if isinstance(origin, type) and issubclass(origin, Mapping):
         if not isinstance(value, Mapping):
             raise _wrong(path, "an object")
 
@@ -109,6 +110,9 @@ def _build(hint: Any, value: object, path: str) -> object:
 
     if dataclasses.is_dataclass(hint):
         return from_plain(typing.cast(type, hint), value, path)
+
+    if origin is not None or not isinstance(hint, type):
+        raise _unsupported(path, hint)
 
     if issubclass(hint, enum.Flag):
         return _build_flag(hint, value, path)
@@ -131,6 +135,9 @@ def _build_union(hints: tuple[Any, ...], value: object, path: str) -> object:
 
     # The one annotation with more than one type is that of a path
     if len(others) > 1:
+        if str not in others:
+            raise _unsupported(path, hints)
+
         return value if isinstance(value, os.PathLike) else _build(str, value, path)
 
     return _build(others[0], value, path)
@@ -155,6 +162,9 @@ def _build_flag(cls: type[enum.Flag], value: object, path: str) -> enum.Flag:
 def _build_scalar(hint: Any, value: object, path: str) -> object:
     # A bool is an int for Python, a setting that is a number is not on or off
     is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if hint not in SCALARS:
+        raise _unsupported(path, hint)
+
     if hint is timedelta:
         if not isinstance(value, (int, float)) or not is_number:
             raise _wrong(path, "a number of seconds")
@@ -198,3 +208,7 @@ def _join(path: str, name: str) -> str:
 
 def _wrong(path: str, expected: str) -> ValueError:
     return ValueError(f"{path or 'the value'} has to be {expected}")
+
+
+def _unsupported(path: str, hint: object) -> TypeError:
+    return TypeError(f"{path} has an annotation that is not supported : {hint}")

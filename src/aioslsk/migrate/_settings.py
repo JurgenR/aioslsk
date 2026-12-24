@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection, Iterator, Mapping
 import enum
 import os
-from typing import Any
+from typing import Any, TypeGuard
 
 from .._model.config import DEFAULT_RECONNECT_MAX_DELAY, Config
 from .._model.enums import BlockFlag
@@ -131,7 +131,7 @@ class _Conversion:
 
         for old, new in PORTS.items():
             if old in self._old:
-                self._set(new, None if self._old[old] == 0 else self._old[old])
+                self._set(new, None if _is_number(self._old[old]) and self._old[old] == 0 else self._old[old])
 
         self._reconnect()
         self._info()
@@ -159,7 +159,7 @@ class _Conversion:
 
     def _at_least(self, name: str, lowest: int) -> object:
         value = self._old[name]
-        if isinstance(value, (int, float)) and value < lowest:
+        if _is_number(value) and value < lowest:
             self.warn(f"{name} was {value}, it is {lowest} now because that is the lowest")
             return lowest
 
@@ -167,11 +167,14 @@ class _Conversion:
 
     def _list(self, name: str) -> list[Any]:
         """The items of a list or a set, a set in the order of its text"""
-        value = self._old.get(name, ())
-        if isinstance(value, (str, bytes, Mapping)) or not isinstance(value, Collection):
-            raise ValueError(f"{name} has to be a list")
+        return _items(self._old.get(name, ()), name)
 
-        return sorted(value, key=str) if isinstance(value, (set, frozenset)) else list(value)
+    def _flag(self, name: str, default: bool) -> bool:
+        value = self._old.get(name, default)
+        if not isinstance(value, bool):
+            raise ValueError(f"{name} has to be true or false")
+
+        return value
 
     def _names(self, name: str) -> list[Any]:
         """Names of users, rooms or interests, without the empty ones"""
@@ -191,7 +194,7 @@ class _Conversion:
             )
 
         delay = self._old.get('network.server.reconnect.timeout', DEFAULT_RECONNECT_TIMEOUT)
-        if isinstance(delay, (int, float)):
+        if _is_number(delay):
             if delay <= 0:
                 self.warn(
                     f"network.server.reconnect.timeout was {delay}, "
@@ -235,7 +238,7 @@ class _Conversion:
         halves: list[str] = []
         with_info: list[str] = []
         for name, value in old.items():
-            if not isinstance(value, int) or not 0 <= value <= BLOCK_ALL:
+            if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= BLOCK_ALL:
                 raise ValueError(f"users.blocked.{name} has to be a number from 0 to {BLOCK_ALL}")
 
             if not name:
@@ -260,7 +263,7 @@ class _Conversion:
 
     def _rooms(self) -> None:
         favorites = self._names('rooms.favorites')
-        auto_join = self._old.get('rooms.auto_join', True)
+        auto_join = self._flag('rooms.auto_join', True)
         self._set('rooms.auto_join', favorites if auto_join else [])
         if favorites and auto_join:
             self.warn(
@@ -274,7 +277,7 @@ class _Conversion:
                 "Version 1 did the opposite of this setting and joined them, put them in rooms.auto_join to keep that"
             )
 
-        invites = bool(self._old.get('rooms.private_room_invites', True))
+        invites = self._flag('rooms.private_room_invites', True)
         self.warn(
             "rooms.private_room_invites is not a setting any more, "
             f"call client.rooms.set_private_room_invites({invites}) after the client has started"
@@ -310,7 +313,7 @@ class _Conversion:
             directories[key] = {
                 'path': path,
                 'access': _plain(entry.get('share_mode', 'everyone')),
-                'users': list(entry.get('users') or ()),
+                'users': _items(entry.get('users', ()), f"{place}.users"),
             }
 
         self._set('shares.directories', list(directories.values()))
@@ -351,6 +354,19 @@ def _flatten(settings: object, prefix: str = '') -> Iterator[tuple[str, Any]]:
 
         else:
             yield name, _plain(value)
+
+
+def _items(value: object, name: str) -> list[Any]:
+    """The items of a list or a set, a set in the order of its text"""
+    if isinstance(value, (str, bytes, Mapping)) or not isinstance(value, Collection):
+        raise ValueError(f"{name} has to be a list")
+
+    return sorted(value, key=str) if isinstance(value, (set, frozenset)) else list(value)
+
+
+def _is_number(value: object) -> TypeGuard[int | float]:
+    """Not whether something is on or off, which is a number for Python"""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _plain(value: object) -> object:

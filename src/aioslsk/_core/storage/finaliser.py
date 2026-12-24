@@ -184,6 +184,10 @@ def existing_file(ops: FileOps, target: Path, size: int, own: Collection[list[in
     return next((path for number in sorted(numbers) if fits(path := numbered(target, number))), None)
 
 
+def _replaced(source: Path) -> OSError:
+    return OSError(errno.EIO, f"{source} is not the file that was received any more")
+
+
 def staging_name(install_id: str, transfer_id: int) -> str:
     return f".{install_id}-{transfer_id}.tmp"
 
@@ -284,7 +288,7 @@ class Finaliser:
                     source_stamp=stamp,
                 )
                 await log.store(record.dumps())
-                await self._io(self._copy, original, staging)
+                await self._io(self._copy, original, staging, stamp)
                 record.phase = Phase.STAGED
                 await log.store(record.dumps())
                 source = staging
@@ -314,10 +318,16 @@ class Finaliser:
 
         self._ops.fsync_path(original)
 
-    def _copy(self, original: Path, staging: Path) -> None:
-        """An old copy is not written over: it can have a second name by now"""
+    def _copy(self, original: Path, staging: Path, stamp: list[int] | None) -> None:
+        """An old copy is not written over: it can have a second name by now
+
+        :param stamp: of the file to copy
+        """
         self._remove(staging)
         self._ops.copy(original, staging)
+        if self._ops.stamp(original) != stamp:
+            self._remove(staging)
+            raise _replaced(original)
 
     def _going_on_at(self, record: FinalisationRecord, original: Path, size: int, target: Path) -> Path | None:
         """The target that a transaction goes on with. ``None`` when what the
@@ -478,13 +488,22 @@ class Finaliser:
         if self._ops.identity(path) == record.target_identity and self._ops.stat_size(path) == 0:
             self._ops.unlink(path)
 
-    def _expect_size(self, source: Path, size: int) -> None:
-        """The file that is going to get the name is the one that was
-        announced
+    def _look_at(self, source: Path, size: int) -> tuple[list[int] | None, list[int] | None]:
+        """The stamp and the identity of the file that is going to get the
+        name, which has the size that was announced
         """
         found = self._ops.stat_size(source)
         if found != size:
             raise OSError(errno.EIO, f"{source} has {found} bytes, {size} were announced")
+
+        return self._ops.stamp(source), self._ops.identity(source)
+
+    def _expect_version(self, source: Path, record: FinalisationRecord) -> None:
+        """The file is still the one that was recorded, and not another one
+        that was put there meanwhile
+        """
+        if self._ops.stamp(source) != record.version:
+            raise _replaced(source)
 
     def _create_placeholder(self, candidate: Path) -> list[int] | None:
         self._ops.create_placeholder(candidate)
@@ -510,8 +529,7 @@ class Finaliser:
         strategy = record.strategy if record is not None and record.phase is not Phase.COPYING else None
         strategy = strategy or self._strategy(on_exists)
         chosen: Path | None = None
-        await self._io(self._expect_size, source, size)
-        written = await self._io(self._ops.stamp, source)
+        written, identity = await self._io(self._look_at, source, size)
         if record is None:
             stamp = await self._io(self._ops.stamp, original)
             record = FinalisationRecord(
@@ -526,7 +544,7 @@ class Finaliser:
             )
 
         record.source_time = None if written is None else written[1]
-        record.source_identity = await self._io(self._ops.identity, source)
+        record.source_identity = identity
         if strategy is Strategy.LINK:
             chosen = await self._take_by_linking(source, target, record, log)
             if chosen is None:
@@ -570,7 +588,7 @@ class Finaliser:
 
             await self._store_target(record, candidate, log)
             try:
-                await self._io(self._ops.link, source, candidate)
+                await self._io(self._link, source, candidate, record)
 
             except FileExistsError:
                 number += 1  # taken since it was looked at
@@ -655,6 +673,10 @@ class Finaliser:
 
         raise FileExistsError(errno.EEXIST, f"no free name for {target}")
 
+    def _link(self, source: Path, candidate: Path, record: FinalisationRecord) -> None:
+        self._expect_version(source, record)
+        self._ops.link(source, candidate)
+
     def _move(
         self, move: Callable[[Path, Path], None], source: Path, candidate: Path, record: FinalisationRecord
     ) -> None:
@@ -663,6 +685,7 @@ class Finaliser:
         another program can have put its own there meanwhile
         """
         if not self._ops.moves_open_files:
+            self._expect_version(source, record)
             move(source, candidate)
             moved, version = self._ops.stamp(candidate), record.version
             ours = version is not None and moved is not None and moved[:2] == version[:2]
@@ -670,6 +693,8 @@ class Finaliser:
         else:
             fd = self._ops.open_read(source)
             try:
+                # After it was opened, so that what is open is that file too
+                self._expect_version(source, record)
                 move(source, candidate)
                 moved = self._ops.stamp(candidate)
                 ours = moved == self._ops.stamp_open(fd)

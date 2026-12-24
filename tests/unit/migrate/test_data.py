@@ -461,7 +461,7 @@ class TestShares:
         assert [(share.path, share.default_name, share.scanned_at) for share in shares] == [
             (str(world.music), '@@abcde', None)
         ]
-        assert shares[0].mount == mount_of(world.music)
+        assert world.ask(lambda database: SharesIndex(database).mount(shares[0].id)) == mount_of(world.music)
         file = files['Band\\Album\\song.flac']
         assert (file.size, file.modified) == (3, flac.stat().st_mtime_ns)
         attributes = decode_attributes(file.attributes)

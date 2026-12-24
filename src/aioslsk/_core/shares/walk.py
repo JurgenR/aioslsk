@@ -24,7 +24,7 @@ from ..._store.shares_index import ScannedFile
 from .exclude import Exclusions
 from .layout import SEPARATOR, remote_name
 
-__all__ = ['WalkedFolder', 'is_hidden', 'is_mounted', 'mount_of', 'name_key', 'walk']
+__all__ = ['WalkedFolder', 'is_hidden', 'is_unmounted', 'mount_of', 'name_key', 'walk']
 
 
 Identity = tuple[int, int]
@@ -139,11 +139,15 @@ def mount_of(directory: Path) -> str | None:
     return mount
 
 
-def is_mounted(mount: str) -> bool:
-    """Whether there is still a disk at a path that :func:`mount_of` gave. It
-    can be another one
+def is_unmounted(directory: Path, mount: str) -> bool:
+    """Whether the disk that a directory was on is gone, and what is there now
+    is what the disk covered
+
+    :param mount: what :func:`mount_of` gave before. Another disk can be
+        mounted there now, which is not noticed
     """
-    return os.path.ismount(mount)
+    # A link can lead to another place by now, which somebody chose
+    return not os.path.ismount(mount) and directory.resolve().is_relative_to(mount)
 
 
 class _Walker:
