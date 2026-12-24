@@ -25,6 +25,7 @@ from typing import Any, TypeVar
 import pytest
 
 from aioslsk._core.shares.metadata import EXTRACTOR_VERSION, decode_attributes, encode_attributes, mutagen_extractor
+from aioslsk._core.shares.layout import local_path, plan_layout
 from aioslsk._core.shares.walk import mount_of
 from aioslsk._model.enums import TransferDirection, TransferFailure, TransferState
 from aioslsk._store.db import Database
@@ -43,7 +44,7 @@ from aioslsk.config import (
 from aioslsk.errors import DataDirLockedError, StoreError
 from aioslsk.migrate import ImportReport, import_v1_data
 from aioslsk.migrate.__main__ import main
-from aioslsk.migrate import _caches
+from aioslsk.migrate import _caches, _data
 from aioslsk.migrate._caches import V1Direction, V1File, V1State, read_shares, read_transfers
 from tests.unit.migrate import v1_caches
 from tests.unit.migrate.v1_caches import (
@@ -75,6 +76,10 @@ def text(value: str) -> bytes:
 
 STATE = name('aioslsk.transfer.state', 'TransferState.State')
 GETATTR = name('builtins', 'getattr')
+
+
+class Crash(BaseException):
+    """The process is gone at this point"""
 
 
 class Evil:
@@ -531,13 +536,68 @@ class TestShares:
             assert 'it is not in the shared directory' in report.skipped[0]
 
     @pytest.mark.skipif(sys.platform == 'win32', reason="making links needs rights there")
-    def test_a_link_is_left_to_the_scan(self, world: World):
-        (world.root / 'secret').write_text('secret')
-        (world.music / 'link').symlink_to(world.root / 'secret')
+    @pytest.mark.parametrize('follow', [False, True])
+    def test_a_link(self, follow: bool, world: World):
+        """The same as a scan does with it"""
+        (world.root / 'other').write_text('x')
+        (world.music / 'link').symlink_to(world.root / 'other')
+        world.config = replace(world.config, shares=replace(world.config.shares, follow_symlinks=follow))
 
         report = world.shares(SharedDirectory(world.music, 'abcde', {'link': []}))
 
-        assert (report.files, len(report.skipped)) == (0, 1)
+        assert (report.files, len(report.skipped)) == ((1, 0) if follow else (0, 1))
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason="a backslash separates there")
+    def test_two_folders_with_one_name_for_others(self, world: World):
+        """Only one of them can be found by that name, the one of a scan"""
+        world.file('a\\b/one.mp3')
+        world.file('a_b/two.mp3')
+        world.file('c\\d')
+        world.file('c_d')
+
+        report = world.shares(
+            SharedDirectory(world.music, 'abcde', {'a\\b/one.mp3': [], 'a_b/two.mp3': [], 'c\\d': [], 'c_d': []})
+        )
+
+        files = world.index()[1]
+        assert sorted(files) == ['a_b\\two.mp3', 'c_d']
+        assert all(local_path(world.music, file).exists() for file in files.values())
+        assert report.files == 2
+        assert all('there is another one that others see as' in text for text in report.skipped)
+        assert len(report.skipped) == 2
+
+    def test_what_a_scan_does_not_share(self, world: World):
+        for name in ('Thumbs.db', 'inner/song', 'private/song', 'here'):
+            world.file(name)
+
+        directories = (
+            SharedDirectoryConfig(world.music, exclude=(world.music / 'private',)),
+            SharedDirectoryConfig(world.music / 'inner'),
+        )
+        world.config = replace(world.config, shares=SharesConfig(directories))
+        names = ('Thumbs.db', 'inner/song', 'private/song', 'here')
+
+        report = world.shares(SharedDirectory(world.music, 'abcde', {name: [] for name in names}))
+
+        assert list(world.index()[1]) == ['here']
+        assert ['shared itself' in text or 'excluded' in text or 'matches' in text for text in report.skipped] == [
+            True
+        ] * 3
+
+    def test_a_file_that_version_1_did_not_have(self, world: World):
+        """It is for the scan"""
+        world.file('here')
+        world.file('new')
+
+        assert world.shares(SharedDirectory(world.music, 'abcde', {'here': []})).files == 1
+
+    def test_not_every_file_is_named(self, monkeypatch: pytest.MonkeyPatch, world: World):
+        monkeypatch.setattr(_data, 'MAX_TOLD', 2)
+
+        report = world.shares(SharedDirectory(world.music, 'abcde', {name: [] for name in 'abcde'}))
+
+        assert len(report.skipped) == 3
+        assert report.skipped[-1] == f"share {world.music} : 3 more files that are not taken over"
 
     @pytest.mark.skipif(sys.platform == 'win32', reason="a backslash separates there")
     def test_a_name_that_others_see_in_another_way(self, world: World):
@@ -574,6 +634,12 @@ class TestShares:
         assert (report.shares, report.files, len(report.skipped)) == (1, 0, 1)
         assert world.index()[0][0].default_name == '@@abcde'
 
+        # When its disk is back
+        world.music.mkdir()
+        world.file('a')
+        assert world.shares(share, force=True).files == 1
+        assert world.index()[0][0].default_name == '@@abcde'
+
     def test_a_directory_that_is_not_in_the_configuration(self, world: World):
         other = world.root / 'other'
         other.mkdir()
@@ -595,6 +661,81 @@ class TestShares:
 
         assert [share.default_name for share in world.index()[0]] == ['@@abcde', None]
         assert (report.shares, len(report.skipped)) == (2, 1)
+
+    @pytest.mark.parametrize('alias', [None, 'Other', '@@inner'])
+    def test_a_share_in_another_one(self, alias: str | None, world: World):
+        """Its name begins with the name of the other one, except with an
+        alias
+        """
+        inner = world.music / 'Album'
+        inner.mkdir()
+        directories = (SharedDirectoryConfig(inner, alias=alias), SharedDirectoryConfig(world.music))
+        world.config = replace(world.config, shares=SharesConfig(directories))
+
+        report = world.shares(SharedDirectory(inner, 'inner', {}), SharedDirectory(world.music, 'outer', {}))
+
+        if alias is None:
+            assert len(report.skipped) == 1
+            assert repr('@@outer\\Album') in report.skipped[0]
+            assert "give it the alias '@@inner'" in report.skipped[0]
+
+        else:
+            assert report.skipped == ()
+
+    @pytest.mark.parametrize('first', [False, True])
+    def test_a_name_that_is_the_alias_of_another(self, first: bool, world: World):
+        """The client would not start with both"""
+        other = world.root / 'other'
+        other.mkdir()
+        directories = (SharedDirectoryConfig(world.music), SharedDirectoryConfig(other, alias='@@ABCDE'))
+        world.config = replace(world.config, shares=SharesConfig(directories[::-1] if first else directories))
+
+        report = world.shares(SharedDirectory(world.music, 'abcde', {}))
+
+        [share] = world.index()[0]
+        assert (share.default_name, len(report.skipped)) == (None, 1)
+        assert "'@@abcde' cannot be used" in report.skipped[0]
+        plan_layout(world.config.shares.directories, {}, None)
+
+    @pytest.mark.parametrize('stopped', ['add_share', 'set_default_names', 'store_files', 'set_mount', 'forget_rules'])
+    @pytest.mark.parametrize('after', [False, True])
+    def test_a_stop(self, stopped: str, after: bool, monkeypatch: pytest.MonkeyPatch, world: World):
+        """Doing it again gives the same as when it was not stopped"""
+        monkeypatch.setattr(_data, 'CHUNK', 1)
+        for name in 'abc':
+            world.file(f'{name}/{name}')
+
+        share = SharedDirectory(world.music, 'abcde', {f'{name}/{name}': [(1, 5), (2, 1)] for name in 'abc'})
+        call = getattr(SharesIndex, stopped)
+        times = 0
+
+        async def stop(self: SharesIndex, *args: Any) -> Any:
+            nonlocal times
+            times += 1
+            if stopped == 'store_files' and times < 2:
+                return await call(self, *args)
+
+            if after:
+                await call(self, *args)
+
+            raise Crash
+
+        with monkeypatch.context() as patch:
+            patch.setattr(SharesIndex, stopped, stop)
+            with pytest.raises(Crash):
+                world.shares(share)
+
+        [*unfinished] = world.index()[0]
+        if unfinished and not (stopped == 'forget_rules' and after):
+            # The client scans it, whatever the setting for that is
+            assert unfinished[0].scanned_with == _data.UNFINISHED
+
+        world.shares(share, force=True)
+
+        shares, files = world.index()
+        assert [(share.default_name, share.scanned_with) for share in shares] == [('@@abcde', None)]
+        assert sorted(files) == ['a\\a', 'b\\b', 'c\\c']
+        assert all(file.attributes for file in files.values())
 
     def test_an_application_with_its_own_attributes(self, world: World):
         """They would be replaced, which is not for the import to do"""
@@ -696,10 +837,10 @@ class TestTransfers:
         old = world.downloads / 'song.mp3'
         old.write_bytes(b'12345')
 
-        def replace_file(self: FileOps, source: Path, candidate: Path) -> None:
+        def move(self: FileOps, source: Path, candidate: Path) -> None:
             raise OSError(errno.EXDEV, "another disk")
 
-        monkeypatch.setattr(FileOps, 'replace', replace_file)
+        monkeypatch.setattr(FileOps, 'replace', move)
         row, report = world.one('QUEUED', filesize=10, local_path=old)
 
         assert row.incomplete_path is not None
@@ -716,11 +857,11 @@ class TestTransfers:
 
             raise OSError(errno.EACCES, "no")
 
-        def replace_file(self: FileOps, source: Path, candidate: Path) -> None:
+        def move(self: FileOps, source: Path, candidate: Path) -> None:
             raise OSError(errno.EXDEV, "another disk")
 
         if call == 'copy':
-            monkeypatch.setattr(FileOps, 'replace', replace_file)
+            monkeypatch.setattr(FileOps, 'replace', move)
 
         monkeypatch.setattr(FileOps, call, fail)
         row, report = world.one('QUEUED', filesize=10, local_path=old)
@@ -731,20 +872,153 @@ class TestTransfers:
         incomplete = world.downloads / '.incomplete'
         assert not incomplete.exists() or list(incomplete.iterdir()) == []
 
-    def test_a_stop_before_the_part_is_moved(self, monkeypatch: pytest.MonkeyPatch, world: World):
-        """The row has the old place then, where it can go on as well"""
+    @pytest.mark.parametrize('how', ['replace', 'copy'])
+    @pytest.mark.parametrize('crashed', ['before', 'during', 'after', 'stored', 'removed'])
+    def test_a_crash_while_the_part_is_moved(
+        self, how: str, crashed: str, monkeypatch: pytest.MonkeyPatch, world: World
+    ):
+        """The import is done again, and the download still has its part"""
+        old = world.downloads / 'song.mp3'
+        old.write_bytes(b'12345')
+        original, unlink, write_through = getattr(FileOps, how), FileOps.unlink, TransferStore.write_through
+
+        def another_disk(self: FileOps, source: Path, candidate: Path) -> None:
+            raise OSError(errno.EXDEV, "another disk")
+
+        def move(self: FileOps, source: Path, candidate: Path) -> None:
+            if crashed == 'during' and how == 'copy':
+                candidate.write_bytes(b'12')
+
+            if crashed in ('before', 'during'):
+                raise Crash
+
+            original(self, source, candidate)
+            if crashed == 'after':
+                raise Crash
+
+        async def store(self: TransferStore, row: StoredTransfer) -> None:
+            await write_through(self, row)
+            if crashed == 'stored' or (crashed == 'removed' and how == 'replace'):
+                raise Crash
+
+        def remove(self: FileOps, path: Path) -> None:
+            unlink(self, path)
+            raise Crash
+
+        if how == 'copy':
+            monkeypatch.setattr(FileOps, 'replace', another_disk)
+
+        transfer = Transfer('alice', REMOTE, 'QUEUED', filesize=10, local_path=old)
+        with monkeypatch.context() as patch:
+            patch.setattr(FileOps, how, move)
+            patch.setattr(FileOps, 'unlink', remove)
+            patch.setattr(TransferStore, 'write_through', store)
+            with pytest.raises(Crash):
+                world.transfers(transfer)
+
+        [row] = world.rows()
+        assert row.incomplete_path is not None
+        # Otherwise it has to be done again before the client starts
+        assert Path(row.incomplete_path).exists() is not (how == 'replace' and crashed == 'after')
+
+        report = world.transfers(transfer, force=True)
+
+        [row] = world.rows()
+        incomplete = world.downloads / '.incomplete'
+        assert row.incomplete_path is not None
+        assert (Path(row.incomplete_path).parent, row.partial_size) == (incomplete, 10)
+        assert [file.read_bytes() for file in incomplete.iterdir()] == [b'12345']
+        left = how == 'copy' and crashed == 'stored'
+        assert old.exists() is left
+        assert any(f'{old} can be an old copy' in text for text in report.skipped) is left
+
+    @pytest.mark.parametrize('how', ['replace', 'copy'])
+    def test_a_cancel_does_not_come_in_between(self, how: str, monkeypatch: pytest.MonkeyPatch, world: World):
+        """As control-C does it: the part is moved and that is stored, or
+        neither
+        """
+        for name in 'ab':
+            (world.downloads / name).write_bytes(b'12345')
+
+        move = getattr(FileOps, how)
+
+        def another_disk(self: FileOps, source: Path, candidate: Path) -> None:
+            raise OSError(errno.EXDEV, "another disk")
+
+        def cancelled(self: FileOps, source: Path, candidate: Path) -> None:
+            move(self, source, candidate)
+            for task in asyncio.all_tasks():
+                if task.get_coro().__name__ == '_import':  # type: ignore[union-attr]
+                    task.cancel()
+
+        monkeypatch.setattr(FileOps, 'replace', another_disk)
+        monkeypatch.setattr(FileOps, how, cancelled)
+        with pytest.raises(asyncio.CancelledError):
+            world.transfers(
+                *(
+                    Transfer('alice', name, 'QUEUED', filesize=10, local_path=world.downloads / name, start_time=1.0)
+                    for name in 'ab'
+                )
+            )
+
+        places = [Path(row.incomplete_path or '') for row in world.rows()]
+        assert [place.exists() for place in places] == [True, True]
+        assert sorted(place.parent.name for place in places) == ['.incomplete', 'downloads']
+        # Also not before the old name is gone
+        assert len([place for place in world.downloads.iterdir() if place.is_file()]) == 1
+
+    def test_a_part_that_is_gone(self, monkeypatch: pytest.MonkeyPatch, world: World):
+        """Deleted between a crash and the next try"""
+        old = world.downloads / 'song.mp3'
+        old.write_bytes(b'12345')
+        transfer = Transfer('alice', REMOTE, 'QUEUED', filesize=10, local_path=old)
+
+        def crash(self: FileOps, source: Path, candidate: Path) -> None:
+            raise Crash
+
+        with monkeypatch.context() as patch:
+            patch.setattr(FileOps, 'replace', crash)
+            with pytest.raises(Crash):
+                world.transfers(transfer)
+
+        old.unlink()
+        report = world.transfers(transfer, force=True)
+
+        assert (report.resumed, len(report.skipped)) == (0, 1)
+
+    def test_a_part_that_went_on_is_not_replaced(self, world: World):
+        """The client ran after an import that was stopped"""
+        old = world.downloads / 'song.mp3'
+        old.write_bytes(b'12345')
+        transfer = Transfer('alice', REMOTE, 'QUEUED', filesize=10, local_path=old)
+        world.transfers(transfer)
+        [row] = world.rows()
+        assert row.incomplete_path is not None
+        Path(row.incomplete_path).write_bytes(b'12345678')
+        old.write_bytes(b'12345')
+
+        report = world.transfers(transfer, force=True)
+
+        assert (Path(row.incomplete_path).read_bytes(), old.read_bytes()) == (b'12345678', b'12345')
+        assert (report.resumed, len(report.skipped)) == (0, 1)
+
+    def test_the_old_name_cannot_be_removed(self, monkeypatch: pytest.MonkeyPatch, world: World):
         old = world.downloads / 'song.mp3'
         old.write_bytes(b'12345')
 
-        def stop(self: FileOps, source: Path, candidate: Path) -> None:
-            raise KeyboardInterrupt
+        def another_disk(self: FileOps, source: Path, candidate: Path) -> None:
+            raise OSError(errno.EXDEV, "another disk")
 
-        monkeypatch.setattr(FileOps, 'replace', stop)
-        with pytest.raises(KeyboardInterrupt):
-            world.one('QUEUED', filesize=10, local_path=old)
+        def fail(self: FileOps, path: Path) -> None:
+            raise PermissionError(errno.EACCES, "no")
 
-        [row] = world.rows()
-        assert (row.incomplete_path, row.partial_size, old.exists()) == (str(old), 10, True)
+        monkeypatch.setattr(FileOps, 'replace', another_disk)
+        monkeypatch.setattr(FileOps, 'unlink', fail)
+        row, report = world.one('QUEUED', filesize=10, local_path=old)
+
+        assert row.incomplete_path is not None
+        assert Path(row.incomplete_path).parent == world.downloads / '.incomplete'
+        assert (report.resumed, len(report.skipped)) == (1, 1)
 
     def test_a_download_of_which_the_file_is_whole(self, world: World):
         old = world.downloads / 'song.mp3'
@@ -774,21 +1048,38 @@ class TestTransfers:
 
         assert (row.incomplete_path, old.exists(), len(report.skipped)) == (None, True, 1)
 
-    @pytest.mark.parametrize('upload', [False, True])
-    def test_the_last_byte_was_sent_when_it_stopped(self, upload: bool, world: World):
-        row, _ = world.one(
-            'UPLOADING' if upload else 'DOWNLOADING',
-            upload=upload,
-            filesize=10,
-            bytes_transfered=10,
-            local_path=world.downloads / 'moved.mp3',
-        )
+    def test_the_last_byte_was_sent_when_it_stopped(self, world: World):
+        path = world.downloads / 'moved.mp3'
+        row, _ = world.one('UPLOADING', upload=True, filesize=10, bytes_transfered=10, local_path=path)
 
         assert row.state is TransferState.COMPLETE
 
-    def test_an_upload_that_waits(self, world: World):
+    @pytest.mark.parametrize(
+        ('found', 'state', 'told'),
+        [
+            (None, TransferState.QUEUED, 0),
+            (5, TransferState.QUEUED, 0),
+            (10, TransferState.COMPLETE, 0),
+            (11, TransferState.QUEUED, 1),
+        ],
+    )
+    def test_the_file_tells_whether_a_download_is_whole(
+        self, found: int | None, state: TransferState, told: int, world: World
+    ):
+        """Not what was counted"""
+        path = world.downloads / 'song.mp3'
+        if found is not None:
+            path.write_bytes(bytes(found))
+
+        row, report = world.one('DOWNLOADING', filesize=10, bytes_transfered=10, local_path=path)
+
+        assert (row.state, row.incomplete_path is not None, len(report.skipped)) == (state, found == 5, told)
+        assert path.exists() is (found in (10, 11))
+
+    @pytest.mark.parametrize('sent', [0, 1])
+    def test_an_upload_that_waits(self, sent: int, world: World):
         file = world.file('song.mp3')
-        row, _ = world.one('QUEUED', upload=True, filesize=1, local_path=file)
+        row, _ = world.one('QUEUED', upload=True, filesize=1, bytes_transfered=sent, local_path=file)
 
         assert (row.state, row.size, row.local_path) == (TransferState.QUEUED, 1, str(file))
         assert file.exists()

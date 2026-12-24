@@ -61,7 +61,7 @@ from .replies import (
     encode_search_reply,
     encode_shares_reply,
 )
-from .scanner import STORE_FILES, ScanTarget
+from .scanner import STORE_FILES, ScanTarget, scan_target
 from .exclude import Exclusions
 from .layout import SEPARATOR, SharedRoot, local_path, login_name, plan_layout
 from .metadata import decode_attributes
@@ -218,24 +218,8 @@ class Shares:
         return {share_id: self._target(share_id, root) for share_id, root in roots.items()}
 
     def _target(self, share_id: int, root: SharedRoot) -> ScanTarget:
-        config = self._config()
-        # A link can lead to any of the others
-        others = frozenset(
-            other.path
-            for other in self._layout
-            if other.path != root.path and (config.follow_symlinks or other.path.is_relative_to(root.path))
-        )
-        return ScanTarget(
-            share_id,
-            root.path,
-            tuple(Path(path) for path in root.directory.exclude),
-            config.exclude,
-            config.follow_symlinks,
-            others,
-            incomplete_directory(self._downloads()),
-            self._index.data_directory,
-            self._index.install_id,
-        )
+        paths = [other.path for other in self._layout]
+        return scan_target(share_id, root.directory, paths, self._config(), self._downloads(), self._index)
 
     async def open(self) -> frozenset[int]:
         """Bring the index up to date with the configuration, before anything

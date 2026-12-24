@@ -7,11 +7,14 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
 import pytest_asyncio
 
 from aioslsk import ShareStatus
 from aioslsk._model.config import SharedDirectoryConfig, SharesConfig
 from aioslsk._model.enums import TransferState
+from aioslsk._store.shares_index import SharesIndex
+from aioslsk._util.fileops import FileOps
 from aioslsk.migrate import import_v1_data
 from tests.e2e.mock.server import MockServer
 from tests.e2e.test_client_downloads import DATA, FILE, StrictClient, World, digest, finished
@@ -87,3 +90,69 @@ async def test_others_get_a_file_by_the_name_of_version_1(world: World):
     assert digest(snapshot.local_path.read_bytes()) == digest(DATA)  # type: ignore[attr-defined]
     [found] = (await carol.shares.search('song')).files
     assert (found.remote_path, found.attributes.duration) == ('@@abcde\\Album\\song.flac', 200)
+
+
+@pytest.mark.parametrize('moved', [False, True])
+async def test_a_download_after_an_import_that_crashed(
+    world: World, moved: bool, monkeypatch: pytest.MonkeyPatch
+):
+    """Before the part got its new name, or before that was stored"""
+    alice = await world.uploader()
+    world.target.parent.mkdir()
+    world.target.write_bytes(DATA[:RECEIVED])
+    config = world.config('bob')
+    cache = write_transfers(
+        world.root / 'transfers',
+        Transfer('alice', FILE, 'INCOMPLETE', filesize=len(DATA), local_path=world.target),
+    )
+    move = FileOps.replace
+
+    def stop(self: FileOps, source: Path, candidate: Path) -> None:
+        if moved:
+            move(self, source, candidate)
+
+        raise RuntimeError("stopped")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FileOps, 'replace', stop)
+        with pytest.raises(RuntimeError, match='stopped'):
+            await asyncio.to_thread(import_v1_data, config, transfers_cache=cache)
+
+    if moved:
+        await asyncio.to_thread(import_v1_data, config, transfers_cache=cache, force=True)
+
+    bob = StrictClient(config)
+    world.clients.append(bob)
+    await bob.start()
+    [transfer] = bob.transfers.list()
+    snapshot = await finished(transfer.wait())
+
+    assert [offer.offset for offer in alice.offers] == [RECEIVED]
+    assert digest(snapshot.local_path.read_bytes()) == digest(DATA)  # type: ignore[attr-defined]
+
+
+async def test_a_share_that_was_not_finished_is_scanned(world: World, monkeypatch: pytest.MonkeyPatch):
+    """Also when the client does not scan at the start"""
+    music = world.root / 'music'
+    music.mkdir()
+    for name in ('a', 'b'):
+        (music / name).write_bytes(b'x')
+
+    shares = SharesConfig((SharedDirectoryConfig(music),), scan_on_start=False)
+    config = replace(world.config('carol'), shares=shares)
+    cache = write_shares(world.root / 'shares_index', SharedDirectory(music, 'abcde', {'a': [], 'b': []}))
+
+    def stop(self: SharesIndex, *args: object) -> None:
+        raise RuntimeError("stopped")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SharesIndex, 'store_files', stop)
+        with pytest.raises(RuntimeError, match='stopped'):
+            await asyncio.to_thread(import_v1_data, config, shares_cache=cache)
+
+    carol = StrictClient(config)
+    world.clients.append(carol)
+    await carol.start()
+
+    await eventually(lambda: carol.shares.stats().files == 2)
+    assert carol.shares.directories[0].alias == '@@abcde'

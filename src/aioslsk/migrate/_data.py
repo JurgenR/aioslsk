@@ -6,31 +6,34 @@ that is not there yet
 
 A download that was not finished has its bytes under its final name. Others
 would see that as a file that is whole when the directory is shared, so it is
-moved to where the unfinished downloads are. The row is stored before that and
-has the old place, so when the import stops in between nothing is lost
+moved to where the unfinished downloads are. The import can be stopped at any
+moment and done again: a share that was not finished is read again, and a part
+is found at its old place or by its new name
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
 import errno
+from itertools import islice
 import math
 import os
 from pathlib import Path
-import stat
 
 from .._core.remote_files import audio_attributes
-from .._core.shares.layout import SEPARATOR, remote_name
+from .._core.shares.exclude import Exclusions
+from .._core.shares.layout import SEPARATOR, login_name, plan_layout, remote_name
 from .._core.shares.metadata import EXTRACTOR_VERSION, encode_attributes
-from .._core.shares.walk import is_hidden, mount_of, scanned_file
+from .._core.shares.scanner import ScanTarget, scan_target
+from .._core.shares.walk import mount_of, walk
 from .._core.storage.filesystem import partial_name
 from .._core.transfers.retry import failure_for_reason
 from .._model.config import Config, incomplete_directory
 from .._model.enums import TransferDirection, TransferFailure, TransferState
-from .._model.errors import StoreError
+from .._model.errors import ShareError, StoreError
 from .._model.paths import StrPath, to_path
 from .._store.db import Database
 from .._store.shares_index import FileAttributes, ScannedFile, SharesIndex
@@ -38,6 +41,7 @@ from .._store.transfer_store import StoredTransfer, TransferStore
 from .._util.clock import Clock, SystemClock
 from .._util.config_view import ConfigView
 from .._util.fileops import FileOps
+from .._util.tasks import run_to_completion
 from ..protocol.primitives import AttributeKey
 from ._caches import V1Direction, V1File, V1Share, V1State, V1Transfer, read_shares, read_transfers
 
@@ -47,6 +51,13 @@ ALIAS_PREFIX: str = '@@'
 """What version 1 put before an alias, others have it in their queues"""
 CHUNK: int = 500
 """Files, or transfers, that are stored in one go"""
+MAX_TOLD: int = 1000
+"""Files of a share that are named when they are not taken over"""
+UNFINISHED: str = 'import'
+"""Stored instead of the rules that a share was scanned with, until all of its
+files are there
+"""
+NANOSECONDS: int = 10**9
 SAME_MOMENT: float = 1e-6
 """Version 1 kept seconds, which have less digits than what the disk tells"""
 
@@ -110,13 +121,16 @@ class _Import:
     # The transfers
 
     async def add_transfers(self, transfers: Sequence[V1Transfer]) -> None:
-        there = {(row.direction, row.username, row.remote_path) for row in await self.store.load()}
+        there = {(row.direction, row.username, row.remote_path): row for row in await self.store.load()}
         now = self._clock.time()
         rows: list[StoredTransfer] = []
         for transfer in transfers:
-            row, problem = self._row(transfer, now)
-            if row is not None and (row.direction, row.username, row.remote_path) in there:
-                row, problem = None, "it is there already"
+            known = there.get((_direction(transfer), transfer.username, transfer.remote_path))
+            if known is not None:
+                row, problem = None, await self._go_on(known, transfer)
+
+            else:
+                row, problem = self._row(transfer, now)
 
             if problem is not None:
                 self._skipped.append(f"{_describe(transfer)} : {problem}")
@@ -142,7 +156,7 @@ class _Import:
             else:
                 self._transfers += 1
                 if outcome.incomplete_path is not None:
-                    await self._move_partial(outcome, Path(outcome.incomplete_path))
+                    await run_to_completion(self._move_partial(outcome, Path(outcome.incomplete_path)))
 
     def _row(self, transfer: V1Transfer, now: float) -> tuple[StoredTransfer | None, str | None]:
         """The row of a transfer, ``None`` when there cannot be one, and what is
@@ -152,7 +166,7 @@ class _Import:
         path = transfer.local_path if transfer.local_path is not None and transfer.local_path.is_absolute() else None
         row = StoredTransfer(
             0,
-            TransferDirection.UPLOAD if upload else TransferDirection.DOWNLOAD,
+            _direction(transfer),
             transfer.username,
             transfer.remote_path,
             now if transfer.started_at is None else transfer.started_at,
@@ -170,8 +184,9 @@ class _Import:
             if not upload and path is not None:
                 row, problem = self._with_partial(row, path)
 
-            complete = row.state is TransferState.COMPLETE or _is_transferred(transfer)
-            if row.incomplete_path is not None or not complete:
+            # The file tells whether a download is whole, what was counted
+            # does not
+            if not (_is_transferred(transfer) if upload else row.state is TransferState.COMPLETE):
                 return replace(row, state=state, local_path=str(path) if upload else None), problem
 
             state = TransferState.COMPLETE
@@ -210,25 +225,72 @@ class _Import:
 
         return replace(row, incomplete_path=str(path), partial_size=row.size), None
 
-    async def _move_partial(self, row: StoredTransfer, source: Path) -> None:
+    async def _go_on(self, row: StoredTransfer, transfer: V1Transfer) -> str | None:
+        """Finish what an import that was stopped did not get to: a part that
+        has its old place in the row
+
+        :return: what is to be told about a transfer that is there already
+        """
+        source, target = transfer.local_path, self._partial_path(row)
+        if source is None or target is None or row.incomplete_path is None or row.finalisation is not None:
+            return "it is there already"
+
+        is_there = self._ops.file_size(source) is not None
+        stored = Path(row.incomplete_path)
+        if stored == source and (is_there or self._ops.file_size(target) is not None):
+            await run_to_completion(self._move_partial(row, source))
+            return None
+
+        if stored == target and is_there:
+            # Not removed: only its name says that it is a copy
+            return f"it is there already, {source} can be an old copy of its part"
+
+        return "it is there already"
+
+    def _partial_path(self, row: StoredTransfer) -> Path | None:
         downloads = self._config.transfers.download
         directory = incomplete_directory(downloads)
-        assert directory is not None
-        name = partial_name(self._install_id, row.id, row.remote_path, portable=downloads.portable_filenames)
+        if directory is None:
+            return None
+
+        return directory / partial_name(
+            self._install_id, row.id, row.remote_path, portable=downloads.portable_filenames
+        )
+
+    async def _move_partial(self, row: StoredTransfer, source: Path) -> None:
+        """Move the part and store its new place, which nobody may interrupt.
+        After a crash in between it is found by its new name, see
+        :meth:`_go_on`
+        """
+        target = self._partial_path(row)
+        assert target is not None
         try:
-            self._ops.makedirs(directory)
-            self._ops.hide(directory)
-            self._move(source, directory / name)
+            self._ops.makedirs(target.parent)
+            self._ops.hide(target.parent)
+            # An import that crashed can have moved it already
+            copied = self._ops.file_size(source) is not None and self._move(source, target)
 
         except OSError as exc:
             self._skipped.append(f"download of {row.remote_path!r} : it starts again, {source} cannot be moved : {exc}")
             await self.store.write_through(replace(row, incomplete_path=None, partial_size=None))
+            return
 
-        else:
-            await self.store.write_through(replace(row, incomplete_path=str(directory / name)))
-            self._resumed += 1
+        with suppress(OSError):
+            self._ops.fsync_dir(target.parent)
 
-    def _move(self, source: Path, target: Path) -> None:
+        await self.store.write_through(replace(row, incomplete_path=str(target)))
+        self._resumed += 1
+        if copied:
+            try:
+                self._ops.unlink(source)
+
+            except OSError as exc:
+                self._skipped.append(
+                    f"download of {row.remote_path!r} : it goes on, but {source} cannot be removed : {exc}"
+                )
+
+    def _move(self, source: Path, target: Path) -> bool:
+        """:return: whether it was copied, so that the source is still there"""
         try:
             self._ops.replace(source, target)
 
@@ -246,18 +308,23 @@ class _Import:
 
                 raise
 
-            self._ops.unlink(source)
+            return True
+
+        return False
 
     # The shares
 
     async def add_shares(self, shares: Sequence[V1Share]) -> None:
-        stored = await self.index.shares()
-        there = {Path(share.path) for share in stored}
-        names = {share.default_name.casefold() for share in stored if share.default_name is not None}
-        configured = {Path(directory.path) for directory in self._config.shares.directories}
+        stored = {Path(share.path): share for share in await self.index.shares()}
+        unfinished = {path: share.id for path, share in stored.items() if share.scanned_with == UNFINISHED}
+        there = stored.keys() - unfinished.keys()
+        names = {path: name for path in there if (name := stored[path].default_name) is not None}
+        configured = {Path(directory.path): directory for directory in self._config.shares.directories}
         with_attributes = await self._use_attributes()
-        for share in shares:
-            if share.path not in configured:
+        # The name of one that is in another begins with the name of that one
+        for share in sorted(shares, key=lambda share: len(share.path.parts)):
+            directory = configured.get(share.path)
+            if directory is None:
                 self._skipped.append(f"share {share.path} : it is not in the configuration")
                 continue
 
@@ -266,20 +333,55 @@ class _Import:
                 continue
 
             there.add(share.path)
-            share_id = await self.index.add_share(str(share.path))
-            self._shares += 1
-            name = ALIAS_PREFIX + share.alias
-            if not _is_name(share.alias) or name.casefold() in names:
-                self._skipped.append(f"share {share.path} : it gets another name, {name!r} cannot be used")
+            if share.path in unfinished:
+                await self.index.remove_share(unfinished[share.path])
 
-            else:
-                names.add(name.casefold())
+            # The client scans one that stays unfinished
+            share_id = await self.index.add_share(str(share.path), UNFINISHED)
+            self._shares += 1
+            name = self._choose_name(share, names)
+            if name is not None:
+                names[share.path] = name
                 await self.index.set_default_names({share_id: name})
 
             if share.broken:
                 self._skipped.append(f"share {share.path} : {share.broken} files are not stored as version 1 does")
 
-            await self._add_files(share_id, share, with_attributes)
+            target = scan_target(
+                share_id, directory, configured, self._config.shares, self._config.transfers.download, self.index
+            )
+            if await self._add_files(target, share.files, with_attributes):
+                await self.index.forget_rules(share_id)
+
+    def _choose_name(self, share: V1Share, names: Mapping[Path, str]) -> str | None:
+        """The name that others know a share by, ``None`` when it cannot have
+        it any more
+        """
+        name = ALIAS_PREFIX + share.alias
+        problem = f"share {share.path} : it gets another name, {name!r} cannot be used"
+        if not _is_name(share.alias):
+            self._skipped.append(problem)
+            return None
+
+        try:
+            layout = plan_layout(self._config.shares.directories, {**names, share.path: name}, login_name())
+
+        except ShareError as exc:
+            self._skipped.append(f"{problem} : {exc}")
+            return None
+
+        root = next(root for root in layout if root.path == share.path)
+        if root.name != name and root.directory.alias is None:
+            if root.parent is None:
+                self._skipped.append(problem)
+                return None
+
+            self._skipped.append(
+                f"share {share.path} : others see it as {root.name!r} because it is in {root.parent}, "
+                f"give it the alias {name!r} in the configuration to keep its name"
+            )
+
+        return name
 
     async def _use_attributes(self) -> bool:
         version = await self.index.extractor_version()
@@ -292,64 +394,78 @@ class _Import:
 
         return True
 
-    async def _add_files(self, share_id: int, share: V1Share, with_attributes: bool) -> None:
-        if not share.path.is_dir():
-            self._skipped.append(f"share {share.path} : its files, the directory cannot be read")
-            return
+    async def _add_files(self, target: ScanTarget, files: Sequence[V1File], with_attributes: bool) -> bool:
+        """Walk through the directory as a scan does, so that the same files
+        are shared, and take the ones that version 1 had
 
-        generation = await self.index.next_generation(share_id)
+        :return: whether the directory could be read
+        """
+        generation = await self.index.next_generation(target.share_id)
         assert generation is not None
-        # Files of one folder together, as a scan finds them
-        files = sorted(share.files, key=lambda file: (file.folder, file.name))
+        known = {(os.path.join(*Path(file.folder).parts, ''), file.name): file for file in files}
+        exclusions = target.exclusions()
+        issues: dict[Path, str] = {}
+        found: list[tuple[ScannedFile, V1File]] = []
         found_any = False
-        for start in range(0, len(files), CHUNK):
-            found = list(self._look_at(share.path, files[start : start + CHUNK]))
-            stored = await self.index.store_files(share_id, generation, [scanned for scanned, _ in found])
-            assert stored is not None
-            found_any = found_any or bool(found)
-            self._files += stored.added
-            # No file of a new share has attributes, so these are all of them
-            # in the same order
-            read = [
-                FileAttributes(file_id, file.size, file.modified, attributes, file.local_folder, file.local_name)
-                for file_id, (file, attributes) in zip(stored.to_read, found, strict=True)
-                if attributes is not None
-            ]
-            if with_attributes and read:
-                self._attributes += await self.index.store_attributes(share_id, generation, read) or 0
+        try:
+            for folder in walk(
+                target.path,
+                target.others,
+                exclusions,
+                follow_symlinks=target.follow_symlinks,
+                stopped=lambda: False,
+            ):
+                issues.update((issue.path, issue.reason) for issue in folder.issues)
+                for scanned in folder.files:
+                    file = known.pop(_place(scanned), None)
+                    if file is not None:
+                        found.append((scanned, file))
 
+                found_any = found_any or bool(found)
+                while len(found) >= CHUNK:
+                    await self._store(target.share_id, generation, found[:CHUNK], with_attributes)
+                    del found[:CHUNK]
+
+        except OSError as exc:
+            self._skipped.append(f"share {target.path} : its files, the directory cannot be read : {exc}")
+            return False
+
+        await self._store(target.share_id, generation, found, with_attributes)
+        self._tell_left_out(target, exclusions, issues, known.values())
         if found_any:
             # An empty directory is not taken for the share when its disk is gone
-            await self.index.set_mount(share_id, mount_of(share.path))
+            await self.index.set_mount(target.share_id, mount_of(target.path))
 
-    def _look_at(self, directory: Path, files: Sequence[V1File]) -> Iterator[tuple[ScannedFile, bytes | None]]:
-        """The files that are still there, with their attributes when they are
-        known. Links are left to the scan, which looks at where they lead
-        """
-        for file in files:
-            parts = Path(file.folder).parts
-            path = directory.joinpath(*parts, file.name)
-            if not _is_inside(file):
-                self._skipped.append(f"file {str(path)!r} : it is not in the shared directory")
-                continue
+        return True
 
-            try:
-                info = os.lstat(path)
+    async def _store(
+        self, share_id: int, generation: int, found: Sequence[tuple[ScannedFile, V1File]], with_attributes: bool
+    ) -> None:
+        stored = await self.index.store_files(share_id, generation, [scanned for scanned, _ in found])
+        assert stored is not None
+        self._files += stored.added
+        # No file of a new share has attributes, so these are all of them in
+        # the same order
+        read = [
+            FileAttributes(
+                file_id, scanned.size, scanned.modified, attributes, scanned.local_folder, scanned.local_name
+            )
+            for file_id, (scanned, file) in zip(stored.to_read, found, strict=True)
+            if math.isclose(scanned.modified / NANOSECONDS, file.modified, rel_tol=0, abs_tol=SAME_MOMENT)
+            and (attributes := _attributes(file)) is not None
+        ]
+        if with_attributes and read:
+            self._attributes += await self.index.store_attributes(share_id, generation, read) or 0
 
-            except (OSError, ValueError):
-                self._skipped.append(f"file {str(path)!r} : it is not there any more")
-                continue
+    def _tell_left_out(
+        self, target: ScanTarget, exclusions: Exclusions, issues: Mapping[Path, str], files: Collection[V1File]
+    ) -> None:
+        for file in islice(files, MAX_TOLD):
+            path = target.path.joinpath(file.folder, file.name)
+            self._skipped.append(f"file {str(path)!r} : {_why_left_out(target, exclusions, issues, file)}")
 
-            if not stat.S_ISREG(info.st_mode):
-                self._skipped.append(f"file {str(path)!r} : it is not a regular file, a scan looks at it")
-                continue
-
-            if is_hidden(info) and self._config.shares.exclude.hidden:
-                continue
-
-            same = math.isclose(info.st_mtime, file.modified, rel_tol=0, abs_tol=SAME_MOMENT)
-            folder = SEPARATOR.join(map(remote_name, parts))
-            yield scanned_file(parts, folder, file.name, info), _attributes(file) if same else None
+        if len(files) > MAX_TOLD:
+            self._skipped.append(f"share {target.path} : {len(files) - MAX_TOLD} more files that are not taken over")
 
 
 def import_v1_data(
@@ -375,7 +491,8 @@ def import_v1_data(
         version 1
     :param transfers_cache: the file ``transfers`` in the same directory
     :param force: also when there are shares or transfers in the data
-        directory. What is there stays as it is, only what is missing is added
+        directory. What is there stays as it is, only what is missing is
+        added. An import that was stopped goes on with this
     :raise ValueError: no file was given, one was not written by version 1 or
         cannot be read by this Python, or the configuration has no data
         directory
@@ -434,10 +551,13 @@ def _describe(transfer: V1Transfer) -> str:
     return f"{transfer.direction.name.lower()} of {transfer.remote_path!r}"
 
 
+def _direction(transfer: V1Transfer) -> TransferDirection:
+    return TransferDirection.UPLOAD if transfer.direction is V1Direction.UPLOAD else TransferDirection.DOWNLOAD
+
+
 def _is_transferred(transfer: V1Transfer) -> bool:
-    """Whether it was at the end of the file when version 1 stopped"""
-    busy = transfer.state in (V1State.DOWNLOADING, V1State.UPLOADING)
-    return busy and transfer.size is not None and transfer.transferred >= transfer.size
+    """Whether an upload was at the end of the file when version 1 stopped"""
+    return transfer.state is V1State.UPLOADING and transfer.size is not None and transfer.transferred >= transfer.size
 
 
 def _with_failure(row: StoredTransfer, reason: str | None) -> StoredTransfer:
@@ -463,6 +583,32 @@ def _is_name(alias: str) -> bool:
 def _is_inside(file: V1File) -> bool:
     folder = Path(file.folder)
     return not folder.anchor and '..' not in folder.parts and Path(file.name).name == file.name
+
+
+def _place(file: ScannedFile) -> tuple[str, str]:
+    """The folder and the name of a file on disk, inside its share"""
+    folder = file.folder.replace(SEPARATOR, os.sep) if file.local_folder is None else file.local_folder
+    return folder and os.path.join(folder, ''), file.name if file.local_name is None else file.local_name
+
+
+def _why_left_out(target: ScanTarget, exclusions: Exclusions, issues: Mapping[Path, str], file: V1File) -> str:
+    """Why a file of version 1 was not found by the walk"""
+    if not _is_inside(file):
+        return "it is not in the shared directory"
+
+    parts = (*Path(file.folder).parts, file.name)
+    for length in range(1, len(parts) + 1):
+        place = target.path.joinpath(*parts[:length])
+        if place in issues:
+            return issues[place]
+
+        if place in target.others:
+            return f"it is in {place}, which is shared itself"
+
+    if not os.path.lexists(target.path.joinpath(*parts)):
+        return "it is not there any more"
+
+    return exclusions.why(parts) or "a scan does not share it"
 
 
 def _attributes(file: V1File) -> bytes | None:
