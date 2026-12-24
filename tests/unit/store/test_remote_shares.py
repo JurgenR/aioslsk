@@ -173,7 +173,7 @@ class TestParts:
             }
             open_, locked = ([DirectoryData(path, found) for path, found in sent[way].items()] for way in (False, True))
             payload = PeerSharesReply.Request(open_, locked_directories=locked).serialize()[8:]
-            reader = ShareListReader(max_part=rng.choice([100, 1000, 100_000]))
+            reader = ShareListReader(part_size=rng.choice([100, 1000, 100_000]))
             found = reader.feed(payload)
             while (await file.add(found)).more:
                 pass
@@ -194,27 +194,46 @@ class TestSpace:
         monkeypatch.setattr(remote_shares, 'MAX_FILE_SIZE', 100_000)
         await file.add(iter([[part('a', '1')]]))
 
-        with pytest.raises(StoreError, match='100000 bytes on disk'):
-            await file.add(iter([[part('b', 'x' * 60_000, 'y' * 60_000)]]))
+        found = iter([[part('b', 'x' * 60_000, 'y' * 60_000)]] * 9)
+        added = await file.add(found)
 
-        assert await names(file, 'a') == ['a/1']
+        assert isinstance(added.error, StoreError) and '100000 bytes on disk' in str(added.error)
+        assert (added.directories, added.files, added.more) == (remote_shares.BATCH, 2 * remote_shares.BATCH, False)
+        assert len(await names(file, 'b')) == added.files
 
     async def test_all_lists_together(self, files: RemoteShareFiles, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(remote_shares, 'MAX_TOTAL_SIZE', 200_000)
         big = part('b', 'x' * 60_000, 'y' * 60_000)
         one, two = await files.create(), await files.create()
         await one.add(iter([[big]]))
-        with pytest.raises(StoreError, match='the open lists'):
-            await two.add(iter([[big]]))
+        assert 'the open lists' in str((await two.add(iter([[big]]))).error)
 
         await one.close()
-        await two.add(iter([[part('c')]]))
+        assert (await two.add(iter([[part('c')]]))).error is None
+
+    async def test_an_empty_list_takes_space(self, files: RemoteShareFiles, file: RemoteShareFile):
+        size = files._sizes[file]
+        assert size > 0
+        assert (await file.add(iter([[]]))).size == size
+
+    async def test_a_file_that_could_not_be_deleted_still_takes_space(
+        self, files: RemoteShareFiles, file: RemoteShareFile, monkeypatch: pytest.MonkeyPatch
+    ):
+        def refuse(path: Path, missing_ok: bool = False) -> None:
+            raise PermissionError("in use")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, 'unlink', refuse)
+            await file.close()
+
+        assert file in files._sizes
+        await file.close()
+        assert file not in files._sizes
 
     async def test_the_disk(self, file: RemoteShareFile, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(remote_shares.shutil, 'disk_usage', lambda path: Usage(0, 0, 10**9))
 
-        with pytest.raises(StoreError, match='free'):
-            await file.add(iter([[part('a')]]))
+        assert 'free' in str((await file.add(iter([[part('a')]]))).error)
 
     async def test_a_failure_of_the_database_undoes_the_batch(self, file: RemoteShareFile):
         await file.add(iter([[part('a', '1')]]))
@@ -230,6 +249,15 @@ class TestSpace:
 
 
 class TestFiles:
+    async def test_nothing_is_remembered_when_it_is_finished(self, file: RemoteShareFile):
+        await file.add(iter([[part('a\\b')]]))
+        assert file._known
+
+        file.finish()
+
+        assert not file._known
+        assert await tree(file) == {'a': (0, 0, False), 'a\\b': (0, 0, True)}
+
     async def test_closing_deletes_the_file(self, file: RemoteShareFile, tmp_path: Path):
         directory = tmp_path / remote_shares.DIRECTORY_NAME
         await file.add(iter([[part('a')]]))

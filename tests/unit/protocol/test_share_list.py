@@ -11,7 +11,7 @@ from aioslsk.protocol import share_list
 from aioslsk.protocol.errors import DecompressedTooLargeError, LimitExceededError, MalformedMessageError, ProtocolError
 from aioslsk.protocol.messages import PeerSharesReply
 from aioslsk.protocol.primitives import Attribute, DirectoryData, FileData
-from aioslsk.protocol.share_list import MAX_PART, STEP, DirectoryPart, ShareListReader
+from aioslsk.protocol.share_list import PART_SIZE, STEP, DirectoryPart, ShareListReader
 
 HEADER = 8
 """The length and the message code, which are not part of the payload"""
@@ -98,7 +98,7 @@ class TestReading:
                 directories[:split], locked_directories=r.choice([None, directories[split:]])
             ).serialize()
 
-            parts = read(data[HEADER:], r.choice([1, 20, 1000]), ShareListReader(max_part=r.choice([100, 500, 10**6])))
+            parts = read(data[HEADER:], r.choice([1, 20, 1000]), ShareListReader(part_size=r.choice([100, 500, 10**6])))
 
             message = PeerSharesReply.Request.deserialize(0, data)
             assert joined(parts) == (message.directories, message.locked_directories or [])
@@ -120,7 +120,7 @@ class TestReading:
         size = len(files[0].serialize())
         data = payload(PeerSharesReply.Request([DirectoryData('a', files)]))
 
-        parts = read(data, 50, ShareListReader(max_part=size * 300 + 1))
+        parts = read(data, 50, ShareListReader(part_size=size * 300 + 1))
 
         assert [(part.number, part.last, part.file_count) for part in parts] == [
             (0, False, 300), (1, False, 300), (2, False, 300), (3, True, 100),
@@ -218,11 +218,20 @@ class TestLimits:
         start = number(1) + number(1) + b'a' + number(9) + file('b').serialize() * files_before
         start += b'\1' + number(1) + b'b' + bytes(8)
         start += number(size) if what == 'extension' else number(0) + number(size)
-        reader = ShareListReader(max_part=999)
+        reader = ShareListReader(max_file=999, part_size=999)
 
         with pytest.raises(LimitExceededError):
             for found in reader.feed(packed(start + bytes(2500))):
                 assert [part.file_count for part in found] == [files_before]
+
+    def test_one_large_file_is_a_part_of_its_own(self):
+        names = ['a', 'x' * 500, 'b', 'c']
+        sent = DirectoryData('d', [file(name) for name in names])
+        data = payload(PeerSharesReply.Request([sent]))
+
+        parts = read(data, 7, ShareListReader(part_size=100))
+
+        assert [[found.filename for found in part.files()] for part in parts] == [['a'], ['x' * 500], ['b', 'c']]
 
     def test_little_that_becomes_a_lot_takes_no_memory(self):
         """Files without a name: 21 MB from 20 KB"""
@@ -257,4 +266,24 @@ class TestLimits:
 
         assert sum(steps) == count
         assert len(steps) >= 21 * count // STEP
-        assert max(steps) * 21 <= MAX_PART + STEP
+        assert max(steps) * 21 <= PART_SIZE + STEP
+
+
+class TestBeforeDamage:
+    """What was complete is given, also when it is in the same step"""
+
+    GOOD = (DirectoryData('a', [file('1')]), DirectoryData('b', [file('2'), file('3')]))
+
+    @pytest.mark.parametrize('step', [30, STEP])
+    @pytest.mark.parametrize('what', ['directory', 'file'])
+    def test_directories_before_it(self, monkeypatch: pytest.MonkeyPatch, step: int, what: str):
+        monkeypatch.setattr(share_list, 'STEP', step)
+        start = number(3) + b''.join(directory.serialize() for directory in self.GOOD)
+        start += number(2**31) if what == 'directory' else number(1) + b'c' + number(1) + b'\1' + number(2**31)
+        found: list[str] = []
+
+        with pytest.raises(LimitExceededError):
+            for parts in ShareListReader().feed(packed(start + bytes(100))):
+                found.extend(part.path for part in parts if part.last)
+
+        assert found == ['a', 'b']

@@ -473,7 +473,7 @@ class TestBrowsing:
         files = [data(f'{index}') for index in range(200_000 // 100)]
         reply = m.PeerSharesReply.Request([DirectoryData('a', files), DirectoryData('b', files[:1])])
         receiver = ListingReceiver('alice')
-        receiver._reader = share_list.ShareListReader(max_part=1000)
+        receiver._reader = share_list.ShareListReader(part_size=1000)
 
         await receiver.receive(reply.serialize()[8:])
         receiver.complete()

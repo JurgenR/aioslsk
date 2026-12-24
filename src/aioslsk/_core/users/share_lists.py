@@ -21,17 +21,12 @@ from ..._util.clock import Clock
 from ..._util.tasks import run_uninterruptible
 from ...protocol import messages as m
 from ...protocol.errors import ProtocolError
-from ...protocol.share_list import DirectoryPart, ShareListReader
+from ...protocol.share_list import BATCH, DirectoryPart, ShareListReader
 from ..remote_files import remote_files
 
 __all__ = ['ListingReceiver', 'PeerConnections', 'ShareLists']
 
 logger = logging.getLogger(__name__)
-
-BATCH: int = 4
-"""Steps of the reader that are done in a thread at once, each is at most 256 KB
-of the unpacked list
-"""
 
 
 class PeerConnections(Protocol):

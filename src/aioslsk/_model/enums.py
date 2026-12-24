@@ -101,6 +101,9 @@ class RemoteSharesStatus(enum.StrEnum):
     RECEIVING = 'receiving'
     """It comes in, and what is there can be looked at"""
     COMPLETE = 'complete'
+    """All of it is there. What it says about a file is only read when it is
+    asked for, and can still turn out to be damaged
+    """
     PARTIALLY_COMPLETE = 'partially_complete'
     """It was cut off or is damaged, what came before that is there"""
     FAILED = 'failed'

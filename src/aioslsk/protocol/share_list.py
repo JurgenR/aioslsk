@@ -15,17 +15,23 @@ import struct
 from typing import NoReturn
 import zlib
 
-from .errors import DecompressedTooLargeError, LimitExceededError, MalformedMessageError
+from .errors import DecompressedTooLargeError, LimitExceededError, MalformedMessageError, ProtocolError
 from .primitives import DEFAULT_MAX_DECOMPRESSED_SIZE, FileData, decode_string
 
 __all__ = ['DirectoryPart', 'ShareListReader']
 
 MAX_NAME: int = 64 * 1024
 """Bytes of the name of a directory or a file"""
-MAX_PART: int = 1024 * 1024
-"""Bytes of files that are given at once, a directory with more comes in parts"""
+MAX_FILE: int = 1024 * 1024
+"""Bytes of what is said about one file"""
+PART_SIZE: int = 64 * 1024
+"""Bytes of files that are given at once, a directory with more comes in parts.
+One file that is larger is a part of its own
+"""
 STEP: int = 256 * 1024
 """Bytes that are unpacked at a time"""
+BATCH: int = 4
+"""Steps that the users of the reader do in a thread at once"""
 
 _NUMBER = struct.Struct('<I')
 
@@ -82,11 +88,13 @@ class ShareListReader:
         *,
         max_unpacked: int = DEFAULT_MAX_DECOMPRESSED_SIZE,
         max_name: int = MAX_NAME,
-        max_part: int = MAX_PART,
+        max_file: int = MAX_FILE,
+        part_size: int = PART_SIZE,
     ) -> None:
         self._max_unpacked: int = max_unpacked
         self._max_name: int = max_name
-        self._max_part: int = max_part
+        self._max_file: int = max_file
+        self._part_size: int = part_size
         self._inflater = zlib.decompressobj()
         self._unpacked: int = 0
 
@@ -131,7 +139,22 @@ class ShareListReader:
             if self._unpacked > self._max_unpacked:
                 raise DecompressedTooLargeError(self._max_unpacked)
 
-            yield list(self._parse(output))
+            parts: list[DirectoryPart] = []
+            error: ProtocolError | None = None
+            try:
+                for part in self._parse(output):
+                    parts.append(part)
+
+            except ProtocolError as exc:
+                error = exc
+
+            # What came before the damage is good
+            if parts or error is None:
+                yield parts
+
+            if error is not None:
+                raise error
+
             if not data and len(output) < STEP:
                 return
 
@@ -217,7 +240,7 @@ class ShareListReader:
         """
         buffer, size, left = self._buffer, len(self._buffer), self._files_left
         number, max_name = _NUMBER.unpack_from, self._max_name
-        pos, full = self._pos, self._start + self._max_part
+        pos, full = self._pos, self._start + self._part_size
         before = left
         try:
             while left:
@@ -231,11 +254,12 @@ class ShareListReader:
                 end += 4 + number(buffer, end)[0]
                 end += 4 + 8 * number(buffer, end)[0]
                 if end > full:
-                    if pos == self._start:
-                        self._refuse_file()
+                    if pos != self._start:
+                        self._part_is_full = True
+                        break
 
-                    self._part_is_full = True
-                    break
+                    if end - pos > self._max_file:
+                        self._refuse_file()
 
                 if end > size:
                     break
@@ -246,7 +270,7 @@ class ShareListReader:
         except struct.error:
             # Not all of the file is there. What it says about its size can be
             # a lie, so it is not waited for without an end
-            if size - pos > self._max_part:
+            if size - pos > self._max_file:
                 self._refuse_file()
 
         self._files_left = left
@@ -278,7 +302,7 @@ class ShareListReader:
             self._section = _Section.UNKNOWN if self._section is _Section.DIRECTORIES else _Section.DONE
 
     def _refuse_file(self) -> NoReturn:
-        raise LimitExceededError(f"a file has more than {self._max_part} bytes")
+        raise LimitExceededError(f"a file has more than {self._max_file} bytes")
 
     def _check_name(self, size: int) -> None:
         if size > self._max_name:

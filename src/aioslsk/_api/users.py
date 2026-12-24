@@ -201,7 +201,8 @@ class Users:
             minute
         :param total_timeout: seconds for all of it, from the same moment
         :raise ValueError: a timeout is not more than 0
-        :raise StoreError: the temporary file cannot be made
+        :raise StoreError: the temporary file cannot be made, or 100 lists are
+            open already
         :raise ClientStoppedError: the client is stopped
         """
         if not timeout > 0 or (total_timeout is not None and not total_timeout > 0):

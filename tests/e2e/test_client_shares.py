@@ -684,6 +684,37 @@ async def test_shares_that_are_kept_on_disk(make, music: Path, tmp_path: Path):
     await shares.close()
 
 
+async def test_lists_that_do_not_close_in_time_keep_the_data_directory(
+    make, music: Path, clock: ManualClock, monkeypatch
+):
+    """Another client that uses it would have its lists deleted"""
+    alice = make(SharedDirectoryConfig(music), extractor=lambda path: None)
+    await alice.client.start()
+    run = alice.client._run
+    stop, release = run.user_service.remote_lists.stop, asyncio.Event()
+
+    async def slow() -> None:
+        await release.wait()
+        await stop()
+
+    monkeypatch.setattr(run.user_service.remote_lists, 'stop', slow)
+    stopping = asyncio.ensure_future(alice.client.stop())
+    for _ in range(60):
+        await let_the_loop_run()
+        if stopping.done():
+            break
+
+        await clock.advance(1)
+
+    await stopping
+    assert run.database._lock is not None
+    with pytest.raises(ClientStoppedError, match='the lists of shares'):
+        await alice.client.start()
+
+    release.set()
+    await eventually(lambda: run.database._lock is None)
+
+
 async def test_a_client_that_stops_while_it_looks_at_shares(make, music: Path, tmp_path: Path, monkeypatch):
     alice = make(SharedDirectoryConfig(music), extractor=lambda path: None)
     await alice.client.start()

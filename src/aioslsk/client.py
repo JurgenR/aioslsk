@@ -594,6 +594,8 @@ class _ClientRun:
         changes are lost and the caller has to know
         """
         await self._owning_tasks_ended()
+        # They are in the data directory, which is free for others after this
+        await self._steps['the lists of shares'].run()
 
         failures: list[Exception] = []
         try:

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import suppress
 import gc
 import logging
 import os
 from pathlib import Path
 import threading
+import zlib
 
 import pytest
 
@@ -150,8 +151,63 @@ class TestReceiving:
         async with await open_shares() as shares:
             await s.begin(s.pool.connected[0]).write(reply(directory('a')))
 
-            assert await shares.wait() is Status.FAILED
+            # What was written counts, the limit is checked after it
+            assert await shares.wait() is Status.PARTIALLY_COMPLETE
             assert type(shares.error) is StoreError
+            assert (shares.directory_count, shares.file_count) == (1, 1)
+            assert len(await shares.files('a')) == 1
+
+    async def test_the_database_fails(self, s: Service, open_shares: Opener, monkeypatch):
+        """What was not written does not count"""
+        monkeypatch.setattr(share_list, 'STEP', 50)
+        payload = reply(*(directory(f'{index}', 50) for index in range(100)))
+        async with await open_shares() as shares:
+            opened = shares._opened
+            assert isinstance(opened, RemoteList)
+            connection = opened._file._connection
+            assert connection is not None
+            pages = connection.execute("PRAGMA page_count").fetchone()[0]
+            connection.execute(f"PRAGMA max_page_count = {pages + 10}")
+            await s.begin(s.pool.connected[0]).write(payload)
+
+            assert await shares.wait() is Status.PARTIALLY_COMPLETE
+            assert type(shares.error) is StoreError
+            sent = [found for found in await shares.directories() if found.sent]
+            assert 0 < shares.directory_count == len(sent) < 100
+
+    async def test_directories_before_damage_are_kept(self, s: Service, open_shares: Opener):
+        """In the same piece"""
+        number = 2**31
+        payload = (2).to_bytes(4, 'little') + directory('a', 3).serialize() + number.to_bytes(4, 'little')
+        async with await open_shares() as shares:
+            with suppress(LimitExceededError):
+                await s.begin(s.pool.connected[0]).write(zlib.compress(payload))
+
+            assert await shares.wait() is Status.PARTIALLY_COMPLETE
+            assert (shares.directory_count, len(await shares.files('a'))) == (1, 3)
+
+    async def test_events_inside_a_piece(self, s: Service, open_shares: Opener, monkeypatch):
+        """A small piece can unpack to a lot and take a while"""
+        monkeypatch.setattr(share_list, 'STEP', 50)
+        monkeypatch.setattr(remote_lists, 'EVENT_INTERVAL', 0)
+        payload = reply(*(directory(f'{index}') for index in range(100)))
+        async with await open_shares() as shares:
+            sink = s.begin(s.pool.connected[0], len(payload))
+            await sink.write(payload)
+            told = [count for status, count in events(s) if status is Status.RECEIVING]
+            assert len(set(told)) > 5
+            assert told == sorted(told)
+            sink.finish()
+            await shares.wait()
+
+    async def test_what_receiving_needs_is_given_up(self, s: Service, open_shares: Opener):
+        async with await open_shares() as shares:
+            await s.shares_from(s.pool.connected[0], m.PeerSharesReply.Request([directory('a\\b')]))
+            await shares.wait()
+            opened = shares._opened
+            assert isinstance(opened, RemoteList)
+            assert opened._reader is None
+            assert not opened._file._known
 
     async def test_events_are_at_most_one_a_second(
         self, s: Service, open_shares: Opener, clock: ManualClock, monkeypatch
@@ -222,13 +278,80 @@ class TestTurns:
         await shares.close()
 
 
+class TestOpening:
+    async def test_too_many(self, s: Service, open_shares: Opener, monkeypatch):
+        monkeypatch.setattr(remote_lists, 'MAX_OPEN', 2)
+        done = await open_shares('a')
+        await s.shares_from(s.pool.connected[0], m.PeerSharesReply.Request([]))
+        await done.wait()
+        waiting = await open_shares('b')
+        with pytest.raises(StoreError, match='2 lists'):
+            await open_shares('c')
+
+        await done.close()
+        for shares in (waiting, await open_shares('c')):
+            await shares.close()
+
+    @pytest.fixture
+    def slow(self, monkeypatch) -> Iterator[tuple[threading.Event, threading.Event]]:
+        """Making the database takes until the second is set"""
+        making, go_on = threading.Event(), threading.Event()
+        make = remote_shares.RemoteShareFile._open
+
+        def slow(self) -> int:
+            making.set()
+            assert go_on.wait(10)
+            return make(self)
+
+        monkeypatch.setattr(remote_shares.RemoteShareFile, '_open', slow)
+        yield making, go_on
+        go_on.set()
+
+    async def test_the_client_stops_during_it(self, s: Service, scope: TaskScope, tmp_path: Path, slow):
+        making, go_on = slow
+        opening = asyncio.ensure_future(s.service.open_shares('alice', 300, None))
+        await eventually(making.is_set)
+        stopping = scope.spawn(s.service.remote_lists.stop(), name='stop')
+        await let_the_loop_run()
+        assert not stopping.done()
+
+        go_on.set()
+        await stopping
+
+        # Nothing is left that can delete what a next client makes
+        assert os.listdir(tmp_path) == []
+        with pytest.raises(ClientStoppedError):
+            await opening
+        assert s.pool.sent == []
+
+    async def test_who_opens_is_cancelled(self, s: Service, tmp_path: Path, slow):
+        making, go_on = slow
+        opening = asyncio.ensure_future(s.service.open_shares('alice', 300, None))
+        await eventually(making.is_set)
+        opening.cancel()
+        go_on.set()
+        await asyncio.wait([opening])
+
+        assert opening.cancelled()
+        assert os.listdir(tmp_path / remote_shares.DIRECTORY_NAME) == []
+        assert not s.files._sizes
+
+    async def test_nothing_is_made_after_the_client_stopped(self, s: Service, tmp_path: Path):
+        await s.service.remote_lists.stop()
+
+        with pytest.raises(ClientStoppedError):
+            await s.service.open_shares('alice', 300, None)
+
+        assert os.listdir(tmp_path) == []
+
+
 class TestLooking:
     @pytest.fixture
     async def shares(self, s: Service, open_shares: Opener, monkeypatch) -> AsyncIterator[RemoteShares]:
         async with await open_shares() as shares:
             opened = shares._opened
             assert isinstance(opened, RemoteList)
-            opened._reader = share_list.ShareListReader(max_part=300)
+            opened._reader = share_list.ShareListReader(part_size=300)
             payload = reply(
                 directory('m\\big', 100), directory('m\\x'), directory('n\\'), locked=[directory('m\\x', 2)]
             )

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import islice
 import logging
 from pathlib import Path
@@ -21,10 +21,10 @@ import sqlite3
 from typing import TypeVar
 
 from .._model.errors import StoreError
-from .._model.paths import REMOTE_SEPARATOR
+from .._model.paths import split_remote_path
 from .._util.tasks import run_uninterruptible
 from ..protocol.errors import ProtocolError
-from ..protocol.share_list import DirectoryPart
+from ..protocol.share_list import BATCH, DirectoryPart
 from .transaction import transaction
 
 __all__ = ['Added', 'RemoteShareFile', 'RemoteShareFiles', 'StoredDirectory', 'StoredPart']
@@ -35,18 +35,18 @@ T = TypeVar('T')
 
 DIRECTORY_NAME: str = 'remote-shares'
 """In the directory of the main database"""
+# These are checked after a batch was written. So they are exceeded by one batch
+# of each list that comes in, which is a few megabytes
 MAX_FILE_SIZE: int = 2 * 1024**3
 """Bytes on disk of one list"""
 MAX_TOTAL_SIZE: int = 4 * 1024**3
 """Bytes on disk of all open lists together"""
 MIN_FREE_SPACE: int = 1024**3
 """Bytes that stay free on the disk"""
-BATCH: int = 4
-"""Steps of the reader that are written in one transaction, each is at most
-256 KB of the unpacked list
-"""
-MAX_KNOWN: int = 1024 * 1024
-"""Characters of the names that are remembered while a list comes in"""
+MAX_KNOWN: int = 4 * 1024 * 1024
+"""Bytes, about, of the names that are remembered while a list comes in"""
+KNOWN_OVERHEAD: int = 200
+"""Bytes that remembering a name takes next to its characters"""
 ROOT: int = 0
 """The id of what the directories without a parent are in"""
 
@@ -74,7 +74,7 @@ class Added:
     """What came of adding a batch
 
     :param more: there is more in the piece that is being read
-    :param error: why the rest cannot be read, what came before it was added
+    :param error: why nothing more can be added. The above was added
     :param size: bytes of the database
     :param free: bytes that are free on the disk
     """
@@ -82,7 +82,7 @@ class Added:
     directories: int
     files: int
     more: bool
-    error: ProtocolError | None
+    error: ProtocolError | StoreError | None
     size: int
     free: int
 
@@ -135,7 +135,7 @@ class RemoteShareFile:
         """
         async with self._lock:
             try:
-                await run_uninterruptible(None, self._open)
+                self._owner.opened(self, await run_uninterruptible(None, self._open))
 
             except (OSError, sqlite3.Error) as exc:
                 raise StoreError(f"cannot make a database for a list of shares: {exc}") from exc
@@ -143,19 +143,26 @@ class RemoteShareFile:
     async def close(self) -> None:
         """Wait for what is busy and delete the database"""
         async with self._lock:
-            await run_uninterruptible(None, self._close)
+            deleted = await run_uninterruptible(None, self._close)
 
-        self._owner.forget(self)
+        if deleted:
+            # Otherwise it still takes the space
+            self._owner.forget(self)
 
     async def add(self, found: Iterator[list[DirectoryPart]]) -> Added:
         """Add a batch of what the reader finds. A directory can be seen when
         all of its parts are there
 
-        :raise StoreError: it cannot be written, or takes too much space
+        :raise StoreError: it cannot be written, nothing of the batch was added
         """
         added = await self._run(lambda connection: self._add(connection, found))
-        self._owner.check(self, added)
-        return added
+        refusal = self._owner.check(self, added)
+        return added if refusal is None else replace(added, more=False, error=refusal)
+
+    def finish(self) -> None:
+        """Nothing more is added, give up what is only needed for that"""
+        self._known.clear()
+        self._known_size = 0
 
     async def directories(self, parent: str, after: str | None, limit: int | None) -> list[StoredDirectory]:
         """What is directly in ``parent``, by name
@@ -187,7 +194,10 @@ class RemoteShareFile:
 
     # In a thread
 
-    def _open(self) -> None:
+    def _open(self) -> int:
+        """
+        :return: bytes of the database
+        """
         connection = sqlite3.connect(self._path, isolation_level=None, check_same_thread=False)
         try:
             for statement in SCHEMA:
@@ -199,12 +209,17 @@ class RemoteShareFile:
             raise
 
         self._connection = connection
+        return _size(connection)
 
-    def _close(self) -> None:
+    def _close(self) -> bool:
+        """
+        :return: whether the file is gone
+        """
         connection, self._connection = self._connection, None
         if connection is not None:
             connection.close()
-            _delete(self._path)
+
+        return _delete(self._path)
 
     def _add(self, connection: sqlite3.Connection, found: Iterator[list[DirectoryPart]]) -> Added:
         directories = files = steps = 0
@@ -226,10 +241,8 @@ class RemoteShareFile:
                 error = exc
 
         transaction(connection, write)
-        pages = connection.execute("PRAGMA page_count").fetchone()[0]
-        page_size = connection.execute("PRAGMA page_size").fetchone()[0]
         free = shutil.disk_usage(self._path.parent).free
-        return Added(directories, files, steps == BATCH and error is None, error, pages * page_size, free)
+        return Added(directories, files, steps == BATCH and error is None, error, _size(connection), free)
 
     def _add_part(self, connection: sqlite3.Connection, part: DirectoryPart) -> None:
         row = connection.execute(
@@ -250,15 +263,16 @@ class RemoteShareFile:
     def _node(self, connection: sqlite3.Connection, path: str) -> int:
         """The node of a directory, made with the ones that it is in"""
         node = ROOT
-        for name in _names(path):
+        for name in split_remote_path(path):
             key = node, name
             known = self._known.get(key)
             if known is None:
                 known = _make_node(connection, node, name)
-                self._known_size += len(name)
+                size = len(name) + KNOWN_OVERHEAD
+                self._known_size += size
                 if self._known_size > MAX_KNOWN:
                     self._known.clear()
-                    self._known_size = len(name)
+                    self._known_size = size
 
                 self._known[key] = known
 
@@ -306,7 +320,6 @@ class RemoteShareFiles:
             await file.close()
             raise
 
-        self._sizes[file] = 0
         return file
 
     async def stop(self) -> None:
@@ -314,26 +327,33 @@ class RemoteShareFiles:
         if self._directory is not None:
             await run_uninterruptible(None, _delete_directory, self._directory)
 
-    def check(self, file: RemoteShareFile, added: Added) -> None:
+    def opened(self, file: RemoteShareFile, size: int) -> None:
+        self._sizes[file] = size
+
+    def check(self, file: RemoteShareFile, added: Added) -> StoreError | None:
         """
-        :raise StoreError: the lists take too much space
+        :return: why nothing more can be added, when the lists take too much
+            space
         """
         self._sizes[file] = added.size
         if added.size > MAX_FILE_SIZE:
-            raise StoreError(f"the list of shares takes more than {MAX_FILE_SIZE} bytes on disk")
+            return StoreError(f"the list of shares takes more than {MAX_FILE_SIZE} bytes on disk")
 
         if sum(self._sizes.values()) > MAX_TOTAL_SIZE:
-            raise StoreError(f"the open lists of shares take more than {MAX_TOTAL_SIZE} bytes on disk")
+            return StoreError(f"the open lists of shares take more than {MAX_TOTAL_SIZE} bytes on disk")
 
         if added.free < MIN_FREE_SPACE:
-            raise StoreError(f"less than {MIN_FREE_SPACE} bytes are free on the disk")
+            return StoreError(f"less than {MIN_FREE_SPACE} bytes are free on the disk")
+
+        return None
 
     def forget(self, file: RemoteShareFile) -> None:
         self._sizes.pop(file, None)
 
 
-def _names(path: str) -> list[str]:
-    return [name for name in path.split(REMOTE_SEPARATOR) if name]
+def _size(connection: sqlite3.Connection) -> int:
+    pages = connection.execute("PRAGMA page_count").fetchone()[0]
+    return int(pages * connection.execute("PRAGMA page_size").fetchone()[0])
 
 
 def _make_node(connection: sqlite3.Connection, parent: int, name: str) -> int:
@@ -354,7 +374,7 @@ def _find_child(connection: sqlite3.Connection, parent: int, name: str) -> int |
 
 def _find_node(connection: sqlite3.Connection, path: str) -> int | None:
     node: int | None = ROOT
-    for name in _names(path):
+    for name in split_remote_path(path):
         if node is None:
             break
 
@@ -393,12 +413,18 @@ def _parts(connection: sqlite3.Connection, directory: str, locked: bool) -> list
     return [StoredPart(*row) for row in rows]
 
 
-def _delete(path: Path) -> None:
+def _delete(path: Path) -> bool:
+    """
+    :return: whether it is gone
+    """
     try:
         path.unlink(missing_ok=True)
 
     except OSError:
         logger.warning("could not delete %s, the next start does", path, exc_info=True)
+        return False
+
+    return True
 
 
 def _delete_directory(directory: Path) -> None:

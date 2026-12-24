@@ -7,9 +7,9 @@ from collections.abc import Callable
 import logging
 
 from ..._model.enums import RemoteSharesStatus
-from ..._model.errors import AioSlskError, ClientStoppedError, PeerError
+from ..._model.errors import AioSlskError, ClientStoppedError, PeerError, StoreError
 from ..._model.events import Event, RemoteSharesChanged
-from ..._model.paths import REMOTE_SEPARATOR
+from ..._model.paths import REMOTE_SEPARATOR, split_remote_path
 from ..._model.shares import RemoteDirectory, RemoteFile
 from ..._model.types import ListingId
 from ..._store.remote_shares import RemoteShareFile, RemoteShareFiles
@@ -28,6 +28,8 @@ MAX_UNPACKED: int = 2 * 1024**3
 """Bytes of a list, unpacked"""
 MAX_INCOMING: int = 4
 """Lists that come in at once, others wait"""
+MAX_OPEN: int = 100
+"""Lists that are open or wait, each has a database"""
 EVENT_INTERVAL: float = 1
 """Seconds between two events about a list that comes in"""
 
@@ -54,7 +56,8 @@ class RemoteList:
         self._publish: Callable[[Event], None] = publish
         self._clock: Clock = clock
         self._forget: Callable[[RemoteList], None] = forget
-        self._reader: ShareListReader = ShareListReader(max_unpacked=MAX_UNPACKED)
+        self._reader: ShareListReader | None = ShareListReader(max_unpacked=MAX_UNPACKED)
+        """``None`` once it ended"""
         self._size: int | None = None
         """Bytes of the list as it is sent, once it begins"""
         self._received: int = 0
@@ -104,6 +107,9 @@ class RemoteList:
                 self._end(error)
 
     def _end(self, error: AioSlskError | None) -> None:
+        # Nothing uses these any more, the request waited for that
+        self._reader = None
+        self._file.finish()
         self.error = error
         if error is None:
             self.status = RemoteSharesStatus.COMPLETE
@@ -123,6 +129,7 @@ class RemoteList:
         self._tell()
 
     async def receive(self, data: bytes) -> None:
+        assert self._reader is not None
         found = self._reader.feed(data)
         more = True
         while more and not self._stopped:
@@ -133,15 +140,22 @@ class RemoteList:
             if added.error is not None:
                 raise added.error
 
+            # A small piece can have a lot in it
+            self._tell_sometimes()
+
         self._received += len(data)
-        if self._clock.monotonic() - self._told_at >= EVENT_INTERVAL:
-            self._tell()
+        self._tell_sometimes()
 
     def stop(self) -> None:
         self._stopped = True
 
     def complete(self) -> None:
+        assert self._reader is not None
         self._reader.end()
+
+    def _tell_sometimes(self) -> None:
+        if self._clock.monotonic() - self._told_at >= EVENT_INTERVAL:
+            self._tell()
 
     def _tell(self) -> None:
         self._told_at = self._clock.monotonic()
@@ -253,21 +267,28 @@ class RemoteLists:
         self._open: set[RemoteList] = set()
         self._number: int = 0
         self._stopped: bool = False
+        self._opening: asyncio.Lock = asyncio.Lock()
+        """Held until a list that is being opened is in the above"""
 
     async def open(self, username: str, first: float, whole: float | None) -> RemoteList:
         """Ask for a list, without waiting for it
 
-        :raise StoreError: there is no place for it on disk
+        :raise StoreError: there is no place for it on disk, or too many are
+            open
         :raise ClientStoppedError: the client stopped
         """
-        file = await self._files.create()
-        if self._stopped:
-            await file.close()
-            raise ClientStoppedError("the client stopped")
+        async with self._opening:
+            if self._stopped:
+                raise ClientStoppedError("the client stopped")
 
-        self._number += 1
-        opened = RemoteList(ListingId(self._number), username, file, self._publish, self._clock, self._open.discard)
-        self._open.add(opened)
+            if len(self._open) >= MAX_OPEN:
+                raise StoreError(f"{MAX_OPEN} lists of shares are open, close one first")
+
+            opened = await self._create(username)
+            if self._stopped:
+                # Closed by who stops
+                raise ClientStoppedError("the client stopped")
+
         try:
             opened.start(self._scope, self._lists, self._slots, first, whole)
 
@@ -277,8 +298,22 @@ class RemoteLists:
 
         return opened
 
+    async def _create(self, username: str) -> RemoteList:
+        file = await self._files.create()
+        self._number += 1
+        opened = RemoteList(ListingId(self._number), username, file, self._publish, self._clock, self._open.discard)
+        self._open.add(opened)
+        return opened
+
     async def stop(self) -> None:
+        """Close the lists and delete the directory. When this returns nothing
+        of it is used any more
+        """
         self._stopped = True
+        async with self._opening:
+            # One that was being opened is closed with the others
+            pass
+
         results = await asyncio.gather(
             *(opened.close(client_stopped=True) for opened in self._open), return_exceptions=True
         )
@@ -289,7 +324,7 @@ class RemoteLists:
 
 
 def _normal(path: str) -> str:
-    return REMOTE_SEPARATOR.join(name for name in path.split(REMOTE_SEPARATOR) if name)
+    return REMOTE_SEPARATOR.join(split_remote_path(path))
 
 
 def _files(part: DirectoryPart) -> tuple[RemoteFile, ...]:
