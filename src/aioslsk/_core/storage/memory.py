@@ -68,10 +68,10 @@ class MemoryDownloadStorage:
 
         return _Writer(data, len(data))
 
-    async def held(self, transfer: TransferSnapshot) -> int:
+    async def stored_size(self, transfer: TransferSnapshot) -> int:
         return len(self._data.get(transfer.id, b''))
 
-    async def read(self, transfer: TransferSnapshot, offset: int, size: int) -> StoredBytes:
+    async def read_at(self, transfer: TransferSnapshot, offset: int, size: int) -> StoredBytes:
         data = self._data.get(transfer.id)
         if data is None:
             raise FileNotFoundError(errno.ENOENT, f"the data of transfer {transfer.id} is not in memory any more")

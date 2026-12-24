@@ -81,7 +81,7 @@ class PartialWriter(Protocol):
     async def write(self, data: bytes) -> None:
         """Append, the size of the data grows by ``len(data)``
 
-        When this returns, :meth:`DownloadStorage.read` gives these bytes too
+        When this returns, :meth:`DownloadStorage.read_at` gives these bytes too
         """
 
     async def flush(self) -> None:
@@ -111,7 +111,7 @@ class FinalisationLog(Protocol):
         stored, it is on disk when this returns
 
         :param version: of the file that was put there, as
-            :meth:`DownloadStorage.read` gives it
+            :meth:`DownloadStorage.read_at` gives it
 
         A storage calls this once, at the moment the file is where it belongs
         and before it removes what the download leaves behind
@@ -135,12 +135,12 @@ class DownloadStorage(Protocol):
             space or permission
         """
 
-    async def held(self, transfer: TransferSnapshot) -> int:
+    async def stored_size(self, transfer: TransferSnapshot) -> int:
         """How many bytes of the partial data of a transfer there are, 0 when
         there are none
         """
 
-    async def read(self, transfer: TransferSnapshot, offset: int, size: int) -> StoredBytes:
+    async def read_at(self, transfer: TransferSnapshot, offset: int, size: int) -> StoredBytes:
         """Read data of a download, which can be received or finalised at the
         same time. Of a finished file all bytes are of the version that is
         told with them

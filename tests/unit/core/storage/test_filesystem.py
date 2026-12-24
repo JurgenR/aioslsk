@@ -403,24 +403,24 @@ class TestRead:
         await writer.write(b'hello')
         snapshot = s.snapshot(incomplete_path=writer.incomplete_path)
 
-        assert await s.storage.held(snapshot) == 5
-        assert (await s.storage.read(snapshot, 1, 3)).data == b'ell'
-        assert (await s.storage.read(snapshot, 3, 100)).data == b'lo'
-        assert (await s.storage.read(snapshot, 5, 100)).data == b''
+        assert await s.storage.stored_size(snapshot) == 5
+        assert (await s.storage.read_at(snapshot, 1, 3)).data == b'ell'
+        assert (await s.storage.read_at(snapshot, 3, 100)).data == b'lo'
+        assert (await s.storage.read_at(snapshot, 5, 100)).data == b''
         await writer.close()
 
     async def test_nothing_there(self, s: Setup):
         for path in (None, s.incomplete / 'gone'):
-            assert await s.storage.held(s.snapshot(incomplete_path=path)) == 0
+            assert await s.storage.stored_size(s.snapshot(incomplete_path=path)) == 0
             with pytest.raises(FileNotFoundError):
-                await s.storage.read(s.snapshot(incomplete_path=path), 0, 10)
+                await s.storage.read_at(s.snapshot(incomplete_path=path), 0, 10)
 
     async def test_nothing_is_left_of_the_turns(self, s: Setup):
         writer = await s.storage.open_partial(s.snapshot(), 10, resume=False)
         await writer.write(b'hello')
         snapshot = s.snapshot(incomplete_path=writer.incomplete_path)
 
-        reads = await asyncio.gather(*(s.storage.read(snapshot, offset, 1) for offset in range(5)))
+        reads = await asyncio.gather(*(s.storage.read_at(snapshot, offset, 1) for offset in range(5)))
         await s.storage.discard(snapshot, FakeLog())
 
         assert b''.join(read.data for read in reads) == b'hello'

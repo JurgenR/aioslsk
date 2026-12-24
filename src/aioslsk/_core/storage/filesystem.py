@@ -363,11 +363,11 @@ class FileSystemDownloadStorage:
 
     # Reading
 
-    async def held(self, transfer: TransferSnapshot) -> int:
+    async def stored_size(self, transfer: TransferSnapshot) -> int:
         path = transfer.incomplete_path
         return 0 if path is None else await self._io(self._ops.stat_size, path) or 0
 
-    async def read(self, transfer: TransferSnapshot, offset: int, size: int) -> StoredBytes:
+    async def read_at(self, transfer: TransferSnapshot, offset: int, size: int) -> StoredBytes:
         finished = transfer.state is TransferState.COMPLETE
         path = transfer.local_path if finished else transfer.incomplete_path
         if path is None:

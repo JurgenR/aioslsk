@@ -132,11 +132,11 @@ class Readers:
         """
         if _is_unknown(record):
             # Also when who asks leaves, so the next one knows it
-            await self.owner.owned('held', self._count(record))
+            await self.owner.owned('stored_size', self._count(record))
 
     async def _count(self, record: TransferRecord) -> None:
         generation, partial_size = record.activity.generation, record.data.partial_size
-        held = await self.storage.held(self.service.snapshot(record))
+        stored = await self.storage.stored_size(self.service.snapshot(record))
         if (
             partial_size is None
             or record.removed
@@ -146,7 +146,7 @@ class Readers:
         ):
             return  # that was of data that is not there any more, or it is known by now
 
-        self.service.set_partial(record, record.data.incomplete_path, partial_size, min(held, partial_size))
+        self.service.set_partial(record, record.data.incomplete_path, partial_size, min(stored, partial_size))
 
 
 class DownloadData:
@@ -232,7 +232,7 @@ class DownloadData:
         snapshot = service.snapshot(record)
         try:
             stored = await self._readers.owner.owned(
-                'read', self._readers.storage.read(snapshot, offset, min(size, record.available - offset))
+                'read_at', self._readers.storage.read_at(snapshot, offset, min(size, record.available - offset))
             )
 
         except FileNotFoundError:

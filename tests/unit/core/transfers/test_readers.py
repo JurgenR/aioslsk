@@ -491,7 +491,7 @@ class TestStartedOver:
         await download.receive(DATA[:1000])
         await download.end(S.FAILED, failure)
         reached, release = asyncio.Event(), asyncio.Event()
-        read = rig.storage.read  # type: ignore[attr-defined]
+        read = rig.storage.read_at  # type: ignore[attr-defined]
 
         async def held(*args: Any) -> StoredBytes:
             data = await read(*args)
@@ -499,7 +499,7 @@ class TestStartedOver:
             await release.wait()
             return data
 
-        monkeypatch.setattr(rig.storage, 'read', held)
+        monkeypatch.setattr(rig.storage, 'read_at', held)
         task = start(download.reader().read(10))
         await until_reached(reached, task)
         await rig.transfers.controller.restart(download.record)
@@ -838,16 +838,16 @@ class TestAfterAStart:
         forget_what_is_known(download.record)
         reached, release = asyncio.Event(), asyncio.Event()
         answers: list[int] = []
-        held = files.storage.held  # type: ignore[attr-defined]
+        stored_size = files.storage.stored_size  # type: ignore[attr-defined]
 
         async def slow(snapshot: Any) -> int:
-            size: int = await held(snapshot)
+            size: int = await stored_size(snapshot)
             reached.set()
             await release.wait()
             answers.append(size)
             return size
 
-        monkeypatch.setattr(files.storage, 'held', slow)
+        monkeypatch.setattr(files.storage, 'stored_size', slow)
         return download, answers, reached, release
 
 
