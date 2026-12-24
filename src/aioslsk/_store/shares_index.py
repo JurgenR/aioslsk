@@ -22,6 +22,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 import logging
+from pathlib import Path
 import sqlite3
 from typing import TypeVar
 
@@ -197,6 +198,16 @@ class SharesIndex:
     @property
     def layout(self) -> str:
         return self._postings.name
+
+    @property
+    def data_directory(self) -> Path:
+        """Where the database is"""
+        return self._database.path.parent
+
+    @property
+    def install_id(self) -> str:
+        """See :attr:`.Database.install_id`"""
+        return self._database.install_id
 
     # The terms
 

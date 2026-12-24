@@ -35,6 +35,8 @@ class OutgoingSearch:
         self.username: str | None = username
         self.started_at: datetime = started_at
         self.results: list[SearchResult] = []
+        self.reading: int = 0
+        """Replies that a thread is reading, they are results after that"""
         self.dropped: int = 0
         self.active: bool = True
         self.timer: Timer | None = None

@@ -577,7 +577,8 @@ class Config:
 
     :param data_dir: where the database lives, ``str`` or ``pathlib``, held
         as an absolute ``Path``. ``None`` keeps nothing after the client has
-        stopped: a temporary database is used and deleted
+        stopped: a temporary database is used and deleted. When it is inside a
+        shared directory nothing in it is shared
     """
 
     credentials: Credentials

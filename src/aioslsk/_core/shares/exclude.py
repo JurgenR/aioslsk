@@ -8,17 +8,32 @@ import re
 import sys
 
 from ..._model.config import ExcludeRules, SharedDirectoryConfig
+from ..._store.db import DATABASE_NAME
+from ..._store.lock import LOCK_NAME
+from ..._store.remote_shares import DIRECTORY_NAME
 
 __all__ = ['Exclusions']
 
 # What a finished download is copied to, next to where it goes
 STAGING_FILE: re.Pattern[str] = re.compile(r'\.[a-z0-9]{6}-\d+\.tmp')
+DATA_NAMES: tuple[str, ...] = (
+    DATABASE_NAME,
+    *(DATABASE_NAME + suffix for suffix in ('-wal', '-shm', '-journal')),
+    LOCK_NAME,
+    DIRECTORY_NAME,
+)
+"""What the library itself puts in the data directory"""
 
 
 class Exclusions:
     """The rules for one shared directory
 
     :param internal: directories of the library itself, that are never shared
+    :param data_directory: where the library keeps its database. Nothing of it
+        is shared, unless the shared directory is in it: then only the files of
+        the library are left out
+    :param install_id: the start of the names of our partial downloads. They
+        can be in any directory, the setting for it can have been another one
     :param follow: also look on the disk where the excluded places lead to
     """
 
@@ -28,6 +43,8 @@ class Exclusions:
         directory: SharedDirectoryConfig,
         internal: Iterable[Path] = (),
         *,
+        data_directory: Path | None = None,
+        install_id: str | None = None,
         follow: bool = True,
     ) -> None:
         self._dot_is_hidden: bool = rules.hidden and sys.platform != 'win32'
@@ -36,11 +53,19 @@ class Exclusions:
         self._patterns: list[tuple[str, re.Pattern[str]]] = [
             (path, _pattern(path)) for path in rules.paths if isinstance(path, str)
         ]
+        self._partial: re.Pattern[str] | None = None
+        if install_id is not None:
+            self._partial = re.compile(rf'{re.escape(install_id)}-\d+-.*', re.IGNORECASE | re.DOTALL)
+
         self._directory: Path = Path(directory.path)
         excluded = [Path(path) for path in directory.exclude]
         excluded += [path for path in rules.paths if isinstance(path, Path)]
         reasons = [(path, f"it is in {path}, which is excluded") for path in excluded]
         reasons += [(path, "it is in the directory of the incomplete downloads") for path in internal]
+        if data_directory is not None:
+            places = _private_places(data_directory, self._directory, follow=follow)
+            reasons += [(path, "it is where the client keeps its own data") for path in places]
+
         self._places: list[tuple[tuple[str, ...], str]] = [
             (_parts(place), reason)
             for path, reason in reasons
@@ -88,6 +113,9 @@ class Exclusions:
 
     def why_place(self, path: Path) -> str | None:
         """Why nothing is shared from a place on disk"""
+        if self._partial is not None and self._partial.fullmatch(path.name):
+            return "it is a download that is not finished"
+
         if not self._places:
             return None
 
@@ -97,6 +125,15 @@ class Exclusions:
 
 def _parts(path: Path) -> tuple[str, ...]:
     return tuple(part.casefold() for part in path.parts)
+
+
+def _private_places(data: Path, share: Path, *, follow: bool) -> list[Path]:
+    """What is not shared of the data directory"""
+    if share.is_relative_to(data) or (follow and share.resolve().is_relative_to(data.resolve())):
+        # Leaving out all of it would leave nothing of the share
+        return [data / name for name in DATA_NAMES]
+
+    return [data]
 
 
 def _pattern(glob: str) -> re.Pattern[str]:

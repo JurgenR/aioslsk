@@ -508,6 +508,22 @@ class TestBeforeTheIndexIsUpToDate:
 class TestNewRules:
     """What is excluded is gone before any scan"""
 
+    async def test_another_data_directory(self, h: Harness, monkeypatch: pytest.MonkeyPatch):
+        """The database was moved into a share while the client was stopped"""
+        await h.open(shared('/a'))
+        await h.add('/a', 'song', 'x\\1')
+        share_id = await h.id_of('/a')
+        target = h.shares.scan_targets()[share_id]
+        await h.index.set_scanned(share_id, 1.0, target.fingerprint)
+
+        monkeypatch.setattr(SharesIndex, 'data_directory', absolute('/a/x'))
+        h.shares = h.make()
+        await h.open(shared('/a'))
+
+        assert h.to_scan == {share_id}
+        assert h.finds('a\\song') and not h.finds('a\\x\\1')
+        assert h.shares.counts().files == 1
+
     @pytest.mark.parametrize('kind', ['directory', 'names', 'incomplete'])
     async def test_what_is_excluded_is_gone(self, h: Harness, kind: str):
         await h.open(shared('/a'), shared('/b'))

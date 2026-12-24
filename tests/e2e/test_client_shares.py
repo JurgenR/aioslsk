@@ -612,6 +612,52 @@ class TestAnswering:
             await bob.stop()
 
 
+class TestFilesOfTheLibrary:
+    """Our own files are never shared, wherever the application puts them"""
+
+    @staticmethod
+    async def names(alice: Sharer) -> set[str]:
+        # Everything that has a word of these in its path
+        found = [await alice.client.shares.search(word) for word in ('data', 'aioslsk', 'lock', 'loose', 'song')]
+        return {file.remote_path for matches in found for file in matches.files}
+
+    async def test_the_data_directory_inside_a_share(self, make, music: Path, tmp_path: Path):
+        alice = make(SharedDirectoryConfig(tmp_path, alias='all'))
+        await alice.client.start()
+        await alice.idle()
+
+        assert (tmp_path / 'data' / 'aioslsk.db').exists()
+        assert await self.names(alice) == {'all\\Music\\loose.mp3', 'all\\Music\\album\\song.mp3'}
+        assert await alice.client.shares.why_excluded(tmp_path / 'data' / 'aioslsk.db') is not None
+
+    @pytest.mark.parametrize('inside', ['', 'Music'])
+    async def test_a_share_in_the_data_directory(self, make, tmp_path: Path, inside: str):
+        data = tmp_path / 'data'
+        song = data / 'Music' / 'song.mp3'
+        song.parent.mkdir(parents=True)
+        song.write_text('x')
+        alice = make(SharedDirectoryConfig(data / inside, alias='all'))
+        await alice.client.start()
+        await alice.idle()
+
+        assert await self.names(alice) == {'all\\song.mp3' if inside else 'all\\Music\\song.mp3'}
+
+    async def test_a_partial_download_in_the_directory_of_before(self, make, music: Path):
+        alice = make(SharedDirectoryConfig(music, alias='all'))
+        await alice.client.start()
+        install_id = alice.client._run.database.install_id
+        alice.write(f'Music/pending/{install_id}-7-song.mp3')
+        alice.write('Music/pending/zzzzzz-7-song.mp3')
+        await alice.client.shares.scan()
+
+        assert await self.names(alice) == {
+            'all\\loose.mp3',
+            'all\\album\\song.mp3',
+            # Of nobody we know, the user can have given this name
+            'all\\pending\\zzzzzz-7-song.mp3',
+        }
+
+
 async def test_looking_at_the_shares_of_another_client(make, music: Path, tmp_path: Path):
     (tmp_path / 'secret').mkdir()
     (tmp_path / 'secret' / 'hidden').write_text('x')
