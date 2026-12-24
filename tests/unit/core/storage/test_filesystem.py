@@ -424,7 +424,7 @@ class TestRead:
         await s.storage.discard(snapshot, FakeLog())
 
         assert b''.join(read.data for read in reads) == b'hello'
-        assert s.storage._turns == {}
+        assert len(s.storage._turns) == 0
 
 
 class TestCleanup:
@@ -800,7 +800,7 @@ class TestAdoptExisting:
         )
         commit = log.commit
 
-        async def dropping(local_path: Path | None) -> None:
+        async def dropping(local_path: Path | None, version: object = None) -> None:
             await commit(local_path)
             log.data = None  # as the completed transfer does
 

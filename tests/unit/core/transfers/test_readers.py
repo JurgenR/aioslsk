@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+import errno
 import os
 from pathlib import Path
 import threading
@@ -133,6 +134,17 @@ def forget_what_is_known(record: TransferRecord) -> None:
     """As after a start of the client"""
     record.activity.bytes_transferred = 0
     record.activity.counted = False
+
+
+def move_to_another_number(source: Path, target: Path) -> None:
+    """A move that leaves everything but the number of the file"""
+    if target.exists():
+        raise FileExistsError(errno.EEXIST, 'exists', str(target))
+
+    written = source.stat().st_mtime_ns
+    target.write_bytes(source.read_bytes())
+    os.utime(target, ns=(written, written))
+    source.unlink()
 
 
 async def rest(reader: DownloadReader) -> bytes:
@@ -605,12 +617,13 @@ class TestFinished:
         await download.begin()
         await download.receive(DATA)
         await download.finish()
-        files.target.write_bytes(DATA[:10])
         reader = download.reader()
+        await reader.read(10)
+        files.target.write_bytes(DATA[:10])
 
-        assert await reader.read() == DATA[:10]
-        with pytest.raises(OSError, match='shorter'):
-            await reader.read()
+        for each in (reader, download.reader()):
+            with pytest.raises(FileNotFoundError, match='one of 10 bytes'):
+                await each.read()
 
     async def test_a_partial_file_that_is_gone_is_waited_for(self, files: Rig, start: Any):
         download = Download(files, await files.transfers.download('alice', REMOTE))
@@ -656,7 +669,7 @@ class TestFinished:
         await eventually(reading.is_set)
         finishing = start(download.finish())
         try:
-            await eventually(lambda: files.storage._turns[download.record.id].users == 2)  # type: ignore[attr-defined]
+            await eventually(lambda: files.storage._turns.users(download.record.id) == 2)  # type: ignore[attr-defined]
             await let_the_loop_run()
             assert order == []
 
@@ -901,6 +914,153 @@ class TestAnotherFile:
         with pytest.raises(DownloadRestartedError):
             await reader.read(1000)
 
+    @pytest.mark.parametrize('platform', ['linux', 'win32'])
+    async def test_also_by_one_with_the_same_size_and_time(
+        self, files: Rig, platform: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        files.storage._finaliser._platform = platform  # type: ignore[attr-defined]
+        alice = Download(files, await files.transfers.download('alice', REMOTE))
+        await alice.begin()
+        await alice.receive(DATA)
+        reader = alice.reader()
+        await reader.read(1000)
+
+        def overwritten(name: str) -> None:
+            if name in ('after_link', 'after_rename'):
+                written = files.target.stat().st_mtime_ns
+                other = files.root / 'other'
+                other.write_bytes(DATA[::-1])
+                os.utime(other, ns=(written, written))
+                other.replace(files.target)
+
+        monkeypatch.setattr(files.ops, 'checkpoint', overwritten)
+        await alice.finish()
+
+        assert files.target.read_bytes() == DATA[::-1]
+        with pytest.raises(DownloadRestartedError):
+            await reader.read(1000)
+
+    async def test_it_is_overwritten_right_after_the_move(self, files: Rig, monkeypatch: pytest.MonkeyPatch):
+        files.storage._finaliser._platform = 'win32'  # type: ignore[attr-defined]
+        alice = Download(files, await files.transfers.download('alice', REMOTE))
+        await alice.begin()
+        await alice.receive(DATA)
+        reader = alice.reader()
+        await reader.read(1000)
+        rename = files.ops.rename
+
+        def overwritten(source: Path, target: Path) -> None:
+            later = source.stat().st_mtime_ns + 10**9
+            rename(source, target)
+            other = files.root / 'other'
+            other.write_bytes(DATA[::-1])
+            os.utime(other, ns=(later, later))
+            other.replace(target)
+
+        monkeypatch.setattr(files.ops, 'rename', overwritten)
+        await alice.finish()
+
+        with pytest.raises(DownloadRestartedError):
+            await reader.read(1000)
+
+    @pytest.mark.parametrize('read_between', [False, True])
+    @pytest.mark.parametrize('platform', ['linux', 'win32'])
+    async def test_it_is_overwritten_after_a_recovery(self, files: Rig, platform: str, read_between: bool):
+        """The try that moved the file did not get to the end, a later one
+        found it in its place
+        """
+        config = replace(files.config.download, on_exists=OnExists.OVERWRITE)
+        files.storage._finaliser._platform = platform  # type: ignore[attr-defined]
+        alice = Download(files, await files.transfers.download('alice', REMOTE))
+        await alice.begin()
+        await alice.receive(DATA)
+        reader = alice.reader()
+        await reader.read(1000)
+        files.ops.fail('fsync_dir', OSError(errno.EIO, 'sync'))
+        with pytest.raises(OSError, match='sync'):
+            await alice.finish()
+
+        alice.move(S.QUEUED)
+        async with alice.service.lock(alice.record):
+            await files.transfers.controller.finisher.settle_locked(alice.record)
+
+        assert alice.record.state is S.COMPLETE
+        if read_between:
+            assert await reader.read(1000) == DATA[1000:2000]
+
+        files.config = replace(files.config, download=config)
+        await self.finished(files, 'bob', DATA[::-1])
+
+        with pytest.raises(DownloadRestartedError):
+            await reader.read(1000)
+
+    async def test_it_is_overwritten_after_it_was_found(self, files: Rig):
+        """The file that was there already is a finished one like any other"""
+        config = replace(files.config.download, skip_existing=True)
+        files.config = replace(files.config, download=config)
+        files.target.parent.mkdir(parents=True, exist_ok=True)
+        files.target.write_bytes(DATA)
+        download = Download(files, await files.transfers.download('alice', REMOTE))
+        download.move(S.CONNECTING)
+        async with download.service.lock(download.record):
+            assert await files.transfers.controller.finisher.adopt_existing_locked(download.record, SIZE)
+
+        version = files.ops.stamp(files.target)
+
+        assert download.record.activity.version == version
+
+    @pytest.mark.parametrize('data', [DATA + b'more!', DATA[:-5]])
+    async def test_a_file_of_another_size_is_not_read(self, files: Rig, data: bytes):
+        """Neither cut off nor to its end"""
+        config = replace(files.config.download, on_exists=OnExists.OVERWRITE)
+        files.config = replace(files.config, download=config)
+        alice = await self.finished(files, 'alice', DATA)
+        reader = alice.reader()
+        await reader.read(1000)
+        bob = Download(files, await files.transfers.download('bob', REMOTE))
+        await bob.begin(len(data))
+        await bob.receive(data)
+        await bob.finish()
+
+        for each in (reader, alice.reader()):
+            with pytest.raises(FileNotFoundError, match='the finished file is gone'):
+                await each.read(1000)
+
+        assert await alice.reader().wait_size() == alice.reader().size == SIZE
+        assert await rest(bob.reader()) == data
+
+    @pytest.mark.parametrize('times', [1, 2, 3])
+    async def test_it_is_written_to_during_a_read(self, files: Rig, times: int, monkeypatch: pytest.MonkeyPatch):
+        """What was read is of neither the old nor the new file"""
+        download = await self.finished(files, 'alice', DATA)
+        used, unused = download.reader(), download.reader()
+        await used.read(1000)
+        written = files.target.stat().st_mtime_ns
+        read_at = files.ops.read_at
+        left = times
+
+        def changing(path: Path, offset: int, size: int) -> Any:
+            nonlocal left, written
+            data, before, after = read_at(path, offset, size)
+            if left:
+                left -= 1
+                written += 10**9
+                files.target.write_bytes(DATA[::-1])
+                os.utime(files.target, ns=(written, written))
+                after = files.ops.stamp(path)
+
+            return data, before, after
+
+        monkeypatch.setattr(files.ops, 'read_at', changing)
+        if times == 3:
+            with pytest.raises(OSError, match='being written to'):
+                await unused.read(1000)
+        else:
+            assert await unused.read(1000) == DATA[::-1][:1000]
+
+        with pytest.raises(DownloadRestartedError):
+            await used.read(1000)
+
     @pytest.mark.parametrize('how', ['replaced', 'written to'])
     async def test_somebody_else_changes_it(self, files: Rig, how: str):
         download = await self.finished(files, 'alice', DATA)
@@ -924,8 +1084,16 @@ class TestAnotherFile:
 
     @pytest.mark.parametrize('platform', ['linux', 'win32'])
     @pytest.mark.parametrize('across', [False, True])
-    async def test_the_move_itself_is_no_change(self, files: Rig, platform: str, across: bool):
-        """Also not to another disk, where the file is a copy"""
+    @pytest.mark.parametrize('renumbers', [False, True])
+    async def test_the_move_itself_is_no_change(
+        self, files: Rig, platform: str, across: bool, renumbers: bool, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Also not to another disk, where the file is a copy, and not on a
+        file system where the number of a file does not survive a move
+        """
+        if renumbers:
+            monkeypatch.setattr(files.ops, 'rename', move_to_another_number)
+
         files.storage._finaliser._platform = platform  # type: ignore[attr-defined]
         if across:
             files.ops.device = lambda path: 1 if '.incomplete' in str(path) else 2  # type: ignore[method-assign]

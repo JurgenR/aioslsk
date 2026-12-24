@@ -100,7 +100,8 @@ class DownloadReader:
             place of the finished one. What was read can be wrong, so begin
             again with a new reader
         :raise ClientStoppedError: the client stopped
-        :raise FileNotFoundError: the finished file was moved or deleted
+        :raise FileNotFoundError: the finished file was moved or deleted, or
+            one of another size took its place
         :raise OSError: the file cannot be read
         :raise ValueError: ``size`` is less than 1, or the reader is closed
         """

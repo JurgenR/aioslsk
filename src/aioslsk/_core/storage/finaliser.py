@@ -107,10 +107,20 @@ class FinalisationRecord:
     source_identity: list[int] | None = None
     """Device and file number of the file that gets the name. It keeps them
     when it is linked or moved, so it is known again under the new name. The
-    numbers can be others after the disk was mounted again
+    device can be another number after the disk was mounted again
     """
     source_time: int | None = None
     """When that file was last written, which stays the same as well"""
+
+    @property
+    def version(self) -> list[int] | None:
+        """What the file that gets the name is known by, as
+        :meth:`.FileOps.stamp` tells it
+        """
+        if self.source_identity is None or self.source_time is None:
+            return None
+
+        return [self.expected_size, self.source_time, self.source_identity[1]]
 
     def dumps(self) -> str:
         return json.dumps(asdict(self), sort_keys=True)
@@ -343,25 +353,21 @@ class Finaliser:
 
     def _has_its_name(self, record: FinalisationRecord) -> bool:
         """Whether the file that is at the target is the one of the download,
-        by what it is and not by its name or size alone. The number of a file
-        that was deleted is given out again, so when it was written counts too
+        by what it is and not by its name. Its size and time can be those of
+        another one, and the number of a file that was deleted is given out
+        again, so all of them count
         """
         if record.phase not in (Phase.TARGET_RESERVED, Phase.MOVED) or record.target is None:
             return False
 
         path = Path(record.target)
+        version, identity = record.version, self._ops.identity(path)
         return (
-            record.source_identity is not None
-            and self._ops.identity(path) == record.source_identity
-            and self._is_as_written(record, path)
+            version is not None
+            and identity is not None
+            and identity[1] == version[2]  # and not a link to it
+            and self._ops.stamp(path) == version
         )
-
-    def _is_as_written(self, record: FinalisationRecord, path: Path) -> bool:
-        """Whether a file has the size of the one that got the name, and was
-        last written at the same moment
-        """
-        stamp = self._ops.stamp(path)
-        return stamp is not None and stamp[:2] == [record.expected_size, record.source_time]
 
     def _drop_obsolete(self, record: FinalisationRecord) -> None:
         """A transaction of data that is not the data of now: the copy that
@@ -411,9 +417,8 @@ class Finaliser:
         :return: where the file is, when it got its name. Nothing is removed
             then
         """
-        placed = self._placed(record, original)
-        if placed is not None:
-            return placed
+        if self._has_its_name(record):
+            return _optional(record.target)
 
         if (
             record.staging is not None
@@ -444,29 +449,6 @@ class Finaliser:
             and (record.staging is None or self._ops.stat_size(Path(record.staging)) is None)
             and self._ops.stat_size(Path(record.target)) is not None
         )
-
-    def _placed(self, record: FinalisationRecord, original: Path) -> Path | None:
-        """Where the file is, when it got its name"""
-        if self._has_its_name(record):
-            return _optional(record.target)
-
-        if record.strategy is Strategy.LINK:
-            return None
-
-        if record.phase not in (Phase.TARGET_RESERVED, Phase.MOVED) or record.target is None:
-            return None
-
-        # Not every file system keeps the number of a file. It was moved when
-        # it is not where it was, and what is at the target was written at the
-        # same moment. A size alone says nothing: somebody can have put
-        # another file there
-        target = Path(record.target)
-        if not self._is_as_written(record, target):
-            return None
-
-        source_size = self._ops.stat_size(original if record.staging is None else Path(record.staging))
-        moved = record.phase is Phase.MOVED and source_size == record.expected_size
-        return target if source_size is None or moved else None
 
     def discard(self, record: FinalisationRecord) -> None:
         """Remove what a transaction made of a download that is thrown away,
@@ -524,7 +506,6 @@ class Finaliser:
         chosen: Path | None = None
         await self._io(self._expect_size, source, size)
         written = await self._io(self._ops.stamp, source)
-
         if record is None:
             stamp = await self._io(self._ops.stamp, original)
             record = FinalisationRecord(
@@ -539,6 +520,7 @@ class Finaliser:
             )
 
         record.source_time = None if written is None else written[1]
+        record.source_identity = await self._io(self._ops.identity, source)
         if strategy is Strategy.LINK:
             chosen = await self._take_by_linking(source, target, record, log)
             if chosen is None:
@@ -546,36 +528,21 @@ class Finaliser:
 
         if chosen is None:
             record.strategy = strategy
-            record.source_identity = await self._io(self._ops.identity, source)
             chosen = await self._take_by_moving(strategy, source, target, record, log)
 
-        await self._commit(record, original, chosen, log, written)
+        await self._commit(record, original, chosen, log)
         return chosen
 
-    async def _commit(
-        self,
-        record: FinalisationRecord,
-        original: Path,
-        chosen: Path,
-        log: FinalisationLog,
-        written: list[int] | None = None,
-    ) -> None:
-        """The file has its name: tell so and remove what is left
-
-        :param written: the stamp of the file before it got the name
-        """
-        version = await self._io(self._ops.stamp, chosen)
-        if written is not None and (version is None or version[:2] != written[:2]):
-            # Another download has put its file there already
-            version = written
-
+    async def _commit(self, record: FinalisationRecord, original: Path, chosen: Path, log: FinalisationLog) -> None:
+        """The file has its name: tell so and remove what is left"""
         await self._io(self._ops.fsync_dir, chosen.parent)
         if record.strategy is not Strategy.LINK and record.phase is not Phase.MOVED:
             record.phase = Phase.MOVED
             await log.store(record.dumps())
 
         self._ops.checkpoint('before_commit')
-        await log.commit(chosen, version)
+        # Of the file that got the name: another one can be there already
+        await log.commit(chosen, record.version)
         self._ops.checkpoint('after_commit')
         await self._io(self._remove_leftovers, original, _optional(record.staging), chosen)
 
@@ -588,15 +555,13 @@ class Finaliser:
         The name is stored before, as for a move: the partial name stays, but
         it does not tell what the other one is
         """
-        identity = await self._io(self._ops.identity, source)
         number = 0
         while number < MAX_NUMBER:
-            number, has_it = await self._io(self._next_name, target, number, identity)
+            number, has_it = await self._io(self._next_name, target, number, record.source_identity)
             candidate = numbered(target, number)
             if has_it:
                 return candidate  # another name of the same file is as good
 
-            record.source_identity = identity
             await self._store_target(record, candidate, log)
             try:
                 await self._io(self._ops.link, source, candidate)
@@ -647,7 +612,7 @@ class Finaliser:
         """
         if strategy is Strategy.OVERWRITE:
             await self._store_target(record, target, log)
-            await self._io(self._ops.replace, source, target)
+            await self._io(self._move, self._ops.replace, source, target, record)
             self._ops.checkpoint('after_replace')
             return target
 
@@ -669,13 +634,13 @@ class Finaliser:
                 record.target_identity = identity
                 await self._store_target(record, candidate, log)
                 self._ops.checkpoint('after_placeholder')
-                await self._io(self._ops.replace, source, candidate)
+                await self._io(self._move, self._ops.replace, source, candidate, record)
                 self._ops.checkpoint('after_replace')
                 return candidate
 
             await self._store_target(record, candidate, log)
             try:
-                await self._io(self._ops.rename, source, candidate)
+                await self._io(self._move, self._ops.rename, source, candidate, record)
             except FileExistsError:
                 continue
 
@@ -683,6 +648,18 @@ class Finaliser:
             return candidate
 
         raise FileExistsError(errno.EEXIST, f"no free name for {target}")
+
+    def _move(
+        self, move: Callable[[Path, Path], None], source: Path, candidate: Path, record: FinalisationRecord
+    ) -> None:
+        """Some file systems give a file another number when it is moved, as
+        FAT does. So it is looked up at once, before anybody else gets a turn
+        """
+        move(source, candidate)
+        moved, version = self._ops.stamp(candidate), record.version
+        if moved is not None and version is not None and moved[:2] == version[:2]:
+            assert record.source_identity is not None
+            record.source_identity = [record.source_identity[0], moved[2]]
 
     async def _store_target(self, record: FinalisationRecord, candidate: Path, log: FinalisationLog) -> None:
         record.target = str(candidate)
@@ -775,10 +752,13 @@ class Finaliser:
             return _ambiguous("the copy is gone")
 
         # TARGET_RESERVED or MOVED: the source is the copy, when there is one
-        placed = self._placed(record, original)
+        placed = _optional(record.target) if self._has_its_name(record) else None
         if source_size is None:
             if placed is not None:
-                return Recovery(RecoveryKind.COMPLETE, local_path=placed)
+                return Recovery(RecoveryKind.COMPLETE, local_path=placed, version=record.version)
+
+            if original_size == record.expected_size:
+                return Recovery(RecoveryKind.FINALISE)  # it was the copy that is gone
 
             return _ambiguous("the data is gone and the target is not what it should be")
 
@@ -786,7 +766,7 @@ class Finaliser:
             return _ambiguous("the data is not what it should be")
 
         if record.phase is Phase.MOVED and placed is not None:
-            return Recovery(RecoveryKind.COMPLETE, local_path=placed)
+            return Recovery(RecoveryKind.COMPLETE, local_path=placed, version=record.version)
 
         return Recovery(RecoveryKind.FINALISE)
 

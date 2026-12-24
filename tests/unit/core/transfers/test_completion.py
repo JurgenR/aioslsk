@@ -156,6 +156,7 @@ class TestRecoveryStates:
             str(self.target),
             len(DATA),
             Phase.TARGET_RESERVED,
+            source_identity=[self.target.stat().st_dev, self.target.stat().st_ino],
             source_time=self.target.stat().st_mtime_ns,
         ).dumps()
 

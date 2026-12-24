@@ -662,7 +662,7 @@ class TransferService:
         await self._store.write_through(to_stored(record.data))
 
     async def complete_download(
-        self, record: TransferRecord, local_path: Path | None, *, recovering: bool = False
+        self, record: TransferRecord, local_path: Path | None, version: object = None, *, recovering: bool = False
     ) -> TransferState:
         """The file of a download is in its place: the transfer is complete
 
@@ -672,6 +672,7 @@ class TransferService:
         record and the published state are as they were, and the file stays
         where it is: a retry finds it and adopts it
 
+        :param version: of the file, as the storage tells it when it is read
         :param recovering: a recovery found the file of a paused or failed
             transfer in its place
         :raise InvalidTransition: the transfer is not in a state to complete
@@ -691,6 +692,7 @@ class TransferService:
 
         self._require_owned(record)
         _finished(record, local_path)
+        record.activity.version = version
         previous = transition(record, TransferState.COMPLETE, now, recovering=recovering)
         self._sync_following(record)
         self._on_changed(record, False)

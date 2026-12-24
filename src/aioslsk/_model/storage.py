@@ -53,6 +53,8 @@ class Recovery:
     local_path: Path | None = None
     """Where the file is, for ``COMPLETE``"""
     message: str = ''
+    version: object = None
+    """Of that file, see :class:`StoredBytes`"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,7 +142,8 @@ class DownloadStorage(Protocol):
 
     async def read(self, transfer: TransferSnapshot, offset: int, size: int) -> StoredBytes:
         """Read data of a download, which can be received or finalised at the
-        same time
+        same time. Of a finished file all bytes are of the version that is
+        told with them
 
         The library asks for bytes that it knows are there. A finalisation can
         have moved them after ``transfer`` was made: then this raises
@@ -149,7 +152,8 @@ class DownloadStorage(Protocol):
         :param transfer: a download that is ``COMPLETE`` is read from where it
             was put
         :param size: more than 0, fewer bytes may be returned
-        :raise FileNotFoundError: the data is not there, or not any more
+        :raise FileNotFoundError: the data is not there, or not any more. Also
+            when something of another size has its place
         :raise OSError: it cannot be read
         """
 

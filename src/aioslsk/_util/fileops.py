@@ -80,16 +80,18 @@ class FileOps:
         """Open a file that is there, for appending. It is not a link"""
         return os.open(long_path(path), os.O_WRONLY | os.O_APPEND | _OPEN_FLAGS)
 
-    def read_at(self, path: Path, offset: int, size: int) -> tuple[bytes, list[int]]:
+    def read_at(self, path: Path, offset: int, size: int) -> tuple[bytes, list[int], list[int]]:
         """Read from a file that is not kept open. Fewer bytes than ``size``
         when the file ends
 
-        :return: the bytes, and the :meth:`stamp` of the file that they are of
+        :return: the bytes, and the :meth:`stamp` of the file before and after
+            it was read
         """
         with open(long_path(path), 'rb') as file:
-            info = os.fstat(file.fileno())
+            before = os.fstat(file.fileno())
             file.seek(offset)
-            return file.read(size), _stamp(info)
+            data = file.read(size)
+            return data, _stamp(before), _stamp(os.fstat(file.fileno()))
 
     def write(self, fd: int, data: bytes | memoryview) -> int:
         return os.write(fd, data)

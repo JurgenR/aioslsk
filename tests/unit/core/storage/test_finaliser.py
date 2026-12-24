@@ -766,7 +766,10 @@ class TestRecoveryTable:
     async def test_target_reserved_and_the_move_finished(self, s: Setup):
         s.target.parent.mkdir(parents=True, exist_ok=True)
         s.target.write_bytes(DATA)
-        s.log = FakeLog(self.record(target=str(s.target), source_time=s.target.stat().st_mtime_ns))
+        written = s.target.stat().st_mtime_ns
+        s.log = FakeLog(
+            self.record(target=str(s.target), source_time=written, source_identity=self.own(s.target))
+        )
 
         verdict = await s.recover()
 
@@ -777,7 +780,13 @@ class TestRecoveryTable:
         s.target.write_bytes(DATA)
         written = s.target.stat().st_mtime_ns
         s.log = FakeLog(
-            self.record(phase=Phase.MOVED, strategy=Strategy.RENAME, target=str(s.target), source_time=written)
+            self.record(
+                phase=Phase.MOVED,
+                strategy=Strategy.RENAME,
+                target=str(s.target),
+                source_time=written,
+                source_identity=self.own(s.target),
+            )
         )
 
         assert (await s.recover()).kind is RecoveryKind.COMPLETE
@@ -1200,33 +1209,42 @@ class TestMovedButNotCommitted:
         finally:
             await s.storage.close()
 
-    async def test_also_when_the_disk_numbers_its_files_anew(
+    async def test_also_when_the_disk_was_mounted_again(
         self, tmp_path: Path, strategy: str, across_disks: bool, monkeypatch: pytest.MonkeyPatch
     ):
+        """The device has another number then"""
         s = await self.moved(tmp_path, strategy, across_disks)
         try:
-            monkeypatch.setattr(s.ops, 'identity', lambda path: [99, 99] if path.exists() else None)
+            identity = s.ops.identity
+
+            def mounted_again(path: Path) -> list[int] | None:
+                found = identity(path)
+                return None if found is None else [found[0] + 1, found[1]]
+
+            monkeypatch.setattr(s.ops, 'identity', mounted_again)
 
             assert (await s.recover()).kind is RecoveryKind.COMPLETE
         finally:
             await s.storage.close()
 
-    @pytest.mark.parametrize('same_number', [False, True])
+    @pytest.mark.parametrize('how', ['replaced', 'replaced with the same time', 'written to'])
     async def test_a_file_of_the_same_size_is_not_it(
-        self, tmp_path: Path, strategy: str, across_disks: bool, same_number: bool, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, strategy: str, across_disks: bool, how: str
     ):
-        """Not even when it got the number of the file that it replaced"""
         s = await self.moved(tmp_path, strategy, across_disks)
         try:
-            other = tmp_path / 'other'
-            other.write_bytes(DATA[::-1])
             written = s.target.stat().st_mtime_ns
-            identity = s.ops.identity(s.target)
-            other.replace(s.target)
-            os.utime(s.target, ns=(written + 10**9, written + 10**9))
-            if same_number:
-                monkeypatch.setattr(s.ops, 'identity', lambda path: identity if path.exists() else None)
+            if how == 'written to':
+                s.target.write_bytes(DATA[::-1])
+            else:
+                other = tmp_path / 'other'
+                other.write_bytes(DATA[::-1])
+                other.replace(s.target)
 
+            if how != 'replaced with the same time':
+                written += 10**9
+
+            os.utime(s.target, ns=(written, written))
             stored = s.log.data
             assert (await s.recover()).kind is RecoveryKind.FAILED
             with pytest.raises(OSError, match='is not it'):
@@ -1250,6 +1268,26 @@ class TestMovedButNotCommitted:
             assert s.log.data is None
         finally:
             await s.storage.close()
+
+
+async def test_the_partial_file_is_used_again_when_the_copy_is_gone(tmp_path: Path):
+    """On two disks it stays until the download is complete"""
+    s = across(Setup(tmp_path, FaultyOps(), use_links=False))
+    try:
+        s.partial()
+        s.ops.fail('fsync_dir', OSError(errno.EIO, 'sync'))
+        with pytest.raises(OSError, match='sync'):
+            await s.finalise()
+
+        other = tmp_path / 'other'
+        other.write_bytes(DATA[::-1])
+        other.replace(s.target)
+
+        assert (await s.recover()).kind is RecoveryKind.FINALISE
+        assert await s.finalise() == numbered(s.target, 1)
+        assert s.files() == {'track.flac': DATA[::-1], 'track (1).flac': DATA}
+    finally:
+        await s.storage.close()
 
 
 class TestTheLastCopy:

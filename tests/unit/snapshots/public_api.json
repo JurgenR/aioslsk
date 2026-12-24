@@ -411,7 +411,7 @@
     "PartialWriter.close": "async def(self) -> 'None'",
     "PartialWriter.flush": "async def(self) -> 'None'",
     "PartialWriter.write": "async def(self, data: 'bytes') -> 'None'",
-    "Recovery": "class Recovery(object) init(kind: 'RecoveryKind', local_path: 'Path | None' = None, message: 'str' = '') -> None",
+    "Recovery": "class Recovery(object) init(kind: 'RecoveryKind', local_path: 'Path | None' = None, message: 'str' = '', version: 'object' = None) -> None",
     "RecoveryKind": "enum(NOTHING, FINALISE, COMPLETE, FAILED)",
     "StoredBytes": "class StoredBytes(object) init(data: 'bytes', version: 'object' = None) -> None"
   }

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from datetime import datetime, timezone
+import errno
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -145,6 +146,57 @@ class TestFolder:
         places = [rig.transfers.service.snapshot(record).destination for record in queued]
         album = rig.root / 'downloads' / 'Album'
         assert places == [album / 'Disc_1' / 'a.flac', album / 'Disc_1' / 'b.flac', album / 'Disc_1 (1)' / 'a.flac']
+
+    async def test_two_at_the_same_time_do_not_share_a_folder(self, rig: Rig):
+        first: list[TransferRecord] = []
+        second: list[TransferRecord] = []
+
+        await asyncio.gather(
+            rig.transfers.download_files('alice', ['Music\\Album\\Disc:1\\a.flac'], 1, first.extend),
+            rig.transfers.download_files('alice', ['Music\\Album\\Disc_1\\b.flac'], 1, second.extend),
+        )
+
+        places = [rig.transfers.service.snapshot(record).destination for record in (*first, *second)]
+        album = rig.root / 'downloads' / 'Album'
+        assert places == [album / 'Disc_1' / 'a.flac', album / 'Disc_1 (1)' / 'b.flac']
+        assert len(rig.transfers._folders) == 0
+
+    async def test_who_leaves_makes_place_for_the_next(
+        self, rig: Rig, scope: TaskScope, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Another user does not wait at all"""
+        insert = rig.store.insert
+        reached, release = asyncio.Event(), asyncio.Event()
+
+        async def waiting(transfer: Any) -> Any:
+            if transfer.remote_path.endswith('first.flac'):
+                reached.set()
+                await release.wait()
+
+            return await insert(transfer)
+
+        monkeypatch.setattr(rig.store, 'insert', waiting)
+        queued: list[TransferRecord] = []
+
+        def download(username: str, name: str) -> asyncio.Task[None]:
+            paths = [f'Music\\Album\\{name}.flac']
+            return scope.spawn(rig.transfers.download_files(username, paths, 1, queued.extend), name=name)
+
+        first = download('alice', 'first')
+        await until_reached(reached, first)
+        second, third = download('alice', 'second'), download('alice', 'third')
+        await download('bob', 'other')
+        await let_the_loop_run()
+        assert [record.username for record in queued] == ['bob']
+
+        second.cancel()
+        first.cancel()
+        release.set()
+        await asyncio.wait([first, second, third])
+
+        assert first.cancelled() and second.cancelled()
+        names = [record.remote_path.rpartition('\\')[2] for record in queued]
+        assert names == ['other.flac', 'first.flac', 'third.flac']
 
     async def test_a_download_that_exists_stays_as_it_is(self, rig: Rig):
         existing = await rig.transfers.download('alice', self.paths(1)[0], filename='mine')
@@ -1312,6 +1364,52 @@ class TestRestart:
 
         assert record.removed
         assert results[0] is None and isinstance(results[1], StaleTransferError)
+
+
+class TestResumeAfterTheMove:
+    """The file got its name, and a failure came before that was stored"""
+
+    @pytest.mark.parametrize('across', [False, True])
+    async def test_nothing_is_left_behind(self, tmp_path: Path, clock: ManualClock, scope: TaskScope, across: bool):
+        rig = Rig(tmp_path, clock, scope, use_links=False)
+        if across:
+            rig.ops.device = lambda path: 1 if '.incomplete' in str(path) else 2  # type: ignore[method-assign]
+
+        try:
+            record = await rig.download()
+            rig.ops.fail('fsync_dir', OSError(errno.EIO, 'sync'))
+            with pytest.raises(OSError, match='sync'):
+                await rig.transfers.controller.finalise(record)
+
+            rig.transfers.controller._move(record, S.PAUSED)
+
+            await rig.transfers.controller.resume(record)
+
+            assert (record.state, record.data.local_path) == (S.COMPLETE, rig.target)
+            assert record.activity.version == rig.ops.stamp(rig.target)
+            assert rig.target.read_bytes() == DATA
+            assert list((tmp_path / 'downloads' / '.incomplete').iterdir()) == []
+        finally:
+            await rig.transfers.stop()
+            await rig.storage.close()  # type: ignore[attr-defined]
+
+    async def test_a_clean_up_that_fails_does_not_stop_it(self, tmp_path: Path, clock: ManualClock, scope: TaskScope):
+        rig = Rig(tmp_path, clock, scope, use_links=False)
+        try:
+            record = await rig.download()
+            rig.ops.fail('fsync_dir', OSError(errno.EIO, 'sync'), times=2)
+            with pytest.raises(OSError, match='sync'):
+                await rig.transfers.controller.finalise(record)
+
+            rig.transfers.controller._move(record, S.PAUSED)
+
+            await rig.transfers.controller.resume(record)
+
+            assert (record.state, record.data.local_path) == (S.COMPLETE, rig.target)
+            assert record.data.finalisation is None
+        finally:
+            await rig.transfers.stop()
+            await rig.storage.close()  # type: ignore[attr-defined]
 
 
 class TestSetDestination:
