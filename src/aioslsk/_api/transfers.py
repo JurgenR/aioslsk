@@ -8,7 +8,7 @@ from collections.abc import Collection, Iterable, Sequence
 import logging
 from typing import Protocol
 
-from .._model.enums import TransferDirection, TransferState
+from .._model.enums import RemoteSharesStatus, TransferDirection, TransferState
 from .._model.errors import AioSlskError, ClientStoppedError, TransferRemovedError
 from .._model.paths import REMOTE_SEPARATOR, StrPath, split_remote_path
 from .._model.shares import DirectoryListing, SharesListing
@@ -17,12 +17,33 @@ from .._model.types import TransferId
 from .._core.transfers.record import TransferRecord
 from .._util.tasks import run_uninterruptible
 from .handles import Transfer, TransferComponent
+from .remote_shares import RemoteShares
 from .run import RunAccess
 from .users import BROWSE_TIMEOUT
 
 __all__ = ['DirectoryDownloadError', 'Transfers']
 
 logger = logging.getLogger(__name__)
+
+
+class _FoundFiles:
+    """The files of a directory that can be queued"""
+
+    def __init__(self) -> None:
+        self.paths: dict[str, None] = {}
+        """In the order that they came, a user can send a file twice"""
+        self.refused: int = 0
+        """Files with a name that is not the name of one file"""
+
+    def add(self, listings: Iterable[DirectoryListing]) -> None:
+        for listing in listings:
+            start = len(listing.directory) + len(REMOTE_SEPARATOR)
+            for file in listing.files:
+                name = file.remote_path[start:]
+                if name in ('', '.', '..') or REMOTE_SEPARATOR in name:
+                    self.refused += 1
+                else:
+                    self.paths[file.remote_path] = None
 
 
 class DirectoryLister(Protocol):
@@ -132,6 +153,8 @@ class Transfers:
         *,
         recursive: bool = True,
         directory: StrPath | None = None,
+        shares: RemoteShares | None = None,
+        timeout: float = BROWSE_TIMEOUT,
     ) -> builtins.list[Transfer]:
         """Queue a download of every file in a directory of ``username``
 
@@ -155,13 +178,21 @@ class Transfers:
             take minutes. Without it only the one directory is asked
         :param directory: what the folder is put in, absolute or relative to
             the download directory
+        :param shares: a complete list of the user from ``users.open_shares()``.
+            The files are taken from it and the user is not asked, which saves
+            a lot when more than one directory is downloaded
+        :param timeout: seconds to wait for the list of everything, from the
+            moment that the user was asked. It is not used without
+            ``recursive`` or with ``shares``
         :return: the downloads in the order that the user sent the files. There
             are none when the user does not share the directory
-        :raise ValueError: ``remote_directory`` is empty, or there is no
-            download directory in the settings and ``directory`` is not
-            absolute
+        :raise ValueError: ``remote_directory`` is empty, the timeout is not
+            more than 0, ``shares`` is of another user or not complete, or
+            there is no download directory in the settings and ``directory``
+            is not absolute
         :raise UnsafeDownloadPathError: ``directory`` leaves the download
             directory
+        :raise AioSlskError: ``shares`` is closed, or cannot be read from disk
         :raise PeerError: the user could not be reached, or what it sent
             cannot be read
         :raise RequestTimeoutError: the user did not answer in time
@@ -178,17 +209,31 @@ class Transfers:
         if depth < 0:
             raise ValueError("remote_directory must not be empty")
 
+        if not timeout > 0:
+            raise ValueError("timeout must be more than 0")
+
+        if shares is not None:
+            _check_shares(shares, username)
+
         transfers, store_id = self._current()
         transfers.check_directory(directory)
-        users = self._access.current().user_service
-        paths = await self._paths_in(users, username, remote_directory, recursive)
+        found = _FoundFiles()
+        if shares is not None:
+            await shares._opened.read_directory(remote_directory, recursive, found.add)
+        else:
+            users = self._access.current().user_service
+            await self._ask(users, username, remote_directory, recursive, timeout, found)
+
+        if found.refused:
+            logger.warning("%s sent %d files without a usable name, they are not queued", username, found.refused)
+
         queued: builtins.list[Transfer] = []
 
         def add(records: Sequence[TransferRecord]) -> None:
             queued.extend(self._handle(record, store_id) for record in records)
 
         try:
-            await transfers.download_files(username, paths, depth, add, directory=directory)
+            await transfers.download_files(username, tuple(found.paths), depth, add, directory=directory)
 
         except asyncio.CancelledError as exc:
             vars(exc)['queued'] = tuple(queued)
@@ -200,20 +245,21 @@ class Transfers:
         return queued
 
     @staticmethod
-    async def _paths_in(
-        users: DirectoryLister, username: str, remote_directory: str, recursive: bool
-    ) -> tuple[str, ...]:
-        """The files to queue, without keeping the lists that they are from"""
+    async def _ask(
+        users: DirectoryLister,
+        username: str,
+        remote_directory: str,
+        recursive: bool,
+        timeout: float,
+        found: _FoundFiles,
+    ) -> None:
+        """What the user sends is not kept after this, only the paths are"""
         if recursive:
-            listings = (await users.browse(username, BROWSE_TIMEOUT, remote_directory)).directories
+            listings = (await users.browse(username, timeout, remote_directory)).directories
         else:
             listings = (await users.get_directory(username, remote_directory),)
 
-        paths, refused = await run_uninterruptible(None, _file_paths, listings)
-        if refused:
-            logger.warning("%s sent %d files without a usable name, they are not queued", username, refused)
-
-        return paths
+        await run_uninterruptible(None, found.add, listings)
 
     def get(self, transfer_id: int) -> Transfer | None:
         """The transfer with this id, ``None`` when there is none
@@ -272,20 +318,9 @@ class Transfers:
                 await transfers.controller.remove(record)
 
 
-def _file_paths(listings: Iterable[DirectoryListing]) -> tuple[tuple[str, ...], int]:
-    """
-    :return: the paths of the files, each of them once, and how many files
-        have a name that is not the name of one file
-    """
-    paths: dict[str, None] = {}
-    refused = 0
-    for listing in listings:
-        start = len(listing.directory) + len(REMOTE_SEPARATOR)
-        for file in listing.files:
-            name = file.remote_path[start:]
-            if name in ('', '.', '..') or REMOTE_SEPARATOR in name:
-                refused += 1
-            else:
-                paths[file.remote_path] = None
+def _check_shares(shares: RemoteShares, username: str) -> None:
+    if shares.username != username:
+        raise ValueError(f"shares is the list of {shares.username}, not of {username}")
 
-    return tuple(paths), refused
+    if shares.status is not RemoteSharesStatus.COMPLETE:
+        raise ValueError(f"shares is not complete, it is {shares.status.value}")

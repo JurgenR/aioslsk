@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import suppress
 import gc
 import logging
@@ -20,6 +20,7 @@ from aioslsk._core.users.remote_lists import RemoteList
 from aioslsk._model.enums import RemoteSharesStatus as Status
 from aioslsk._model.errors import AioSlskError, ClientStoppedError, PeerError, RequestTimeoutError, StoreError
 from aioslsk._model.events import RemoteSharesChanged
+from aioslsk._model.shares import DirectoryListing
 from aioslsk._store import remote_shares
 from aioslsk._transport.errors import ConnectionLost
 from aioslsk._transport.types import CloseReason
@@ -27,7 +28,7 @@ from aioslsk._util.clock import ManualClock
 from aioslsk._util.tasks import TaskScope
 from aioslsk.protocol import messages as m
 from aioslsk.protocol import share_list
-from aioslsk.protocol.errors import LimitExceededError
+from aioslsk.protocol.errors import LimitExceededError, ProtocolError
 from aioslsk.protocol.primitives import DirectoryData, FileData
 from tests.unit.core.users.test_service import PoolConnection, Service
 from tests.waiting import eventually, let_the_loop_run
@@ -482,3 +483,54 @@ async def test_connections_of_the_user_are_closed_with_it(s: Service, open_share
     shares = await open_shares()
     await shares.close()
     assert other.aborted
+
+
+class TestReadingADirectory:
+    """What a download of a directory asks"""
+
+    async def read(self, shares: RemoteShares, path: str, *, recursive: bool = True) -> list[list[str]]:
+        found: list[list[str]] = []
+
+        def add(listings: Sequence[DirectoryListing]) -> None:
+            assert threading.current_thread() is not threading.main_thread()
+            found.append([file.remote_path for listing in listings for file in listing.files])
+
+        await shares._opened.read_directory(path, recursive, add)
+        return found
+
+    async def test_some_at_a_time(self, s: Service, open_shares: Opener, monkeypatch):
+        monkeypatch.setattr(remote_lists, 'READ_FILES', 3)
+        monkeypatch.setattr(remote_lists, 'READ_PARTS', 2)
+        sizes = {'a\\5': 5, 'a': 1, 'b': 1, 'a\\0': 0, 'a\\1': 1, 'a\\2': 2}
+        async with await open_shares() as shares:
+            sent = [directory(path, count) for path, count in sizes.items()]
+            await s.shares_from(s.pool.connected[0], m.PeerSharesReply.Request(sent, locked_directories=sent[:1]))
+
+            found = await self.read(shares, 'a')
+
+            assert [len(batch) for batch in found] == [5, 1, 3]
+            assert [path for batch in found for path in batch] == [
+                f'{path}\\{index}.mp3' for path, count in sizes.items() if path != 'b' for index in range(count)
+            ]
+            assert await self.read(shares, 'a', recursive=False) == [['a\\0.mp3']]
+            assert await self.read(shares, 'c') == []
+
+    async def test_files_that_cannot_be_read(self, s: Service, open_shares: Opener, monkeypatch):
+        async with await open_shares() as shares:
+            await s.shares_from(s.pool.connected[0], m.PeerSharesReply.Request([directory('a')]))
+            monkeypatch.setattr(remote_lists, '_files', damaged)
+
+            with pytest.raises(PeerError, match='the files of a cannot be read'):
+                await self.read(shares, 'a')
+
+    async def test_a_list_that_is_closed(self, s: Service, open_shares: Opener):
+        shares = await open_shares()
+        await s.shares_from(s.pool.connected[0], m.PeerSharesReply.Request([directory('a')]))
+        await shares.close()
+
+        with pytest.raises(AioSlskError, match='closed'):
+            await self.read(shares, 'a')
+
+
+def damaged(part: object) -> None:
+    raise ProtocolError('damaged')

@@ -641,6 +641,19 @@ async def test_downloading_a_directory_of_another_client(make, music: Path, tmp_
         assert await bob.transfers.download_directory('alice', 'Music\\album', recursive=False) == transfers[:1]
         assert await bob.transfers.download_directory('alice', 'Music\\nothing') == []
 
+        # From a list that is there, after the user left
+        async with await bob.users.open_shares('alice') as shares:
+            async with asyncio.timeout(20):
+                assert await shares.wait() is RemoteSharesStatus.COMPLETE
+
+            await alice.client.stop()
+            assert await bob.transfers.download_directory('alice', 'Music\\album', shares=shares) == transfers
+            for remote_path, recursive in (('Music\\album', False), ('Music\\album\\CD1', True)):
+                [found] = await bob.transfers.download_directory(
+                    'alice', remote_path, shares=shares, recursive=recursive
+                )
+                assert found in transfers
+
     finally:
         await bob.stop()
 

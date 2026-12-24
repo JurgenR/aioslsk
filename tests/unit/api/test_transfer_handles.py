@@ -10,14 +10,16 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 
+from aioslsk._api.remote_shares import RemoteShares
 from aioslsk._api.run import RunAccess
 from aioslsk._api.transfers import DirectoryDownloadError
 from aioslsk._api.transfers import Transfers as TransfersApi
 from aioslsk._api.users import BROWSE_TIMEOUT
 from aioslsk._core.transfers.component import Transfers
 from aioslsk._model.config import DownloadConfig, TransferConfig
-from aioslsk._model.enums import TransferDirection, TransferFailure, TransferState
+from aioslsk._model.enums import RemoteSharesStatus, TransferDirection, TransferFailure, TransferState
 from aioslsk._model.errors import (
+    AioSlskError,
     ClientStoppedError,
     InvalidTransferOperation,
     PeerError,
@@ -102,6 +104,27 @@ def listing(directory: str, *names: str) -> DirectoryListing:
     return DirectoryListing(directory, tuple(files))
 
 
+class OpenedList:
+    """A list of shares that is on disk"""
+
+    def __init__(self, *directories: DirectoryListing) -> None:
+        self.directories = directories
+        self.username = 'alice'
+        self.status = RemoteSharesStatus.COMPLETE
+        self.closed = True
+        """So that nobody is warned about it"""
+        self.asked: list[tuple[str, bool]] = []
+        self.error: Exception | None = None
+
+    async def read_directory(self, directory: str, recursive: bool, add) -> None:
+        self.asked.append((directory, recursive))
+        for listing in self.directories:
+            add([listing])
+
+        if self.error is not None:
+            raise self.error
+
+
 class TestDownloadDirectory:
     ALBUM = 'Music\\Album'
 
@@ -163,6 +186,55 @@ class TestDownloadDirectory:
     async def test_a_directory_that_is_not_shared(self, rig: Rig):
         rig.user_service = Lister()
         assert await rig.api.download_directory('alice', self.ALBUM) == []
+
+    async def test_from_a_list_that_is_there(self, rig: Rig, caplog: pytest.LogCaptureFixture):
+        first, second = listing(self.ALBUM, 'b', 'x\\y'), listing(self.ALBUM + '\\CD1', 'c')
+        opened = OpenedList(first, second, listing(self.ALBUM, 'b'))
+        shares = RemoteShares(opened)  # type: ignore[arg-type]
+
+        found = await rig.api.download_directory('alice', self.ALBUM, shares=shares)
+
+        assert [transfer.remote_path for transfer in found] == ['Music\\Album\\b', 'Music\\Album\\CD1\\c']
+        assert found[1].snapshot().destination == rig.root / 'downloads' / 'Album' / 'CD1' / 'c'
+        assert 'alice sent 1 files' in caplog.text
+        assert await rig.api.download_directory('alice', self.ALBUM, shares=shares, recursive=False) == found
+        assert opened.asked == [(self.ALBUM, True), (self.ALBUM, False)]
+        assert rig.user_service.asked == []
+
+    @pytest.mark.parametrize('status', [status for status in RemoteSharesStatus if status != 'complete'])
+    async def test_a_list_that_is_not_complete(self, rig: Rig, status: RemoteSharesStatus):
+        opened = OpenedList(listing(self.ALBUM, 'b'))
+        opened.status = status
+        with pytest.raises(ValueError, match=f'not complete, it is {status.value}'):
+            await rig.api.download_directory('alice', self.ALBUM, shares=RemoteShares(opened))  # type: ignore[arg-type]
+
+        assert opened.asked == []
+
+    async def test_a_list_of_another_user(self, rig: Rig):
+        opened = OpenedList(listing(self.ALBUM, 'b'))
+        with pytest.raises(ValueError, match='of alice, not of bob'):
+            await rig.api.download_directory('bob', self.ALBUM, shares=RemoteShares(opened))  # type: ignore[arg-type]
+
+        assert opened.asked == []
+
+    async def test_a_list_that_ends_half_way(self, rig: Rig):
+        opened = OpenedList(listing(self.ALBUM, 'b'))
+        opened.error = AioSlskError('closed')
+        with pytest.raises(AioSlskError, match='closed') as caught:
+            await rig.api.download_directory('alice', self.ALBUM, shares=RemoteShares(opened))  # type: ignore[arg-type]
+
+        assert not isinstance(caught.value, DirectoryDownloadError)
+        assert rig.api.list() == []
+
+    async def test_how_long_the_user_may_take(self, rig: Rig):
+        await rig.api.download_directory('alice', self.ALBUM, timeout=900)
+        assert rig.user_service.asked == [('alice', 900, self.ALBUM)]
+
+        for timeout in (0, -1, float('nan')):
+            with pytest.raises(ValueError, match='timeout'):
+                await rig.api.download_directory('alice', self.ALBUM, timeout=timeout)
+
+        assert len(rig.user_service.asked) == 1
 
     async def test_what_is_wrong_is_said_before_the_user_is_asked(self, rig: Rig):
         for name in ('', '\\'):

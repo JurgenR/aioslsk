@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 import logging
 
 from ..._model.enums import RemoteSharesStatus
 from ..._model.errors import AioSlskError, ClientStoppedError, PeerError, StoreError
 from ..._model.events import Event, RemoteSharesChanged
 from ..._model.paths import REMOTE_SEPARATOR, split_remote_path
-from ..._model.shares import RemoteDirectory, RemoteFile
+from ..._model.shares import DirectoryListing, RemoteDirectory, RemoteFile
 from ..._model.types import ListingId
-from ..._store.remote_shares import RemoteShareFile, RemoteShareFiles
+from ..._store.remote_shares import RemoteShareFile, RemoteShareFiles, StoredPart
 from ..._util.clock import Clock
 from ..._util.tasks import Once, ScopeClosedError, TaskScope, run_uninterruptible
 from ...protocol.errors import ProtocolError
@@ -32,6 +32,10 @@ MAX_OPEN: int = 100
 """Lists that are open or wait, each has a database"""
 EVENT_INTERVAL: float = 1
 """Seconds between two events about a list that comes in"""
+READ_FILES: int = 10_000
+"""Files that are read at once, about, when all that is in a directory is asked"""
+READ_PARTS: int = 500
+"""Directories, or parts of them, that are read at once"""
 
 
 class RemoteList:
@@ -197,7 +201,7 @@ class RemoteList:
                 break
 
             self._check()
-            data = await self._file.read(part)
+            [data] = await self._file.read([part])
             try:
                 files = await run_uninterruptible(None, _files, data)
 
@@ -208,6 +212,33 @@ class RemoteList:
 
         self._check()
         return tuple(found)
+
+    async def read_directory(
+        self, directory: str, recursive: bool, add: Callable[[Sequence[DirectoryListing]], None]
+    ) -> None:
+        """Read the files of a directory that are not locked, some at a time
+        and in the order that the user sent them
+
+        :param recursive: also what is in the directories below it
+        :param add: gets what was read, in a thread. A directory can come in
+            parts
+        """
+        self._check()
+        if recursive:
+            parts = await self._file.parts_below(directory)
+        else:
+            parts = await self._file.parts(directory, locked=False)
+
+        for batch in _batches(parts):
+            self._check()
+            data = await self._file.read(batch)
+            try:
+                await run_uninterruptible(None, lambda found: add(_listings(found)), data)
+
+            except ProtocolError as exc:
+                raise PeerError(f"the files of {directory} cannot be read : {exc}") from exc
+
+        self._check()
 
     async def wait(self) -> RemoteSharesStatus:
         self._check()
@@ -329,3 +360,19 @@ def _normal(path: str) -> str:
 
 def _files(part: DirectoryPart) -> tuple[RemoteFile, ...]:
     return remote_files(part.files(), part.path.rstrip(REMOTE_SEPARATOR))
+
+
+def _listings(parts: Sequence[DirectoryPart]) -> list[DirectoryListing]:
+    return [DirectoryListing(part.path.rstrip(REMOTE_SEPARATOR), _files(part)) for part in parts]
+
+
+def _batches(parts: Sequence[StoredPart]) -> list[Sequence[StoredPart]]:
+    batches = []
+    start = files = 0
+    for end, part in enumerate(parts, 1):
+        files += part.files
+        if files >= READ_FILES or end - start >= READ_PARTS or end == len(parts):
+            batches.append(parts[start:end])
+            start, files = end, 0
+
+    return batches
