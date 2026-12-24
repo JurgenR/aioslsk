@@ -301,6 +301,7 @@ class _ClientRun:
         self.connector.set_acceptor(PeerKind.DISTRIBUTED, self.distributed.accept)
         self.link.set_close_handler(self.session.on_server_closed)
         self.session.set_status_listener(self.users.own_status_changed)
+        self.session.set_privileges_listener(self.users.own_privileges_told)
         self.session.set_password_listener(holder.password_changed)
         holder.set_validator(self.shares.check_config)
         self._hooks: list[ConfigHook] = [self.limits, self.users, self.interests, self.shares]

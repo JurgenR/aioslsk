@@ -92,7 +92,8 @@ class Session:
 
         When the server confirms it, the new password is put in
         ``Config.credentials`` and used from the next login on. ``ConfigChanged``
-        says so, for the application to save it
+        says so, for the application to save it. A second change waits for the
+        first one to end
 
         :raise ValueError: ``new`` is empty
         :raise RequestTimeoutError: the server did not confirm it, the old
@@ -118,7 +119,7 @@ class Session:
 
     @property
     def privileged_users(self) -> frozenset[str]:
-        """The users with privileges"""
+        """The users with privileges, and ourselves when we have them"""
         return self._access.last().users.privileged
 
     @property

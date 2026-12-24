@@ -127,6 +127,8 @@ class Session:
         """What was left of our privileges in the last answer, and when it came"""
         self._on_status: Callable[[UserStatus], None] | None = None
         self._on_password: Callable[[str], None] | None = None
+        self._on_privileged: Callable[[bool], None] | None = None
+        self._password_turn: asyncio.Lock = asyncio.Lock()
 
     @property
     def state(self) -> ClientState:
@@ -147,6 +149,12 @@ class Session:
         session. The listener does not raise
         """
         self._on_status = listener
+
+    def set_privileges_listener(self, listener: Callable[[bool], None]) -> None:
+        """Call ``listener(privileged)`` when the server told whether we have
+        privileges, also when that is what we knew. The listener does not raise
+        """
+        self._on_privileged = listener
 
     def set_password_listener(self, listener: Callable[[str], None]) -> None:
         """Call ``listener(password)`` when the server changed our password. It
@@ -230,7 +238,8 @@ class Session:
 
     async def change_password(self, password: str) -> None:
         """Change the password of the account and wait for the server to say
-        that it did
+        that it did. One at a time: the server only repeats the password, so
+        the answers to two that are the same cannot be told apart
 
         :raise ValueError: ``password`` is empty
         :raise RequestTimeoutError: the server did not confirm it
@@ -240,7 +249,8 @@ class Session:
         if not password:
             raise ValueError("the password is empty")
 
-        await ask(self._link, m.NewPassword.Response, m.NewPassword.Request(password), key=password)
+        async with self._password_turn:
+            await ask(self._link, m.NewPassword.Response, m.NewPassword.Request(password), key=password)
 
     async def check_privileges(self) -> timedelta:
         """Ask how much is left of our privileges
@@ -308,6 +318,9 @@ class Session:
             previous = max(before - timedelta(seconds=round(now - asked)), timedelta())
 
         self._privileges = time_left, now
+        if self._on_privileged is not None:
+            self._on_privileged(bool(time_left))
+
         if previous is None or bool(previous) is not bool(time_left) or abs(time_left - previous) > PRIVILEGES_MARGIN:
             self._publish(PrivilegesChanged(time_left, previous))
 

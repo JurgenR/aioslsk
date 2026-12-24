@@ -127,6 +127,11 @@ class UserRegistry:
         if self._username is not None:
             self.apply_status(self._username, status)
 
+    def own_privileges_told(self, privileged: bool) -> None:
+        """The server told whether we have privileges"""
+        if self._username is not None:
+            self._set_privileged(self._username, privileged)
+
     @property
     def username(self) -> str | None:
         """Our own name, while there is a session"""
