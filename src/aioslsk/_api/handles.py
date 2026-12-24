@@ -7,7 +7,7 @@ starts again on the same database, and says so when the transfer is gone
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Protocol
 
 from .._core.transfers.record import FINISHED, InvalidTransition, TransferRecord
@@ -55,6 +55,16 @@ class TransferComponent(Protocol):
         filename: str | None = None,
         paused: bool = False,
     ) -> TransferRecord: ...
+    def check_directory(self, directory: StrPath | None) -> None: ...
+    async def download_files(
+        self,
+        username: str,
+        remote_paths: Sequence[str],
+        depth: int,
+        queued: Callable[[Sequence[TransferRecord]], None],
+        *,
+        directory: StrPath | None = None,
+    ) -> None: ...
     async def set_destination(
         self, record: TransferRecord, *, directory: StrPath | None = None, filename: str | None = None
     ) -> None: ...

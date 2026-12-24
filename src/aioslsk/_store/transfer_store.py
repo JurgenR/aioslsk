@@ -26,7 +26,7 @@ from functools import partial
 import logging
 import sqlite3
 import threading
-from typing import Any
+from typing import Any, TypeAlias
 
 from .._model.enums import TransferDirection, TransferFailure, TransferState
 from .db import Database, store_error
@@ -81,6 +81,9 @@ _INSERT = (
 )
 _SELECT = f"SELECT {', '.join(_FIELD_ORDER)} FROM transfers ORDER BY id"
 
+
+_Outcomes: TypeAlias = list[int | UnicodeEncodeError]
+"""The id of each new row, or why it cannot be stored"""
 
 MAX_INTEGER: int = 2**63 - 1
 """The largest integer SQLite stores, a size of the protocol can be larger"""
@@ -141,7 +144,9 @@ class TransferStore:
         """The change that came last, for each transfer that is queued"""
         self._scheduled: bool = False
         self._asked: int = 0
-        self._inserting: set[asyncio.Future[int]] = set()
+        self._new: _NewRows | None = None
+        """What the next insert joins, until the writer gets to it"""
+        self._inserting: set[asyncio.Future[_Outcomes]] = set()
         """The inserts that are not over, also of callers that are gone"""
 
     @property
@@ -159,36 +164,68 @@ class TransferStore:
 
         The id of ``transfer`` is ignored. A caller that is cancelled does not
         get the id, the row is deleted again then
+
+        What waits for the writer at the same time is committed together, in
+        the order that it was asked: a durable commit takes as long for one row
+        as for hundreds
         """
         _check(transfer)
-        values = _values(transfer)[1:]
-
-        def run(connection: sqlite3.Connection) -> int:
-            cursor = connection.execute(_INSERT, values)
-            assert cursor.lastrowid is not None
-            return cursor.lastrowid
-
-        future = self._database.write_nowait(run, durable=True)
-        future.add_done_callback(_retrieved)
+        future, index = self._join(_values(transfer)[1:])
         # The cleanup is a callback from the start, so it is always before the
         # ones of whoever waits for the insert to be over, like flush()
         left = _Left()
-        future.add_done_callback(lambda future: self._clean_up(future, left))
+        future.add_done_callback(lambda future: self._clean_up(future, index, left))
         self._inserting.add(future)
         future.add_done_callback(self._inserting.discard)
         try:
-            transfer_id = await asyncio.shield(future)
+            outcome = (await asyncio.shield(future))[index]
         except sqlite3.Error as exc:
             raise store_error(exc) from exc
         except asyncio.CancelledError:
             # Nobody gets the id: the row would be a transfer that nobody owns
             left.set()
             if future.done():
-                self._clean_up(future, left)
+                self._clean_up(future, index, left)
 
             raise
 
-        return replace(transfer, id=transfer_id)
+        if isinstance(outcome, UnicodeEncodeError):
+            raise outcome
+
+        return replace(transfer, id=outcome)
+
+    def _join(self, values: tuple[Any, ...]) -> tuple[asyncio.Future[_Outcomes], int]:
+        """Add a row to the ones that wait for the writer
+
+        :return: the outcomes of the rows, and which of them is this one
+        """
+        with self._lock:
+            new = self._new
+            if new is not None and new.future is not None:
+                new.rows.append(values)
+                return new.future, len(new.rows) - 1
+
+            self._new = new = _NewRows(values)
+
+        try:
+            future = self._database.write_nowait(partial(self._insert_rows, new), durable=True)
+        except BaseException:
+            with self._lock:
+                self._new = None
+
+            raise
+
+        new.future = future
+        future.add_done_callback(_retrieved)
+        return future, 0
+
+    def _insert_rows(self, new: _NewRows, connection: sqlite3.Connection) -> _Outcomes:
+        """In the writer, what is asked from here on goes in the next batch"""
+        with self._lock:
+            if self._new is new:
+                self._new = None
+
+        return [_insert(connection, values) for values in new.rows]
 
     @staticmethod
     def check(transfer: StoredTransfer) -> None:
@@ -465,23 +502,38 @@ class TransferStore:
             if not waiter.done():
                 waiter.set_exception(_translated(error))
 
-    def _clean_up(self, future: asyncio.Future[int], left: _Left) -> None:
+    def _clean_up(self, future: asyncio.Future[_Outcomes], index: int, left: _Left) -> None:
         """On the loop: delete the row of an insert, if the caller is gone"""
         if left.done or not left.left:
             return
 
         left.done = True
-        self._delete_orphan(future)
+        self._delete_orphan(future, index)
 
-    def _delete_orphan(self, future: asyncio.Future[int]) -> None:
+    def _delete_orphan(self, future: asyncio.Future[_Outcomes], index: int) -> None:
         """On the loop: a row was inserted for a caller that is gone"""
         if future.cancelled() or future.exception() is not None:
             return
 
+        outcome = future.result()[index]
+        if isinstance(outcome, UnicodeEncodeError):
+            return
+
         try:
-            self.delete(future.result())
+            self.delete(outcome)
         except RuntimeError:
-            logger.warning("the transfer %d was inserted for a caller that left", future.result())
+            logger.warning("the transfer %d was inserted for a caller that left", outcome)
+
+
+class _NewRows:
+    """New transfers that are committed together"""
+
+    __slots__ = ('future', 'rows')
+
+    def __init__(self, first: tuple[Any, ...]) -> None:
+        self.rows: list[tuple[Any, ...]] = [first]
+        self.future: asyncio.Future[_Outcomes] | None = None
+        """The outcomes, once the writer is asked"""
 
 
 class _Left:
@@ -534,6 +586,20 @@ def _apply(connection: sqlite3.Connection, batch: list[_Change]) -> None:
             connection.execute(_UPSERT, _values(change.row))
         else:
             connection.execute("DELETE FROM transfers WHERE id = ?", (change.key,))
+
+
+def _insert(connection: sqlite3.Connection, values: tuple[Any, ...]) -> int | UnicodeEncodeError:
+    """
+    :return: the id, or why this row alone cannot be stored: the others that
+        it is committed with have nothing to do with it
+    """
+    try:
+        cursor = connection.execute(_INSERT, values)
+    except UnicodeEncodeError as exc:
+        return exc
+
+    assert cursor.lastrowid is not None
+    return cursor.lastrowid
 
 
 def _values(change: StoredTransfer | Any) -> tuple[Any, ...]:

@@ -11,7 +11,7 @@ from ..._model.enums import UploadPermission, UserStatus
 from ..._model.errors import PeerError, RequestTimeoutError
 from ..._model.events import Event, UserInfoReceived
 from ..._model.paths import REMOTE_SEPARATOR
-from ..._model.shares import DirectoryListing, SharesListing
+from ..._model.shares import DirectoryListing, RemoteFile, SharesListing
 from ..._model.users import PeerAddress, UserInfo, UserStats, UserStatusInfo
 from ..._store.remote_shares import RemoteShareFiles
 from ..._transport.connection import MessageConnection
@@ -81,7 +81,7 @@ class UserService:
         self._clock: Clock = clock
         self._infos: Coalescer[str, UserInfo] = Coalescer(scope)
         self._share_lists: ShareLists = ShareLists(pool, requests, clock)
-        self._shares: Coalescer[tuple[str, float], SharesListing] = Coalescer(scope, cancel_unused=True)
+        self._shares: Coalescer[tuple[str, float, str | None], SharesListing] = Coalescer(scope, cancel_unused=True)
         self.remote_lists: RemoteLists = RemoteLists(self._share_lists, files, publish, scope, clock)
         self._directories: Coalescer[tuple[str, str], DirectoryListing] = Coalescer(scope)
 
@@ -170,13 +170,19 @@ class UserService:
         reply = await self._ask_peer(username, m.PeerUserInfoReply.Request, m.PeerUserInfoRequest.Request())
         return to_user_info(username, reply)
 
-    async def browse(self, username: str, timeout: float) -> SharesListing:
+    async def browse(self, username: str, timeout: float, below: str | None = None) -> SharesListing:
         """Everything that the user shares, asked from the user
 
+        :param below: only this directory and what is below it
         :raise PeerError: the user could not be reached, or did not send a
             complete list
         """
-        return await self._shares.run((username, timeout), lambda: self._share_lists.browse(username, timeout))
+        if below is not None:
+            below = below.rstrip(REMOTE_SEPARATOR)
+
+        return await self._shares.run(
+            (username, timeout, below), lambda: self._share_lists.browse(username, timeout, below)
+        )
 
     async def open_shares(self, username: str, timeout: float, total_timeout: float | None) -> RemoteList:
         """Ask for everything that the user shares and keep it on disk
@@ -202,8 +208,7 @@ class UserService:
             key=ticket,
         )
         found = [answer for answer in reply.directories if answer.name.rstrip(REMOTE_SEPARATOR) == directory]
-        listings = await run_uninterruptible(None, _listings, found)
-        return listings[0] if listings else DirectoryListing(directory, ())
+        return await run_uninterruptible(None, _merged, directory, found)
 
     async def _ask_peer(
         self,
@@ -275,3 +280,15 @@ def _listings(directories: Iterable[DirectoryData] | None) -> tuple[DirectoryLis
         listings.append(DirectoryListing(name, remote_files(directory.files, name)))
 
     return tuple(listings)
+
+
+def _merged(directory: str, answers: Iterable[DirectoryData]) -> DirectoryListing:
+    """One directory of what can be sent in more than one part, a file that
+    is in it twice is there once
+    """
+    files: dict[str, RemoteFile] = {}
+    for listing in _listings(answers):
+        for file in listing.files:
+            files.setdefault(file.remote_path, file)
+
+    return DirectoryListing(directory, tuple(files.values()))

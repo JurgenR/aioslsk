@@ -11,7 +11,7 @@ closed, and what a crash left is deleted at the next start
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from itertools import islice
 import logging
@@ -175,11 +175,14 @@ class RemoteShareFile:
         """Where the files of a directory are, in the order that they came"""
         return await self._run(lambda connection: _parts(connection, directory, locked))
 
-    async def read(self, part: StoredPart) -> DirectoryPart:
-        data = await self._run(
-            lambda connection: connection.execute("SELECT data FROM parts WHERE id = ?", (part.id,)).fetchone()[0]
-        )
-        return DirectoryPart(part.path, False, 0, True, part.files, data)
+    async def parts_below(self, directory: str) -> list[StoredPart]:
+        """Where the files of a directory and of all that is below it are, in
+        the order that they came. Without the locked ones
+        """
+        return await self._run(lambda connection: _parts_below(connection, directory))
+
+    async def read(self, parts: Sequence[StoredPart]) -> list[DirectoryPart]:
+        return await self._run(lambda connection: _read(connection, parts))
 
     async def _run(self, fn: Callable[[sqlite3.Connection], T]) -> T:
         async with self._lock:
@@ -447,3 +450,31 @@ def _delete_directory(directory: Path) -> None:
 
     except OSError:
         logger.warning("could not delete %s, the next start does", directory, exc_info=True)
+
+
+def _parts_below(connection: sqlite3.Connection, directory: str) -> list[StoredPart]:
+    node = _find_node(connection, directory)
+    if node is None:
+        return []
+
+    # CROSS JOIN keeps the order of the tables: from the few to the many
+    rows = connection.execute(
+        """WITH RECURSIVE below (id) AS (
+            VALUES (?) UNION ALL SELECT n.id FROM below b CROSS JOIN nodes n ON n.parent = b.id
+        )
+        SELECT p.id, d.path, p.files
+        FROM below b CROSS JOIN directories d ON d.node = b.id
+        CROSS JOIN parts p ON p.id BETWEEN d.first_part AND d.last_part
+        WHERE NOT d.locked ORDER BY p.id""",
+        (node,),
+    )
+    return [StoredPart(*row) for row in rows]
+
+
+def _read(connection: sqlite3.Connection, parts: Sequence[StoredPart]) -> list[DirectoryPart]:
+    found = []
+    for part in parts:
+        [data] = connection.execute("SELECT data FROM parts WHERE id = ?", (part.id,)).fetchone()
+        found.append(DirectoryPart(part.path, False, 0, True, part.files, data))
+
+    return found

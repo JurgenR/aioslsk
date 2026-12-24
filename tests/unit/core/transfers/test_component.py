@@ -11,16 +11,18 @@ from typing import Any, ClassVar
 import pytest
 import pytest_asyncio
 
-from aioslsk._core.transfers.component import Transfers
+from aioslsk._core.transfers.component import QUEUE_BATCH, Transfers
 from aioslsk._core.storage.memory import MemoryDownloadStorage
 from aioslsk._core.transfers.record import InvalidTransition, TransferRecord
 from aioslsk._core.transfers.service import StaleTransferError
 from aioslsk._core.storage.filesystem import FileSystemDownloadStorage
 from aioslsk._model.config import DownloadConfig, TransferConfig
 from aioslsk._model.enums import TransferFailure, TransferState, UserStatus
-from aioslsk._model.errors import ClientStoppedError, UnsafeDownloadPathError
+from aioslsk._model.errors import ClientStoppedError, StoreError, UnsafeDownloadPathError
 from aioslsk._model.events import Event, TransferStateChanged
 from aioslsk._model.transfers import FailureInfo, RetryInfo
+from aioslsk._store.db import Database
+from aioslsk._store.transfer_store import TransferStore
 from aioslsk._transport.requests import RequestRegistry
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
@@ -109,6 +111,159 @@ async def rig(tmp_path: Path, clock: ManualClock, scope: TaskScope):
     yield rig
     await rig.transfers.stop()
     await rig.storage.close()  # type: ignore[attr-defined]
+
+
+class TestFolder:
+    @staticmethod
+    def paths(count: int) -> list[str]:
+        return [f'Music\\Album\\{index}.flac' for index in range(count)]
+
+    async def test_the_files_are_queued_in_order(self, rig: Rig):
+        queued: list[TransferRecord] = []
+        paths = self.paths(2 * QUEUE_BATCH + 1)
+
+        await rig.transfers.download_files('alice', paths, 1, queued.extend, directory='new')
+
+        assert [record.remote_path for record in queued] == paths
+        assert [record.id for record in queued] == sorted(record.id for record in queued)
+        destination = rig.transfers.service.snapshot(queued[0]).destination
+        assert destination == rig.root / 'downloads' / 'new' / 'Album' / '0.flac'
+
+    async def test_a_download_that_exists_stays_as_it_is(self, rig: Rig):
+        existing = await rig.transfers.download('alice', self.paths(1)[0], filename='mine')
+        queued: list[TransferRecord] = []
+
+        await rig.transfers.download_files('alice', self.paths(2), 1, queued.extend)
+
+        assert queued[0] is existing and existing.data.filename_override == 'mine'
+        assert len(queued) == len(rig.transfers.service) == 2
+
+    async def test_a_failure_half_way(self, rig: Rig, monkeypatch: pytest.MonkeyPatch):
+        insert = rig.store.insert
+        fails_at = QUEUE_BATCH + 3
+
+        async def failing(transfer: Any) -> Any:
+            if transfer.remote_path.endswith(f'\\{fails_at}.flac'):
+                raise StoreError('disk full')
+
+            return await insert(transfer)
+
+        monkeypatch.setattr(rig.store, 'insert', failing)
+        queued: list[TransferRecord] = []
+
+        with pytest.raises(StoreError, match='disk full'):
+            await rig.transfers.download_files('alice', self.paths(3 * QUEUE_BATCH), 1, queued.extend)
+
+        # The others of the same batch are there, and nothing after it
+        assert len(queued) == 2 * QUEUE_BATCH - 1
+        assert set(queued) == set(rig.transfers.service)
+
+    async def test_who_leaves_knows_everything_that_is_queued(
+        self, rig: Rig, scope: TaskScope, monkeypatch: pytest.MonkeyPatch
+    ):
+        insert = rig.store.insert
+        reached, release = asyncio.Event(), asyncio.Event()
+
+        async def waiting(transfer: Any) -> Any:
+            if transfer.remote_path.endswith(f'\\{QUEUE_BATCH}.flac'):
+                reached.set()
+                await release.wait()
+
+            return await insert(transfer)
+
+        monkeypatch.setattr(rig.store, 'insert', waiting)
+        queued: list[TransferRecord] = []
+        task = scope.spawn(
+            rig.transfers.download_files('alice', self.paths(3 * QUEUE_BATCH), 1, queued.extend), name='folder'
+        )
+        await reached.wait()
+        task.cancel()
+        await let_the_loop_run()
+        left_early = task.done()
+        release.set()
+        await asyncio.wait([task])
+
+        assert task.cancelled() and not left_early
+        assert len(queued) == 2 * QUEUE_BATCH
+        assert set(queued) == set(rig.transfers.service)
+
+    async def test_who_leaves_a_real_database(
+        self, tmp_path: Path, clock: ManualClock, scope: TaskScope, monkeypatch: pytest.MonkeyPatch
+    ):
+        """What it was told of is what is there after a restart"""
+        database = Database(ConfigView.fixed(tmp_path / 'data'))
+        await database.open()
+        store = TransferStore(database)
+        insert = store.insert
+        reached = asyncio.Event()
+
+        async def noticing(transfer: Any) -> Any:
+            if transfer.remote_path.endswith(f'\\{QUEUE_BATCH}.flac'):
+                reached.set()
+
+            return await insert(transfer)
+
+        monkeypatch.setattr(store, 'insert', noticing)
+        rig = Rig(tmp_path, clock, scope, store=store)  # type: ignore[arg-type]
+        queued: list[TransferRecord] = []
+        try:
+            task = scope.spawn(
+                rig.transfers.download_files('alice', self.paths(3 * QUEUE_BATCH), 1, queued.extend), name='folder'
+            )
+            await reached.wait()
+            task.cancel()
+            await asyncio.wait([task])
+
+            assert task.cancelled()
+            assert len(queued) == 2 * QUEUE_BATCH
+            assert {stored.id for stored in await store.load()} == {record.id for record in queued}
+
+        finally:
+            await rig.transfers.stop()
+            await rig.storage.close()  # type: ignore[attr-defined]
+            await database.close()
+
+    async def test_the_client_stops_half_way(self, rig: Rig, scope: TaskScope, monkeypatch: pytest.MonkeyPatch):
+        insert = rig.store.insert
+        reached, release = asyncio.Event(), asyncio.Event()
+
+        async def waiting(transfer: Any) -> Any:
+            if transfer.remote_path.endswith(f'\\{QUEUE_BATCH}.flac'):
+                reached.set()
+                await release.wait()
+
+            return await insert(transfer)
+
+        monkeypatch.setattr(rig.store, 'insert', waiting)
+        queued: list[TransferRecord] = []
+        paths = self.paths(3 * QUEUE_BATCH)
+
+        async def download() -> None:
+            with pytest.raises(ClientStoppedError):
+                await rig.transfers.download_files('alice', paths, 1, queued.extend)
+
+        task = scope.spawn(download(), name='folder')
+        await reached.wait()
+        stopping = scope.spawn(rig.transfers.stop(), name='stop')
+        await let_the_loop_run()
+        release.set()
+        await stopping
+        await task
+
+        assert len(queued) <= 2 * QUEUE_BATCH
+        assert set(queued) == set(rig.transfers.service)
+
+    @pytest.mark.parametrize('directory', ['../up', '/a\0b'])
+    async def test_a_directory_that_cannot_be_used(self, rig: Rig, directory: str):
+        with pytest.raises(UnsafeDownloadPathError):
+            rig.transfers.check_directory(directory)
+
+    async def test_without_a_download_directory(self, rig: Rig, tmp_path: Path):
+        rig.config = replace(rig.config, download=DownloadConfig())
+        with pytest.raises(ValueError, match='download directory'):
+            rig.transfers.check_directory(None)
+
+        rig.transfers.check_directory(tmp_path)
 
 
 class TestDownload:

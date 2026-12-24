@@ -50,7 +50,7 @@ def part(path: str, *names: str, number: int = 0, last: bool = True, locked: boo
 async def names(file: RemoteShareFile, directory: str, *, locked: bool = False) -> list[str]:
     found: list[str] = []
     for stored in await file.parts(directory, locked=locked):
-        found.extend(f'{stored.path}/{entry.filename}' for entry in (await file.read(stored)).files())
+        found.extend(f'{stored.path}/{entry.filename}' for entry in (await file.read([stored]))[0].files())
 
     return found
 
@@ -111,11 +111,31 @@ class TestDirectories:
             assert await file.directories(path, None, None) == []
             assert await file.parts(path, locked=False) == []
 
+    async def test_everything_below_one(self, file: RemoteShareFile):
+        """In the order that it came, without what is locked"""
+        await file.add(
+            iter(
+                [
+                    [part('m\\a\\2', '1'), part('m\\ab', '2'), part('m\\a', '3', last=False)],
+                    [part('m\\a', '4', number=1), part('m\\a\\2', '5', locked=True), part('m\\a\\1\\x\\', '6')],
+                ]
+            )
+        )
+
+        for path in ('m\\a', '\\m\\\\a\\'):
+            parts = await file.parts_below(path)
+            assert [stored.path for stored in parts] == ['m\\a\\2', 'm\\a', 'm\\a', 'm\\a\\1\\x\\']
+            found = await file.read(parts)
+            assert [entry.filename for read in found for entry in read.files()] == ['1', '3', '4', '6']
+
+        assert await file.parts_below('m\\b') == []
+
     async def test_a_very_deep_path(self, file: RemoteShareFile):
         depth = 20_000
         await file.add(iter([[part('a\\' * depth + 'b', '1')]]))
 
         assert await names(file, 'a\\' * depth + 'b') == ['a\\' * depth + 'b/1']
+        assert len(await file.parts_below('a')) == 1
 
     async def test_names_that_are_forgotten_are_found_again(
         self, file: RemoteShareFile, monkeypatch: pytest.MonkeyPatch

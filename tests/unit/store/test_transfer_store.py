@@ -251,6 +251,72 @@ class TestInsert:
 
         assert await store.load() == []
 
+    async def test_inserts_that_wait_are_committed_together(self, database: Database, store: TransferStore):
+        """A durable commit takes tens of milliseconds on a hard disk"""
+        gate, blocker = await hold_writer(database)
+        jobs: list[bool] = []
+        original = database.write_nowait
+
+        def spy(fn, *, durable=False, bulk=False):
+            jobs.append(durable)
+            return original(fn, durable=durable, bulk=bulk)
+
+        database.write_nowait = spy  # type: ignore[method-assign]
+        inserting = [asyncio.ensure_future(store.insert(make(remote_path=str(index)))) for index in range(5)]
+        await let_the_loop_run()
+        gate.release.set()
+        await blocker
+
+        stored = await asyncio.gather(*inserting)
+        last = await store.insert(make(remote_path='later'))
+
+        assert jobs == [True, True]
+        assert [row.remote_path for row in stored] == ['0', '1', '2', '3', '4']
+        assert await committed(database) == [*stored, last]
+
+    async def test_a_caller_that_leaves_takes_only_its_own_row(self, database: Database, store: TransferStore):
+        gate, blocker = await hold_writer(database)
+        inserting = [asyncio.ensure_future(store.insert(make(remote_path=str(index)))) for index in range(3)]
+        await let_the_loop_run()
+        inserting[1].cancel()
+        await let_the_loop_run()
+        gate.release.set()
+        await blocker
+
+        await asyncio.gather(*inserting, return_exceptions=True)
+        await store.flush()
+
+        assert [row.remote_path for row in await store.load()] == ['0', '2']
+
+    async def test_a_name_that_cannot_be_stored_fails_alone(self, database: Database, store: TransferStore):
+        gate, blocker = await hold_writer(database)
+        names = ['a', 'b\ud800', 'c']
+        inserting = [asyncio.ensure_future(store.insert(make(remote_path=name))) for name in names]
+        await let_the_loop_run()
+        gate.release.set()
+        await blocker
+
+        first, second, third = await asyncio.gather(*inserting, return_exceptions=True)
+
+        assert isinstance(second, UnicodeEncodeError)
+        assert await store.load() == [first, third]
+
+    async def test_a_failure_of_the_database_is_for_all_of_them(
+        self, database: Database, store: TransferStore, monkeypatch: pytest.MonkeyPatch
+    ):
+        def fail(connection: sqlite3.Connection, values: object) -> int:
+            raise sqlite3.OperationalError('disk I/O error')
+
+        with monkeypatch.context() as patch:
+            patch.setattr(transfer_store, '_insert', fail)
+            outcomes = await asyncio.gather(
+                *(store.insert(make(remote_path=name)) for name in 'ab'), return_exceptions=True
+            )
+
+        assert [type(outcome) for outcome in outcomes] == [StoreError, StoreError]
+        assert (await store.insert(make())).id
+        assert len(await store.load()) == 1
+
     async def test_a_size_that_sqlite_cannot_store_is_refused(self, store: TransferStore):
         with pytest.raises(ValueError, match='size'):
             await store.insert(make(size=MAX_INTEGER + 1))
@@ -453,6 +519,8 @@ class TestAdmission:
         writes.fail_next()
         store.put(replace(first, state=TransferState.PAUSED))
         await eventually(lambda: len(writes.batches) == 1)
+        # The writer puts the change back in its own thread, after the failure
+        await eventually(lambda: store.pending == 1)
         await let_the_loop_run()
         refuse_submission(database, monkeypatch)
 

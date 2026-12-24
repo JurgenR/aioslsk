@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 import logging
 from types import TracebackType
 from typing import Protocol, Self
@@ -9,7 +10,7 @@ import weakref
 
 from .._model.enums import RemoteSharesStatus
 from .._model.errors import AioSlskError
-from .._model.shares import RemoteDirectory, RemoteFile
+from .._model.shares import DirectoryListing, RemoteDirectory, RemoteFile
 from .._model.types import ListingId
 
 __all__ = ['RemoteShares']
@@ -38,6 +39,9 @@ class OpenedList(Protocol):
     def file_count(self) -> int: ...
     async def directories(self, parent: str, after: str | None, limit: int | None) -> tuple[RemoteDirectory, ...]: ...
     async def files(self, directory: str, locked: bool, offset: int, limit: int | None) -> tuple[RemoteFile, ...]: ...
+    async def read_directory(
+        self, directory: str, recursive: bool, add: Callable[[Sequence[DirectoryListing]], None]
+    ) -> None: ...
     async def wait(self) -> RemoteSharesStatus: ...
     async def close(self) -> None: ...
 

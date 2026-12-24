@@ -608,6 +608,56 @@ async def test_looking_at_the_shares_of_another_client(make, music: Path, tmp_pa
         await bob.stop()
 
 
+async def test_downloading_a_directory_of_another_client(make, music: Path, tmp_path: Path):
+    """From the question to the files on disk, over real connections"""
+    (music / 'album' / 'CD1').mkdir()
+    (music / 'album' / 'CD1' / 'first.mp3').write_text('first')
+    alice = make(SharedDirectoryConfig(music))
+    await alice.client.start()
+    await alice.idle()
+    config = replace(
+        alice.client.config,
+        credentials=Credentials('bob', 'secret'),
+        data_dir=tmp_path / 'bob',
+        shares=SharesConfig(),
+        transfers=TransferConfig(download=DownloadConfig(directory=tmp_path / 'downloads', min_free_space=0)),
+    )
+    bob = type(alice.client)(config)
+    await bob.start()
+    try:
+        transfers = await bob.transfers.download_directory('alice', 'Music\\album')
+        async with asyncio.timeout(20):
+            for transfer in transfers:
+                await transfer.wait()
+
+        assert [transfer.remote_path for transfer in transfers] == [
+            'Music\\album\\song.mp3',
+            'Music\\album\\CD1\\first.mp3',
+        ]
+        assert (tmp_path / 'downloads' / 'album' / 'song.mp3').read_text() == 'x'
+        assert (tmp_path / 'downloads' / 'album' / 'CD1' / 'first.mp3').read_text() == 'first'
+
+        # The same downloads, and only the directory itself
+        assert await bob.transfers.download_directory('alice', 'Music\\album', recursive=False) == transfers[:1]
+        assert await bob.transfers.download_directory('alice', 'Music\\nothing') == []
+
+        # From a list that is there, after the user left
+        async with await bob.users.open_shares('alice') as shares:
+            async with asyncio.timeout(20):
+                assert await shares.wait() is RemoteSharesStatus.COMPLETE
+
+            await alice.client.stop()
+            assert await bob.transfers.download_directory('alice', 'Music\\album', shares=shares) == transfers
+            for remote_path, recursive in (('Music\\album', False), ('Music\\album\\CD1', True)):
+                [found] = await bob.transfers.download_directory(
+                    'alice', remote_path, shares=shares, recursive=recursive
+                )
+                assert found in transfers
+
+    finally:
+        await bob.stop()
+
+
 async def test_a_user_that_stops_while_we_look_at_its_shares(make, music: Path, tmp_path: Path, monkeypatch):
     """The error comes at once, and the next question gets its own answer"""
     alice = make(SharedDirectoryConfig(music), extractor=lambda path: None)

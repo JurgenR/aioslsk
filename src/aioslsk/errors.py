@@ -1,5 +1,6 @@
 """Public re-exports for ``aioslsk.errors``"""
 
+from ._api.transfers import DirectoryDownloadError
 from ._model.errors import (
     AioSlskError,
     AuthenticationError,
@@ -27,6 +28,7 @@ __all__ = [
     'AuthenticationError',
     'ClientStoppedError',
     'DataDirLockedError',
+    'DirectoryDownloadError',
     'InvalidTransferOperation',
     'ListenError',
     'NotConnectedError',

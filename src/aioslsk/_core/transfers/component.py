@@ -8,24 +8,25 @@ the lock of the transfer, so whoever comes first wins
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Protocol
 
 from ..._model.config import TransferConfig
 from ..._model.events import Event
 from ..._model.hooks import DestinationPolicy
-from ..._model.paths import StrPath, to_path
+from ..._model.paths import REMOTE_SEPARATOR, StrPath, to_path
 from ..._model.storage import DownloadStorage
 from ..._store.transfer_store import TransferStore
 from ..._transport.requests import RequestRegistry
 from ..._transport.router import Router
 from ..._util.clock import Clock
 from ..._util.config_view import ConfigView
-from ..._util.tasks import TaskScope
+from ..._util.tasks import TaskScope, run_to_completion, run_uninterruptible
 from .controller import TransferController, UploadPorts
 from .controller import TransferUsers as ControllerUsers
-from .destination import DestinationPlanner
+from .destination import DestinationPlanner, PlannedDestination
 from .handlers import TransferHandlers
 from .progress import ProgressReporter
 from .record import TransferRecord
@@ -33,6 +34,9 @@ from .requester import PeerSender
 from .service import Follower, TransferService
 
 __all__ = ['TransferUsers', 'Transfers']
+
+QUEUE_BATCH: int = 200
+"""Files of a folder that are stored together"""
 
 
 class TransferUsers(Follower, ControllerUsers, Protocol):
@@ -130,6 +134,65 @@ class Transfers:
             paused=paused,
         )
 
+    def check_directory(self, directory: StrPath | None) -> None:
+        """Raise what :meth:`download` would raise for this directory"""
+        self.controller.require_running()
+        self._require_destination(directory)
+        if directory is not None:
+            self.planner.override(directory)
+
+    async def download_files(
+        self,
+        username: str,
+        remote_paths: Sequence[str],
+        depth: int,
+        queued: Callable[[Sequence[TransferRecord]], None],
+        *,
+        directory: StrPath | None = None,
+    ) -> None:
+        """Queue the files of a folder, see :meth:`.DestinationPlanner.plan_below`
+
+        When it fails or the caller is cancelled half way, what was queued
+        stays
+
+        :param depth: how many of the first folders are left out
+        :param queued: told which are queued, in order. Also of the last ones
+            before an error or a cancellation is raised
+        """
+        self.check_directory(directory)
+        base = None if directory is None else self.planner.override(directory)
+        planned = await run_uninterruptible(None, self._plan_folders, remote_paths, depth, base)
+        for start in range(0, len(remote_paths), QUEUE_BATCH):
+            batch = remote_paths[start : start + QUEUE_BATCH]
+            plans = [planned[_directory_of(path)] for path in batch]
+            # The transfers are made whether or not the caller waits, so who
+            # leaves waits for this batch to know them
+            await run_to_completion(self._queue(username, batch, plans, queued))
+
+    def _plan_folders(self, remote_paths: Sequence[str], depth: int, base: str | None) -> dict[str, PlannedDestination]:
+        return self.planner.plan_below(dict.fromkeys(map(_directory_of, remote_paths)), depth, base)
+
+    async def _queue(
+        self,
+        username: str,
+        remote_paths: Sequence[str],
+        plans: Sequence[PlannedDestination],
+        queued: Callable[[Sequence[TransferRecord]], None],
+    ) -> None:
+        outcomes = await asyncio.gather(
+            *(
+                self.controller.download(
+                    username, path, directory_override=plan.directory_override, layout_dir=plan.layout_dir
+                )
+                for path, plan in zip(remote_paths, plans, strict=True)
+            ),
+            return_exceptions=True,
+        )
+        queued([outcome for outcome in outcomes if isinstance(outcome, TransferRecord)])
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                raise outcome
+
     async def set_destination(
         self, record: TransferRecord, *, directory: StrPath | None = None, filename: str | None = None
     ) -> None:
@@ -164,3 +227,7 @@ class Transfers:
             raise ValueError(
                 "there is no download directory: set Config.transfers.download.directory or give an absolute directory"
             ) from exc
+
+
+def _directory_of(remote_path: str) -> str:
+    return remote_path.rpartition(REMOTE_SEPARATOR)[0]
