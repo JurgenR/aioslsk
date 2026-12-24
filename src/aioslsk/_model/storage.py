@@ -142,6 +142,25 @@ class DownloadStorage(Protocol):
         :param size: the size that the partial data belongs to
         """
 
+    async def undo_finalise(self, transfer: TransferSnapshot, log: FinalisationLog) -> None:
+        """Take back what a finalisation that failed has done so far and drop
+        what it stored, because the file is to go somewhere else
+
+        The partial data stays, and the next :meth:`finalise` begins anew. Only
+        called when :meth:`recover` said that the data is not in its place
+
+        :raise OSError: it could not be done, what is stored stays
+        """
+
+    async def find_existing(self, target: Path, size: int) -> Path | None:
+        """The file that a download would only make again: the one at
+        ``target``, or at a numbered name next to it, that has ``size`` bytes
+
+        :return: ``None`` when there is none, which is what a storage without
+            files always answers
+        :raise OSError: it could not be looked up
+        """
+
     async def discard(self, transfer: TransferSnapshot, log: FinalisationLog) -> None:
         """Throw away everything held for a transfer"""
 

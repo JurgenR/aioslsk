@@ -26,6 +26,7 @@ import errno
 import json
 import logging
 from pathlib import Path
+import re
 import sys
 from typing import Protocol, TypeVar, TypeVarTuple
 
@@ -39,6 +40,7 @@ __all__ = [
     'Finaliser',
     'Phase',
     'Strategy',
+    'existing_file',
     'numbered',
     'staging_name',
 ]
@@ -135,6 +137,23 @@ def numbered(target: Path, number: int) -> Path:
         return target
 
     return target.with_name(f"{target.stem} ({number}){target.suffix}")
+
+
+def existing_file(ops: FileOps, target: Path, size: int) -> Path | None:
+    """The file of ``size`` bytes at ``target`` or at a numbered name of it,
+    the lowest number first. Numbers can be missing: files get deleted
+    """
+    if ops.file_size(target) == size:
+        return target
+
+    pattern = re.compile(rf'{re.escape(target.stem)} \(([1-9][0-9]*)\){re.escape(target.suffix)}')
+    numbers = sorted(int(match[1]) for name in ops.names(target.parent) if (match := pattern.fullmatch(name)))
+    for number in numbers:
+        candidate = numbered(target, number)
+        if ops.file_size(candidate) == size:
+            return candidate
+
+    return None
 
 
 def staging_name(install_id: str, transfer_id: int) -> str:
@@ -282,6 +301,21 @@ class Finaliser:
                 self._ops.unlink(Path(record.staging))
             except FileNotFoundError:
                 pass
+
+    async def undo(self, log: FinalisationLog) -> None:
+        """Forget the name that was chosen, the file is to go somewhere else.
+        What was made for it is removed, the partial file stays
+
+        :raise OSError: it was not possible, the record stays
+        """
+        try:
+            record = _load(log.data)
+        except ValueError as exc:
+            raise OSError(errno.EIO, f"finalisation interrupted : {exc}") from exc
+
+        if record is not None:
+            await self._io(self._drop_obsolete, record)
+            await log.store(None)
 
     def _remove_own_placeholder(self, record: FinalisationRecord) -> None:
         """The empty file that this download made to take a name that it did

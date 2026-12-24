@@ -28,6 +28,7 @@ class TransferOperations(Protocol):
 
     async def pause(self, record: TransferRecord) -> None: ...
     async def resume(self, record: TransferRecord) -> None: ...
+    async def restart(self, record: TransferRecord) -> None: ...
     async def abort(self, record: TransferRecord) -> None: ...
     async def remove(self, record: TransferRecord) -> None: ...
     async def wait(self, record: TransferRecord) -> TransferSnapshot: ...
@@ -54,6 +55,9 @@ class TransferComponent(Protocol):
         filename: str | None = None,
         paused: bool = False,
     ) -> TransferRecord: ...
+    async def set_destination(
+        self, record: TransferRecord, *, directory: StrPath | None = None, filename: str | None = None
+    ) -> None: ...
 
 
 class _Source(Protocol):
@@ -164,6 +168,46 @@ class Transfer:
         """
         transfers = self._transfers(running=True)
         await self._do(transfers, transfers.controller.resume)
+
+    async def restart(self) -> None:
+        """Download the file again from its start
+
+        What an unfinished download received is deleted. The file of a
+        download that was ``COMPLETE`` stays where it is and the new one gets
+        a name as ``on_exists`` says. With ``skip_existing`` a file that is
+        still there completes the download again
+
+        :raise InvalidTransferOperation: the download is not ``COMPLETE``,
+            ``FAILED`` or ``ABORTED``, or it is an upload
+        :raise OSError: what was received cannot be deleted
+        :raise ClientStoppedError: the client is stopped
+        :raise TransferRemovedError: the transfer was removed
+        """
+        transfers = self._transfers(running=True)
+        await self._do(transfers, transfers.controller.restart)
+
+    async def set_destination(self, *, directory: StrPath | None = None, filename: str | None = None) -> None:
+        """Change where the file goes, at any moment before the download is
+        ``COMPLETE``. What is left out stays as it is
+
+        :param directory: absolute or relative to the download directory
+        :param filename: the name of the file instead of the remote one, it
+            is made safe like any name
+        :raise InvalidTransferOperation: the download is ``COMPLETE``, or it
+            is an upload
+        :raise ValueError: ``directory`` is relative and there is no download
+            directory in the settings
+        :raise UnsafeDownloadPathError: ``directory`` leaves the download
+            directory
+        :raise OSError: the file was being put in its place when that failed,
+            and that cannot be taken back
+        :raise ClientStoppedError: the client is stopped
+        :raise TransferRemovedError: the transfer was removed
+        """
+        transfers = self._transfers(running=True)
+        await self._do(
+            transfers, lambda record: transfers.set_destination(record, directory=directory, filename=filename)
+        )
 
     async def abort(self) -> None:
         """Stop for good and delete what was received. A download that is

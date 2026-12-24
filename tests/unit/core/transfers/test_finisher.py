@@ -367,7 +367,7 @@ class TestAbort:
         assert incomplete is not None
 
         async with s.service.lock(record):
-            await s.finisher.discard_aborted(record, force=True)
+            await s.finisher.discard_locked(record, force=True)
 
         assert not incomplete.exists()
         assert record.state is S.QUEUED

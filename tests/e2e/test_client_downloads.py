@@ -221,6 +221,40 @@ class TestDownload:
         assert [offer.offset for offer in alice.offers] == [0, 120_000]
 
 
+    async def test_a_restart_downloads_the_file_again(self, world: World):
+        alice = await world.uploader()
+        bob = await world.start('bob')
+        transfer = await bob.transfers.download('alice', FILE)
+        await finished(transfer.wait())
+
+        await transfer.restart()
+        await transfer.set_destination(filename='again.flac')
+        snapshot = await finished(transfer.wait())
+
+        again = world.root / 'downloads' / 'again.flac'
+        assert snapshot.local_path == again  # type: ignore[attr-defined]
+        assert digest(again.read_bytes()) == digest(world.target.read_bytes()) == digest(DATA)
+        assert [offer.offset for offer in alice.offers] == [0, 0]
+
+    async def test_a_file_that_is_there_is_skipped(self, world: World):
+        alice = await world.uploader()
+        world.target.parent.mkdir()
+        world.target.write_bytes(DATA)
+        config = world.config('bob')
+        download = replace(config.transfers.download, skip_existing=True)
+        bob = StrictClient(replace(config, transfers=replace(config.transfers, download=download)))
+        world.clients.append(bob)
+        await bob.start()
+
+        transfer = await bob.transfers.download('alice', FILE)
+        snapshot = await finished(transfer.wait())
+
+        assert snapshot.local_path == world.target  # type: ignore[attr-defined]
+        await eventually(lambda: alice.offers and alice.offers[0].reply is not None)
+        assert (alice.offers[0].reply.allowed, alice.offers[0].offset) == (False, None)  # type: ignore[union-attr]
+        assert [path.name for path in world.target.parent.iterdir() if path.is_file()] == [world.target.name]
+
+
 class TestHandle:
     async def test_a_removed_transfer_says_so(self, world: World):
         await world.uploader()

@@ -12,6 +12,7 @@ import ctypes
 import os
 from pathlib import Path
 import shutil
+import stat
 import sys
 
 __all__ = [
@@ -119,6 +120,24 @@ class FileOps:
             return None
 
         return info.st_size
+
+    def file_size(self, path: Path) -> int | None:
+        """The size of a regular file, ``None`` when there is none or when
+        something else has the name
+        """
+        try:
+            info = os.stat(long_path(path))
+        except FileNotFoundError:
+            return None
+
+        return info.st_size if stat.S_ISREG(info.st_mode) else None
+
+    def names(self, directory: Path) -> list[str]:
+        """The names in a folder, none when it is not there"""
+        try:
+            return os.listdir(long_path(directory))
+        except FileNotFoundError:
+            return []
 
     def stamp(self, path: Path) -> list[int] | None:
         """What identifies the data of a file as it is now: its size, when it

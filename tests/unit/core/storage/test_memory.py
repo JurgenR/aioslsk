@@ -1,5 +1,7 @@
 """Downloads that are kept in memory"""
 
+from pathlib import Path
+
 import pytest
 
 from aioslsk._core.storage.memory import MemoryDownloadStorage
@@ -116,3 +118,15 @@ class TestRecoverAndDiscard:
     def test_it_says_what_it_can_do(self):
         assert MemoryDownloadStorage.resumable is True
         assert MemoryDownloadStorage.persistent is False
+
+
+async def test_there_is_no_file_to_find_and_nothing_to_take_back():
+    storage = MemoryDownloadStorage()
+    writer = await storage.open_partial(snapshot_of(make_record()), 3, resume=False)
+    await writer.write(b'abc')
+    await writer.close()
+
+    await storage.undo_finalise(snapshot_of(make_record()), FakeLog())
+
+    assert await storage.find_existing(Path('/downloads/track.flac'), 3) is None
+    assert storage.data(1) == b'abc'

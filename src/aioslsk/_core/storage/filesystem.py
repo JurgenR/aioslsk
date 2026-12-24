@@ -28,7 +28,7 @@ from ..._model.types import TransferId
 from ..._util.config_view import ConfigView
 from ..._util.tasks import run_uninterruptible
 from ..._util.fileops import FileOps
-from .finaliser import Finaliser, FinalisationRecord
+from .finaliser import Finaliser, FinalisationRecord, existing_file
 
 __all__ = ['FileSystemDownloadStorage']
 
@@ -364,6 +364,12 @@ class FileSystemDownloadStorage:
 
     async def recover(self, transfer: TransferSnapshot, size: int | None, log: FinalisationLog) -> Recovery:
         return await self._finaliser.recover(transfer.id, transfer.incomplete_path, size, log)
+
+    async def undo_finalise(self, transfer: TransferSnapshot, log: FinalisationLog) -> None:
+        await self._finaliser.undo(log)
+
+    async def find_existing(self, target: Path, size: int) -> Path | None:
+        return await self._io(existing_file, self._ops, target, size)
 
     async def cleanup(
         self,

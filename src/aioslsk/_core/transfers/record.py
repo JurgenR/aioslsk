@@ -69,7 +69,11 @@ class InvalidTransition(Exception):
     """A change of state that the table does not allow, a bug of the caller"""
 
     def __init__(self, record: TransferRecord, to: TransferState, detail: str = '') -> None:
-        message = f"transfer {record.id} cannot go from {record.state.value} to {to.value}"
+        if to is record.state and detail:
+            message = f"transfer {record.id} is {to.value}"
+        else:
+            message = f"transfer {record.id} cannot go from {record.state.value} to {to.value}"
+
         super().__init__(f"{message} : {detail}" if detail else message)
         self.record: TransferRecord = record
         self.to: TransferState = to
@@ -182,6 +186,7 @@ def transition(
     failure: FailureInfo | None = None,
     *,
     recovering: bool = False,
+    start_over: bool = False,
 ) -> TransferState:
     """Move ``record`` to ``to``, the only place that changes a state
 
@@ -194,6 +199,9 @@ def transition(
     :param recovering: a recovery found the finished file of a transfer that
         is paused or failed: it may go to ``COMPLETE`` from there, and from
         nowhere else than the table says
+    :param start_over: nothing of the previous run counts any more. A transfer
+        that is complete or aborted always starts over, one that failed
+        continues unless this is set
     :raise InvalidTransition: the table does not allow the change, the record
         is left as it was
     """
@@ -209,6 +217,9 @@ def transition(
 
     if (to is S.FAILED) != (failure is not None):
         raise ValueError("a failure is given when the transfer goes to FAILED, and only then")
+
+    if start_over and (previous not in FINISHED or to is not S.QUEUED):
+        raise InvalidTransition(record, to, "only a transfer that is over starts over")
 
     data.state = to
 
@@ -234,7 +245,7 @@ def transition(
         activity.step = None
         activity.speed = 0.0
 
-    if previous in RESTARTABLE and to is S.QUEUED:
+    if start_over or (previous in RESTARTABLE and to is S.QUEUED):
         _start_over(record)
 
     elif previous is S.PAUSED and to is S.QUEUED and data.retry.next_attempt_at is not None:

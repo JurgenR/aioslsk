@@ -387,6 +387,9 @@ class Hooks:
     def attempt_transferring(self, attempt: Any) -> None:
         self.service.move(attempt.transfer, TransferState.TRANSFERRING, step=AttemptStep.TRANSFERRING)
 
+    async def complete_existing(self, attempt: Any) -> bool:
+        return False
+
     async def finalise(self, record: TransferRecord) -> None:
         await self.finisher.complete(record)
 

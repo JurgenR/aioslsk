@@ -119,6 +119,17 @@ class DestinationPlanner:
         self._check_inside(planned)
         return planned
 
+    def override(self, directory: StrPath) -> str:
+        """The directory that a caller chose, as it is stored
+
+        :param directory: absolute, or relative to the download directory
+        :raise UnsafeDownloadPathError: it leaves the download directory or
+            cannot be used
+        """
+        override = self._directory(directory)
+        self._check_inside(PlannedDestination('', override))
+        return override
+
     def _check_inside(self, plan: PlannedDestination) -> None:
         """Refuse a directory that leaves the download directory as it is now,
         so that the caller hears of it when the download is queued and not

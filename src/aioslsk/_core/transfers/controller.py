@@ -465,6 +465,51 @@ class TransferController:
 
             self._move(record, TransferState.QUEUED)
 
+    async def restart(self, record: TransferRecord) -> None:
+        """Download a file again from its start. What an unfinished download
+        received is deleted, a finished file is left where it is
+
+        :raise InvalidTransition: the transfer is not over, or it is an upload
+        :raise OSError: what was received cannot be deleted
+        """
+        await self.owned('restart', self._restart(record))
+
+    async def _restart(self, record: TransferRecord) -> None:
+        if record.direction is not TransferDirection.DOWNLOAD:
+            raise InvalidTransition(record, TransferState.QUEUED, "only a download starts over")
+
+        async with self._service.lock(record):
+            if record.state not in FINISHED:
+                raise InvalidTransition(record, TransferState.QUEUED, "only a transfer that is over starts over")
+
+            # The end of the last try can still be on its way out
+            await self.attempts.stop(record)
+            if record.state is not TransferState.COMPLETE:
+                await self.finisher.discard_locked(record, force=record.state is TransferState.FAILED)
+
+            self._move(record, TransferState.QUEUED, start_over=True)
+
+    async def set_destination(self, record: TransferRecord, directory: str | None, filename: str | None) -> None:
+        """Change where the file of a download goes, ``None`` leaves that part
+        as it is
+
+        :raise InvalidTransition: the download is complete, or it is an upload
+        :raise OSError: a finalisation that failed cannot be taken back
+        """
+        await self.owned('set-destination', self._set_destination(record, directory, filename))
+
+    async def _set_destination(self, record: TransferRecord, directory: str | None, filename: str | None) -> None:
+        if record.direction is not TransferDirection.DOWNLOAD:
+            raise InvalidTransition(record, record.state, "only a download has a destination")
+
+        # A finalisation that is under way is waited for: the file is in its
+        # place afterwards
+        async with self._service.lock(record):
+            if record.state is TransferState.COMPLETE or not await self.finisher.give_up_place_locked(record):
+                raise InvalidTransition(record, record.state, "its file is in its place")
+
+            self._service.set_destination(record, directory, filename)
+
     async def abort(self, record: TransferRecord) -> None:
         """Stop a transfer for good and delete what was received. Aborting a
         transfer that is aborted does nothing
@@ -486,7 +531,7 @@ class TransferController:
 
         await self.attempts.stop(record)
         if record.direction is TransferDirection.DOWNLOAD:
-            await self.finisher.discard_aborted(record, force=first)
+            await self.finisher.discard_locked(record, force=first)
 
         elif previous in PAUSABLE:
             self._tell_cancelled(record)
@@ -1082,12 +1127,14 @@ class TransferController:
         :raise StaleTransferError: the attempt is not the one of the transfer
             any more, or the transfer is not connecting
         """
+        self._require_connecting(attempt)
+        self._move(attempt.transfer, TransferState.TRANSFERRING, step=AttemptStep.TRANSFERRING)
+
+    def _require_connecting(self, attempt: TransferAttempt) -> None:
         record = attempt.transfer
         run = self._runtime.get(record.id)
         if run is None or run.attempt is not attempt or record.state is not TransferState.CONNECTING:
             raise StaleTransferError(f"the attempt of transfer {record.id} is not the current one")
-
-        self._move(record, TransferState.TRANSFERRING, step=AttemptStep.TRANSFERRING)
 
     def attempt_finished(self, attempt: TransferAttempt, outcome: AttemptOutcome) -> None:
         """An attempt released everything it held: deliver how it ended
@@ -1155,6 +1202,22 @@ class TransferController:
             self._server, m.SendUploadSpeed.Request(min(int(speed), MAX_UINT32)), what="the speed of an upload"
         )
 
+    async def complete_existing(self, attempt: TransferAttempt) -> bool:
+        """Complete a download with the file that is there already, when the
+        settings ask for that and there is one of the announced size
+
+        :raise StaleTransferError: the attempt is not the one of the transfer
+            any more
+        :raise OSError: the completion could not be stored
+        """
+        if not self._config().download.skip_existing:
+            return False
+
+        record = attempt.transfer
+        async with self._service.lock(record):
+            self._require_connecting(attempt)
+            return await self.finisher.adopt_existing_locked(record, attempt.size)
+
     async def finalise(self, record: TransferRecord) -> None:
         """Put the file of a download in its place and complete the transfer,
         or do nothing when the transfer was aborted or paused first. The lock
@@ -1205,6 +1268,7 @@ class TransferController:
         *,
         step: AttemptStep | Keep | None = KEEP,
         retry: RetryInfo | Keep = KEEP,
+        start_over: bool = False,
     ) -> None:
         """Change the state of a transfer and tell whoever it concerns, in an
         order that does not change: what the peer holds for the state that is
@@ -1214,7 +1278,7 @@ class TransferController:
 
         :raise InvalidTransition: the state table does not allow it
         """
-        previous = self._service.move(record, to, failure, step=step, retry=retry, publish=False)
+        previous = self._service.move(record, to, failure, step=step, retry=retry, start_over=start_over, publish=False)
         self._changed(record, announce_from=previous)
 
     def _changed(self, record: TransferRecord, *, announce_from: TransferState | None = None) -> None:

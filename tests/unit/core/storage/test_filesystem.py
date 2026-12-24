@@ -641,3 +641,40 @@ class TestOpeningTogether:
         again = await g.storage.open_partial(g.snapshot(1), 70, resume=False)
 
         await again.close()
+
+
+class TestFindExisting:
+    async def find(self, s: Setup, files: dict[str, int], size: int = 5, name: str = 'track.flac') -> str | None:
+        folder = s.root / 'downloads'
+        folder.mkdir()
+        for file, length in files.items():
+            (folder / file).write_bytes(b'x' * length)
+
+        found = await s.storage.find_existing(folder / name, size)
+        return None if found is None else found.name
+
+    async def test_the_name_with_the_size(self, s: Setup):
+        assert await self.find(s, {'track.flac': 5, 'track (1).flac': 5}) == 'track.flac'
+
+    async def test_a_number_when_the_name_has_another_size(self, s: Setup):
+        assert await self.find(s, {'track.flac': 4, 'track (2).flac': 5, 'track (10).flac': 5}) == 'track (2).flac'
+
+    async def test_a_number_when_the_name_is_gone(self, s: Setup):
+        assert await self.find(s, {'track (3).flac': 5}) == 'track (3).flac'
+
+    async def test_a_name_that_only_looks_like_it(self, s: Setup):
+        files = {'track (a).flac': 5, 'track (0).flac': 5, 'track (1).flac.txt': 5, 'my track (1).flac': 5}
+
+        assert await self.find(s, files) is None
+
+    async def test_a_name_with_characters_that_mean_something_in_a_pattern(self, s: Setup):
+        assert await self.find(s, {'a+b [x] (1).flac': 5}, name='a+b [x].flac') == 'a+b [x] (1).flac'
+
+    async def test_a_folder_is_not_a_file(self, s: Setup):
+        folder = s.root / 'downloads'
+        (folder / 'track.flac').mkdir(parents=True)
+
+        assert await s.storage.find_existing(folder / 'track.flac', (folder / 'track.flac').stat().st_size) is None
+
+    async def test_a_folder_that_is_not_there(self, s: Setup):
+        assert await s.storage.find_existing(s.root / 'nowhere' / 'track.flac', 5) is None

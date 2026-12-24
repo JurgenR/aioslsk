@@ -1042,3 +1042,59 @@ class TestTheRecordedTarget:
         assert path == s.target.parent / 'track (1).flac'
         assert s.files() == {'track (1).flac': DATA}
         assert not s.incomplete.exists()
+
+
+class TestUndo:
+    """The file is to go somewhere else than where a finalisation began"""
+
+    async def test_the_placeholder_goes_and_the_next_one_begins_anew(self, tmp_path: Path):
+        s = Setup(tmp_path, FaultyOps(), use_links=False)
+        try:
+            s.partial()
+            s.ops.fail('replace', PermissionError(errno.EACCES, 'denied'))
+            with pytest.raises(PermissionError):
+                await s.finalise()
+            first = s.target
+            assert s.files(first.parent) == {'track.flac': b''}
+
+            await s.storage.undo_finalise(s.snapshot(), s.log)
+            s.target = tmp_path / 'somewhere-else' / 'track.flac'
+            path = await s.finalise()
+
+            assert path == s.target
+            assert s.files(first.parent) == {}
+            assert s.files(s.target.parent) == {'track.flac': DATA}
+        finally:
+            await s.storage.close()
+
+    async def test_a_file_of_somebody_else_stays(self, tmp_path: Path):
+        s = Setup(tmp_path, FaultyOps(), use_links=False)
+        try:
+            s.partial()
+            s.ops.fail('replace', PermissionError(errno.EACCES, 'denied'))
+            with pytest.raises(PermissionError):
+                await s.finalise()
+            s.target.write_bytes(b'mine')
+
+            await s.storage.undo_finalise(s.snapshot(), s.log)
+
+            assert s.target.read_bytes() == b'mine'
+            assert s.log.data is None
+        finally:
+            await s.storage.close()
+
+    async def test_a_record_that_cannot_be_read_stays(self, s: Setup):
+        s.log.data = 'nonsense'
+
+        with pytest.raises(OSError):
+            await s.storage.undo_finalise(s.snapshot(), s.log)
+
+        assert s.log.data == 'nonsense'
+
+    async def test_without_a_record_there_is_nothing_to_do(self, s: Setup):
+        s.partial()
+
+        await s.storage.undo_finalise(s.snapshot(), s.log)
+
+        assert s.incomplete.exists()
+        assert s.log.stored == []
