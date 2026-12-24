@@ -67,8 +67,9 @@ class ShareStatus(enum.Enum):
     SCANNING = 'scanning'
     READY = 'ready'
     UNAVAILABLE = 'unavailable'
-    """The directory could not be read, or it is empty because its disk is not
-    mounted any more. What was found before stays shared
+    """The directory could not be read, or its disk is not mounted any more.
+    What was found before stays shared. When the files were moved to another
+    disk on purpose, remove the directory and add it again
     """
 
 

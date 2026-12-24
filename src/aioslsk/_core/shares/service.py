@@ -133,6 +133,10 @@ class Shares:
         """The names that were chosen, of the directories in the configuration"""
         self._ids: dict[Path, int] = {}
         """The shares that are in the index and in the configuration"""
+        self._left: set[Path] = set()
+        """The directories that went out of the configuration, until they are
+        gone from the index or are back
+        """
         self._separated: set[tuple[Path, Path]] = set()
         """Directories with one inside it, whose files the index does not have
         for the outer one any more
@@ -308,10 +312,12 @@ class Shares:
         self._announce()
 
     def _plan(self, directories: Collection[SharedDirectoryConfig]) -> None:
+        before = {root.path for root in self._layout}
         self._layout = plan_layout(directories, self._names, self._login)
         self._rules += 1
         self._replaced += 1
         paths = {root.path for root in self._layout}
+        self._left |= before - paths
         # Kept when it is not in use: the directory gets it again when its
         # alias goes
         self._names = {path: name for path, name in self._names.items() if path in paths}
@@ -353,10 +359,19 @@ class Shares:
         for root in layout:
             if root.path not in self._ids:
                 share_id = await self._index.add_share(str(root.path))
+                if root.path in self._left:
+                    # Who adds it again says that its files are where they
+                    # have to be, also when that is not the disk of before
+                    await self._index.set_mount(share_id, None)
+
                 if self._layout is not layout:
                     return
 
                 self._ids[root.path] = share_id
+                if root.path in self._left:
+                    self._left.discard(root.path)
+                    # It is scanned like a new one
+                    self._targets.pop(share_id, None)
 
         ids = dict(self._ids)
         stored = {share.id: share.default_name for share in await self._index.shares()}
@@ -443,6 +458,7 @@ class Shares:
             # Looked at again for each one, it can be back
             if all(root.path != Path(share.path) for root in self._layout):
                 await self._index.remove_share(share.id)
+                self._left.discard(Path(share.path))
 
     async def refresh_counts(self, *, may_wait: bool = False) -> None:
         """Count the files again, after the index changed

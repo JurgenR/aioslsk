@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import replace
+import threading
 
 import pytest
 
@@ -198,6 +199,33 @@ class TestResults:
 
         assert ([result.username for result in search.results], search.dropped) == (['a'], 3)
         assert sum(read) == 3
+
+    async def test_fewer_are_kept_than_when_it_came(self, h: Harness, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(service, 'MAX_FILES_ON_LOOP', 1)
+        reading = threading.Event()
+
+        def remote_files(files):
+            assert reading.wait(10)
+            return remote_files_of_before(files)
+
+        remote_files_of_before = service.remote_files
+        monkeypatch.setattr(service, 'remote_files', remote_files)
+        await h.configure(max_kept_results=2)
+        search = await h.api.start('song')
+        for username in ('a', 'b'):
+            await h.answer(search, username, '1', '2')
+
+        await h.configure(max_kept_results=1)
+        reading.set()
+        await eventually(lambda: len(h.scope) == 0)
+
+        assert (len(search.results), search.dropped) == (1, 1)
+        assert sum(isinstance(event, SearchResultReceived) for event in h.events) == 1
+        # What is kept already stays
+        await h.configure(max_kept_results=2)
+        await h.answer(search, 'c')
+        await h.configure(max_kept_results=1)
+        assert len(search.results) == 2
 
     async def test_a_large_reply_takes_one_place(self, h: Harness, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(service, 'MAX_FILES_ON_LOOP', 2)

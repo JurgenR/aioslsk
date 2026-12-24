@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 import re
 import sys
@@ -60,17 +60,17 @@ class Exclusions:
         self._directory: Path = Path(directory.path)
         excluded = [Path(path) for path in directory.exclude]
         excluded += [path for path in rules.paths if isinstance(path, Path)]
-        reasons = [(path, f"it is in {path}, which is excluded") for path in excluded]
-        reasons += [(path, "it is in the directory of the incomplete downloads") for path in internal]
+        own = [(path, "it is in the directory of the incomplete downloads") for path in internal]
         if data_directory is not None:
             places = _private_places(data_directory, self._directory, follow=follow)
-            reasons += [(path, "it is where the client keeps its own data") for path in places]
+            own += [(path, "it is where the client keeps its own data") for path in places]
 
-        self._places: list[tuple[tuple[str, ...], str]] = [
-            (_parts(place), reason)
-            for path, reason in reasons
-            for place in dict.fromkeys((path, path.resolve()) if follow else (path,))
-        ]
+        own_places = list(_places(own, follow=follow))
+        if follow and own_places:
+            own_places += _through_link(own_places, self._directory)
+
+        named = [(path, f"it is in {path}, which is excluded") for path in excluded]
+        self._places: list[tuple[tuple[str, ...], str]] = [*_places(named, follow=follow), *own_places]
         """Directories and files, also under the path that links lead to"""
 
     def why(self, parts: Sequence[str]) -> str | None:
@@ -125,6 +125,32 @@ class Exclusions:
 
 def _parts(path: Path) -> tuple[str, ...]:
     return tuple(part.casefold() for part in path.parts)
+
+
+def _places(reasons: Iterable[tuple[Path, str]], *, follow: bool) -> Iterator[tuple[tuple[str, ...], str]]:
+    for path, reason in reasons:
+        for place in dict.fromkeys((path, path.resolve()) if follow else (path,)):
+            yield _parts(place), reason
+
+
+def _through_link(places: Iterable[tuple[tuple[str, ...], str]], share: Path) -> list[tuple[tuple[str, ...], str]]:
+    """The places by the path that they have in a shared directory that is
+    itself behind a link. Everything in it is looked at by that path
+    """
+    own, real = _parts(share), _parts(share.resolve())
+    if own == real:
+        return []
+
+    found: list[tuple[tuple[str, ...], str]] = []
+    for place, reason in places:
+        if place[: len(real)] == real:
+            found.append((own + place[len(real) :], reason))
+
+        elif real[: len(place)] == place:
+            # The whole directory is in it
+            found.append((own, reason))
+
+    return found
 
 
 def _private_places(data: Path, share: Path, *, follow: bool) -> list[Path]:

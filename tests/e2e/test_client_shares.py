@@ -642,6 +642,23 @@ class TestFilesOfTheLibrary:
 
         assert await self.names(alice) == {'all\\song.mp3' if inside else 'all\\Music\\song.mp3'}
 
+    async def test_a_link_to_the_data_directory(self, make, tmp_path: Path):
+        data = tmp_path / 'data'
+        data.mkdir()
+        (data / 'song.mp3').write_text('x')
+        try:
+            (tmp_path / 'library').symlink_to(data, target_is_directory=True)
+
+        except OSError:
+            pytest.skip("this user cannot make links")
+
+        alice = make(SharedDirectoryConfig(tmp_path / 'library', alias='all'))
+        await alice.client.start()
+        await alice.idle()
+
+        assert await self.names(alice) == {'all\\song.mp3'}
+        assert await alice.client.shares.why_excluded(tmp_path / 'library' / 'aioslsk.db') is not None
+
     async def test_a_partial_download_in_the_directory_of_before(self, make, music: Path):
         alice = make(SharedDirectoryConfig(music, alias='all'))
         await alice.client.start()
@@ -656,6 +673,54 @@ class TestFilesOfTheLibrary:
             # Of nobody we know, the user can have given this name
             'all\\pending\\zzzzzz-7-song.mp3',
         }
+
+
+async def test_a_disk_that_is_gone_after_a_restart(make, music: Path, monkeypatch: pytest.MonkeyPatch):
+    mounts = {str(music.resolve()), str(music.parent.resolve())}
+    monkeypatch.setattr(os.path, 'ismount', lambda path: str(path) in mounts)
+    alice = make(SharedDirectoryConfig(music))
+    await alice.client.start()
+    await alice.idle()
+    await alice.client.stop()
+    mounts.discard(str(music.resolve()))
+    (music / 'loose.mp3').unlink()
+
+    again = make(SharedDirectoryConfig(music))
+    await again.client.start()
+    await again.client.shares.scan()
+
+    (share,) = again.client.shares.directories
+    assert (share.status, share.files) == (ShareStatus.UNAVAILABLE, 2)
+
+
+@pytest.mark.parametrize('at_once', [True, False])
+async def test_files_that_were_moved_off_a_disk(
+    make, music: Path, at_once: bool, monkeypatch: pytest.MonkeyPatch
+):
+    """The directory is added again to say that it is not on the disk any more"""
+    mounts = {str(music.resolve()), str(music.parent.resolve())}
+    monkeypatch.setattr(os.path, 'ismount', lambda path: str(path) in mounts)
+    alice = make(SharedDirectoryConfig(music))
+    client = alice.client
+    await client.start()
+    await alice.idle()
+    mounts.discard(str(music.resolve()))
+    (music / 'loose.mp3').unlink()
+    await client.shares.scan()
+    (share,) = client.shares.directories
+    assert (share.status, share.files) == (ShareStatus.UNAVAILABLE, 2)
+
+    shares = client.config.shares
+    await client.update_config(replace(client.config, shares=replace(shares, directories=())))
+    if not at_once:
+        await alice.idle()
+
+    await client.update_config(replace(client.config, shares=shares))
+    # Nobody has to ask for a scan
+    await eventually(lambda: [share.status for share in client.shares.directories] == [ShareStatus.READY])
+
+    (share,) = client.shares.directories
+    assert (share.status, share.files, share.last_error) == (ShareStatus.READY, 1, None)
 
 
 async def test_looking_at_the_shares_of_another_client(make, music: Path, tmp_path: Path):

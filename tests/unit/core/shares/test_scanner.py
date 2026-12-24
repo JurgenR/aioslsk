@@ -471,21 +471,44 @@ class TestWhatCannotBeRead:
             assert (await h.scanner.scan()).shares[0].status is ShareStatus.READY
             assert (await h.files(music), h.scanner.error(music)) == ({}, None)
 
-    async def test_files_that_were_moved_off_a_disk(self, h: Harness, music: int, mounts: set[str]):
-        """The directory is not on the other disk any more, which is no reason
-        to doubt what is in it, or that it is emptied later
+    @pytest.mark.parametrize('there', ['a file', 'a hidden file', 'a folder'])
+    async def test_what_the_disk_covered(self, h: Harness, music: int, mounts: set[str], there: str):
+        """The folder that it was mounted on is not always empty"""
+        mounts.add(str((h.root / 'music').resolve()))
+        h.write('music/1')
+        await h.scanner.scan()
+        self.unmount(h, mounts)
+        below = h.root / 'music' / ('.marker' if there == 'a hidden file' else '2')
+        below.mkdir() if there == 'a folder' else below.write_text('x')
+
+        for _ in range(2):
+            assert (await h.scanner.scan()).shares[0].status is ShareStatus.UNAVAILABLE
+            assert 'nothing is mounted' in (h.scanner.error(music) or '')
+            assert await h.files(music) == {'1': 1}
+
+        below.rmdir() if there == 'a folder' else below.unlink()
+        self.mount(h, mounts)
+        h.extractor.read.clear()
+        assert (await h.scanner.scan()).shares[0].status is ShareStatus.READY
+        assert (await h.files(music), h.extractor.read) == ({'1': 1}, [])
+
+    async def test_files_that_were_moved_to_another_disk(self, h: Harness, music: int, mounts: set[str]):
+        """Nothing tells that from a disk that is gone, so whoever did it adds
+        the directory again
         """
         mounts.add(str((h.root / 'music').resolve()))
         h.write('music/1')
         await h.scanner.scan()
         self.unmount(h, mounts)
-        file = h.write('music/2')
-        assert (await h.scanner.scan()).shares[0].status is ShareStatus.READY
-        assert await h.files(music) == {'2': 1}
+        h.write('music/2')
+        assert (await h.scanner.scan()).shares[0].status is ShareStatus.UNAVAILABLE
 
-        file.unlink()
+        await h.index.remove_share(music)
+        del h.targets[music]
+        again = await h.share('music')
+
         assert (await h.scanner.scan()).shares[0].status is ShareStatus.READY
-        assert await h.files(music) == {}
+        assert await h.files(again) == {'2': 1}
 
     async def test_a_directory_that_was_always_empty(self, h: Harness, music: int):
         await h.share('other')

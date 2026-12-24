@@ -1113,6 +1113,41 @@ class TestAnotherFile:
         with pytest.raises(DownloadRestartedError):
             await reader.read(1000)
 
+    @pytest.mark.parametrize('how', ['link', 'placeholder', 'rename', 'overwrite'])
+    async def test_a_file_that_takes_its_place_right_before_the_move(self, files: Rig, how: str):
+        """Also with the same size and time. It is not what was received"""
+        finaliser: Any = files.storage._finaliser
+        finaliser._platform = 'win32' if how == 'rename' else 'linux'
+        finaliser._use_links = how == 'link'
+        files.ops.moves_open_files = how != 'rename'
+        if how == 'overwrite':
+            files.config = replace(
+                files.config, download=replace(files.config.download, on_exists=OnExists.OVERWRITE)
+            )
+
+        download = Download(files, await files.transfers.download('alice', REMOTE))
+        await download.begin()
+        await download.receive(DATA)
+        reader = download.reader()
+        await reader.read(1000)
+        store_target = finaliser._store_target
+
+        async def replaced(*args: Any) -> None:
+            await store_target(*args)
+            [source] = (files.root / 'downloads' / '.incomplete').iterdir()
+            written = source.stat().st_mtime_ns
+            other = files.root / 'other'
+            other.write_bytes(DATA[::-1])
+            os.utime(other, ns=(written, written))
+            other.replace(source)
+
+        finaliser._store_target = replaced
+
+        with pytest.raises(OSError, match='is not the file that was received'):
+            await download.finish()
+
+        assert download.record.state is not TransferState.COMPLETE
+
     @pytest.mark.skipif(sys.platform == 'win32', reason="an open file is not looked at on Windows")
     async def test_a_number_that_changes_with_the_file_open(self, files: Rig, monkeypatch: pytest.MonkeyPatch):
         """As file systems do that make it of the path"""
