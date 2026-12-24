@@ -235,6 +235,22 @@ class TestSpace:
 
         assert 'free' in str((await file.add(iter([[part('a')]]))).error)
 
+    async def test_a_disk_that_does_not_tell_how_full_it_is(
+        self, file: RemoteShareFile, monkeypatch: pytest.MonkeyPatch
+    ):
+        """What was added is there and is counted, nothing more is added"""
+
+        def fail(path: Path) -> Usage:
+            raise OSError(5, 'the disk')
+
+        monkeypatch.setattr(remote_shares.shutil, 'disk_usage', fail)
+
+        added = await file.add(iter([[part('a', '1', '2')]]))
+
+        assert (added.directories, added.files, added.more) == (1, 2, False)
+        assert isinstance(added.error, StoreError) and 'the disk' in str(added.error)
+        assert await tree(file) == {'a': (2, 0, True)}
+
     async def test_a_failure_of_the_database_undoes_the_batch(self, file: RemoteShareFile):
         await file.add(iter([[part('a', '1')]]))
         assert file._connection is not None

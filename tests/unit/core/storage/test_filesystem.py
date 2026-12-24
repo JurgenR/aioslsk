@@ -8,12 +8,14 @@ import os
 import threading
 from pathlib import Path
 import sys
+from typing import Any
 
 import pytest
 import pytest_asyncio
 
 from aioslsk._core.transfers.record import snapshot_of
 from aioslsk._core.storage.filesystem import FileSystemDownloadStorage
+from aioslsk._core.storage.finaliser import FinalisationRecord, Phase, Strategy
 from aioslsk._model.config import DownloadConfig
 from aioslsk._util.config_view import ConfigView
 from tests.unit.core.transfers.helpers import FakeLog, FaultyOps, make_record
@@ -566,22 +568,22 @@ class TestCancelledOpen:
 
         assert not is_open(fd)
 
-    async def test_the_fallback_open_of_a_file_in_the_way_is_closed_too(self, g: Setup):
+    async def test_a_file_that_is_continued_is_closed_too(self, g: Setup):
         g.ops.hold = False  # type: ignore[attr-defined]
         g.incomplete.mkdir(parents=True)
-        (g.incomplete / f'{INSTALL}-1-track.flac').write_bytes(b'in the way')
+        (g.incomplete / f'{INSTALL}-1-track.flac').write_bytes(b'started')
         gate = threading.Event()
         original = g.ops.open_append
 
-        def held(path, *, truncate=False):
-            fd = original(path, truncate=truncate)
+        def held(path):
+            fd = original(path)
             g.ops.descriptors.append(fd)  # type: ignore[attr-defined]
             g.ops.entered.release()  # type: ignore[attr-defined]
             assert gate.wait(10)
             return fd
 
         g.ops.open_append = held  # type: ignore[method-assign]
-        task = asyncio.ensure_future(g.storage.open_partial(g.snapshot(), 10, resume=False))
+        task = asyncio.ensure_future(g.storage.open_partial(g.snapshot(), 10, resume=True))
         await self.entered(g)
         fd = g.ops.descriptors[-1]  # type: ignore[attr-defined]
 
@@ -643,15 +645,20 @@ class TestOpeningTogether:
         await again.close()
 
 
-class TestFindExisting:
+class TestAdoptExisting:
     async def find(self, s: Setup, files: dict[str, int], size: int = 5, name: str = 'track.flac') -> str | None:
         folder = s.root / 'downloads'
         folder.mkdir()
         for file, length in files.items():
             (folder / file).write_bytes(b'x' * length)
 
-        found = await s.storage.find_existing(folder / name, size)
-        return None if found is None else found.name
+        return await self.adopt(s, folder / name, size)
+
+    async def adopt(self, s: Setup, target: Path, size: int, **stored: Any) -> str | None:
+        log = FakeLog()
+        adopted = await s.storage.adopt_existing(s.snapshot(**stored), size, target, log)
+        assert adopted is bool(log.committed)
+        return log.committed[0].name if log.committed else None  # type: ignore[union-attr]
 
     async def test_the_name_with_the_size(self, s: Setup):
         assert await self.find(s, {'track.flac': 5, 'track (1).flac': 5}) == 'track.flac'
@@ -674,7 +681,124 @@ class TestFindExisting:
         folder = s.root / 'downloads'
         (folder / 'track.flac').mkdir(parents=True)
 
-        assert await s.storage.find_existing(folder / 'track.flac', (folder / 'track.flac').stat().st_size) is None
+        assert await self.adopt(s, folder / 'track.flac', (folder / 'track.flac').stat().st_size) is None
 
     async def test_a_folder_that_is_not_there(self, s: Setup):
-        assert await s.storage.find_existing(s.root / 'nowhere' / 'track.flac', 5) is None
+        assert await self.adopt(s, s.root / 'nowhere' / 'track.flac', 5) is None
+
+    async def test_capitals_matter_where_they_matter_to_the_disk(self, s: Setup):
+        found = await self.find(s, {'TRACK (1).flac': 5})
+
+        same = (s.root / 'downloads' / 'track (1).flac').exists()
+        assert (found is not None) == same
+
+    async def partial(self, s: Setup) -> Path:
+        writer = await s.storage.open_partial(s.snapshot(), 5, resume=False)
+        await writer.write(b'x' * 5)
+        await writer.close()
+        assert writer.incomplete_path is not None
+        return writer.incomplete_path
+
+    async def test_the_partial_file_itself_is_not_one(self, s: Setup):
+        partial = await self.partial(s)
+
+        assert await self.adopt(s, partial, 5, incomplete_path=partial) is None
+        assert partial.exists()
+
+    @pytest.mark.parametrize('name', ['track.flac', 'track (1).flac'])
+    async def test_a_symbolic_link_is_not_one(self, s: Setup, name: str):
+        partial = await self.partial(s)
+        target = s.root / 'downloads' / 'track.flac'
+        try:
+            target.with_name(name).symlink_to(partial)
+        except OSError:
+            pytest.skip('no symbolic links here')
+
+        assert await self.adopt(s, target, 5, incomplete_path=partial) is None
+        assert partial.exists()
+
+    async def test_a_folder_that_leads_to_the_partial_files(self, s: Setup):
+        partial = await self.partial(s)
+        try:
+            (s.root / 'other').symlink_to(partial.parent, target_is_directory=True)
+        except OSError:
+            pytest.skip('no symbolic links here')
+
+        assert await self.adopt(s, s.root / 'other' / partial.name, 5, incomplete_path=partial) is None
+        assert partial.exists()
+
+    async def test_the_partial_file_of_another_download_is_not_one(self, s: Setup):
+        other = s.root / 'downloads' / '.incomplete' / f'{INSTALL}-2-track.flac'
+        other.parent.mkdir(parents=True)
+        other.write_bytes(b'x' * 5)
+
+        assert await self.adopt(s, other, 5) is None
+
+    async def test_the_empty_file_that_holds_the_name_is_not_one(self, s: Setup):
+        """For a file of no bytes it has the right size"""
+        target = s.root / 'downloads' / 'track.flac'
+        target.parent.mkdir()
+        target.touch()
+        own = [target.stat().st_dev, target.stat().st_ino]
+        log = FakeLog(
+            FinalisationRecord(
+                Strategy.PLACEHOLDER, 'x', None, str(target), 0, Phase.TARGET_RESERVED, target_identity=own
+            ).dumps()
+        )
+
+        assert await s.storage.adopt_existing(s.snapshot(), 0, target, log) is False
+        assert log.committed == []
+
+    async def test_what_an_earlier_try_left_goes_and_the_file_stays(self, s: Setup):
+        partial = await self.partial(s)
+        folder = s.root / 'downloads'
+        (folder / 'track.flac').write_bytes(b'y' * 5)
+        staging = folder / f'.{INSTALL}-1.tmp'
+        staging.write_bytes(b'x' * 5)
+        placeholder = folder / 'elsewhere.flac'
+        placeholder.touch()
+        log = FakeLog(
+            FinalisationRecord(
+                Strategy.PLACEHOLDER,
+                str(partial),
+                str(staging),
+                str(placeholder),
+                5,
+                Phase.TARGET_RESERVED,
+                target_identity=[placeholder.stat().st_dev, placeholder.stat().st_ino],
+            ).dumps()
+        )
+        commit = log.commit
+
+        async def dropping(local_path: Path | None) -> None:
+            await commit(local_path)
+            log.data = None  # as the completed transfer does
+
+        log.commit = dropping  # type: ignore[method-assign]
+
+        assert await s.storage.adopt_existing(s.snapshot(incomplete_path=partial), 5, folder / 'track.flac', log)
+
+        assert sorted(path.name for path in folder.iterdir()) == ['.incomplete', 'track.flac']
+        assert list((folder / '.incomplete').iterdir()) == []
+
+
+class TestAFileWithTwoNames:
+    """Starting over does not touch a file that was put in its place"""
+
+    @pytest.mark.parametrize(('size', 'resume'), [(20, False), (20, True), (5, True)])
+    async def test_it_keeps_its_content(self, s: Setup, size: int, resume: bool):
+        writer = await s.storage.open_partial(s.snapshot(), 10, resume=False)
+        await writer.write(b'0123456789')
+        await writer.close()
+        partial = writer.incomplete_path
+        assert partial is not None
+        placed = s.root / 'track.flac'
+        placed.hardlink_to(partial)
+
+        again = await s.storage.open_partial(s.snapshot(incomplete_path=partial), size, resume=resume)
+        assert again.offset == 0
+        await again.write(b'new')
+        await again.close()
+
+        assert placed.read_bytes() == b'0123456789'
+        assert partial.read_bytes() == b'new'

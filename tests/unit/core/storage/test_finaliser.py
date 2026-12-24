@@ -113,7 +113,13 @@ class TestLink:
         assert s.target.read_bytes() == DATA
         assert not s.incomplete.exists()
         assert s.log.committed == [s.target]
-        assert s.log.stored == []  # a link needs no record
+        # The name is stored before the file has it
+        (record,) = [FinalisationRecord.loads(data or '') for data in s.log.stored]
+        assert (record.strategy, record.phase, record.target) == (
+            Strategy.LINK,
+            Phase.TARGET_RESERVED,
+            str(s.target),
+        )
 
     async def test_the_transfer_is_committed_while_the_file_still_has_both_names(self, s: Setup):
         s.partial()
@@ -136,7 +142,7 @@ class TestLink:
         calls = s.ops.calls
         assert calls.index('fsync_path') < calls.index('link') < calls.index('fsync_dir')
         assert calls.index('fsync_dir') < calls.index('unlink')
-        assert s.ops.points == ['after_link', 'before_commit', 'after_commit']
+        assert s.ops.points == ['after_intent', 'after_link', 'before_commit', 'after_commit']
 
     async def test_a_name_that_is_taken_gets_a_number(self, s: Setup):
         s.partial()
@@ -232,10 +238,11 @@ class TestWithoutHardLinks:
         assert path == s.target
         assert s.target.read_bytes() == DATA
         assert not s.incomplete.exists()
-        record = FinalisationRecord.loads(s.log.stored[0] or '')
+        record = FinalisationRecord.loads(s.log.stored[1] or '')
         assert record.strategy is Strategy.PLACEHOLDER
         assert (record.phase, record.target) == (Phase.TARGET_RESERVED, str(s.target))
         assert s.ops.points == [
+            'after_intent',  # of the link
             'after_create',
             'after_intent',
             'after_placeholder',
@@ -261,8 +268,8 @@ class TestWithoutHardLinks:
 
         await s.finalise()
 
-        assert seen[0][0] is True
-        record = FinalisationRecord.loads(seen[0][1] or '')
+        assert [there for there, _ in seen[:2]] == [False, True]
+        record = FinalisationRecord.loads(seen[1][1] or '')
         assert record.target_identity is not None and len(record.target_identity) == 2
 
     async def test_an_empty_file_of_somebody_else_is_never_taken_for_ours(self, s: Setup):
@@ -776,7 +783,14 @@ class TestRecoveryTable:
         s.partial()
         s.target.parent.mkdir(parents=True, exist_ok=True)
         s.target.hardlink_to(s.incomplete)
-        s.log = FakeLog(self.record(phase=Phase.MOVED, strategy=Strategy.LINK, target=str(s.target)))
+        s.log = FakeLog(
+            self.record(
+                phase=Phase.MOVED,
+                strategy=Strategy.LINK,
+                target=str(s.target),
+                source_identity=self.own(s.target),
+            )
+        )
 
         verdict = await s.recover()
 
@@ -1098,3 +1112,114 @@ class TestUndo:
 
         assert s.incomplete.exists()
         assert s.log.stored == []
+
+    async def test_a_file_that_got_its_name_is_committed_instead(self, s: Setup):
+        s.partial()
+        s.ops.fail('fsync_dir', OSError(errno.EIO, 'sync'))
+        with pytest.raises(OSError, match='sync'):
+            await s.finalise()
+
+        assert await s.storage.undo_finalise(s.snapshot(), s.log) is False
+
+        assert s.log.committed == [s.target]
+        assert s.files() == {'track.flac': DATA}
+        assert not s.incomplete.exists()
+
+    async def test_the_copy_that_is_all_there_is_stays(self, tmp_path: Path):
+        s = across(Setup(tmp_path, FaultyOps()))
+        try:
+            s.partial()
+            s.ops.fail('link', OSError(errno.EIO, 'no'))
+            with pytest.raises(OSError):
+                await s.finalise()
+
+            for damage in (lambda: s.incomplete.write_bytes(b'cut'), s.incomplete.unlink):
+                damage()
+                with pytest.raises(OSError, match='all there is'):
+                    await s.storage.undo_finalise(s.snapshot(), s.log)
+
+            assert s.log.data is not None
+            assert await s.finalise() == s.target
+            assert s.files() == {'track.flac': DATA}
+        finally:
+            await s.storage.close()
+
+    async def test_a_partial_file_that_cannot_be_looked_at_changes_nothing(self, tmp_path: Path):
+        s = across(Setup(tmp_path, FaultyOps()))
+        try:
+            s.partial()
+            s.ops.fail('link', OSError(errno.EIO, 'no'))
+            with pytest.raises(OSError):
+                await s.finalise()
+            s.ops.fail('stat_size', PermissionError(errno.EACCES, 'denied'), after=1)
+
+            with pytest.raises(PermissionError):
+                await s.storage.undo_finalise(s.snapshot(), s.log)
+
+            assert s.log.data is not None
+            assert (s.target.parent / f'.{INSTALL}-1.tmp').read_bytes() == DATA
+        finally:
+            await s.storage.close()
+
+
+class TestTheLastCopy:
+    """The data that was received is somewhere, whatever goes wrong"""
+
+    async def test_a_setting_that_changed_does_not_remove_it(self, tmp_path: Path):
+        s = across(Setup(tmp_path, FaultyOps()))
+        try:
+            s.partial()
+            s.ops.fail('link', OSError(errno.EIO, 'no'))
+            with pytest.raises(OSError):
+                await s.finalise()
+            s.incomplete.unlink()
+            begun, s.target = s.target, tmp_path / 'downloads' / 'elsewhere' / 'track.flac'
+
+            assert await s.finalise() == begun
+
+            assert begun.read_bytes() == DATA
+        finally:
+            await s.storage.close()
+
+    async def test_a_damaged_partial_file_does_not_remove_it(self, tmp_path: Path):
+        s = across(Setup(tmp_path, FaultyOps()))
+        try:
+            s.partial()
+            s.ops.fail('link', OSError(errno.EIO, 'no'))
+            with pytest.raises(OSError):
+                await s.finalise()
+            s.incomplete.write_bytes(b'cut')
+
+            with pytest.raises(OSError, match='were announced'):
+                await s.finalise()
+
+            assert (s.target.parent / f'.{INSTALL}-1.tmp').read_bytes() == DATA
+        finally:
+            await s.storage.close()
+
+
+class TestSymbolicLinks:
+    async def test_a_link_to_the_partial_file_is_not_the_file(self, s: Setup):
+        """It would point to nothing when the partial file is removed"""
+        s.partial()
+        try:
+            s.target.symlink_to(s.incomplete)
+        except OSError:
+            pytest.skip('no symbolic links here')
+
+        path = await s.finalise()
+
+        assert path == s.target.parent / 'track (1).flac'
+        assert path.read_bytes() == DATA
+
+
+async def test_a_name_that_marks_a_partial_file_is_not_given(s: Setup):
+    """The next clean-up would remove the finished file"""
+    s.partial()
+    s.target = s.incomplete
+
+    path = await s.finalise()
+    await s.storage.cleanup(set(), [s.incomplete.parent], [s.incomplete.parent])
+
+    assert path == s.incomplete.with_name(f'_{s.incomplete.name}')
+    assert path.read_bytes() == DATA

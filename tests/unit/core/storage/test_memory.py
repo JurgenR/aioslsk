@@ -126,7 +126,8 @@ async def test_there_is_no_file_to_find_and_nothing_to_take_back():
     await writer.write(b'abc')
     await writer.close()
 
-    await storage.undo_finalise(snapshot_of(make_record()), FakeLog())
-
-    assert await storage.find_existing(Path('/downloads/track.flac'), 3) is None
+    transfer, log = snapshot_of(make_record()), FakeLog()
+    assert await storage.undo_finalise(transfer, log) is True
+    assert await storage.adopt_existing(transfer, 3, Path('/downloads/track.flac'), log) is False
+    assert log.committed == []
     assert storage.data(1) == b'abc'

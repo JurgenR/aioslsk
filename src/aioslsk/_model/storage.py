@@ -142,23 +142,31 @@ class DownloadStorage(Protocol):
         :param size: the size that the partial data belongs to
         """
 
-    async def undo_finalise(self, transfer: TransferSnapshot, log: FinalisationLog) -> None:
+    async def undo_finalise(self, transfer: TransferSnapshot, log: FinalisationLog) -> bool:
         """Take back what a finalisation that failed has done so far and drop
         what it stored, because the file is to go somewhere else
 
-        The partial data stays, and the next :meth:`finalise` begins anew. Only
-        called when :meth:`recover` said that the data is not in its place
+        All of the data is still there afterwards, and the next
+        :meth:`finalise` begins anew. When the data is where it belongs
+        already it is too late: the storage calls ``log.commit()``
 
-        :raise OSError: it could not be done, what is stored stays
+        :return: ``False`` when it was too late
+        :raise OSError: it could not be done, or not without losing data. What
+            is stored stays
         """
 
-    async def find_existing(self, target: Path, size: int) -> Path | None:
-        """The file that a download would only make again: the one at
-        ``target``, or at a numbered name next to it, that has ``size`` bytes
+    async def adopt_existing(self, transfer: TransferSnapshot, size: int, target: Path, log: FinalisationLog) -> bool:
+        """Complete a download with a file that it would only make again: the
+        one at ``target``, or at a numbered name next to it, that has ``size``
+        bytes
 
-        :return: ``None`` when there is none, which is what a storage without
-            files always answers
-        :raise OSError: it could not be looked up
+        The storage calls ``log.commit()`` with that file, and then throws away
+        what it holds for the transfer. The file must not be, or depend on,
+        something that it throws away
+
+        :return: ``False`` when there is none, which is what a storage without
+            files always answers, or when it could not be looked up
+        :raise OSError: the completion could not be stored
         """
 
     async def discard(self, transfer: TransferSnapshot, log: FinalisationLog) -> None:
