@@ -28,6 +28,8 @@
     "Client.users": "property -> Users",
     "ClientState": "enum(STOPPED, CONNECTING, LOGGING_IN, READY, RECONNECTING, DISCONNECTED, STOPPING)",
     "Config": "class Config(object) init(credentials: 'Credentials', network: 'NetworkConfig' = <factory>, data_dir: 'StrPath | None' = None, transfers: 'TransferConfig' = <factory>, info: 'UserInfoConfig' = <factory>, users: 'UsersConfig' = <factory>, rooms: 'RoomsConfig' = <factory>, interests: 'InterestsConfig' = <factory>, shares: 'SharesConfig' = <factory>, search: 'SearchConfig' = <factory>) -> None",
+    "Config.from_dict": "classmethod def(cls, values: 'Mapping[str, Any]') -> 'Config'",
+    "Config.to_dict": "def(self) -> 'dict[str, Any]'",
     "Credentials": "class Credentials(object) init(username: 'str', password: 'str') -> None",
     "DirectoryListing": "class DirectoryListing(object) init(directory: 'str', files: 'tuple[RemoteFile, ...]') -> None",
     "DownloadReader": "class DownloadReader(object) init(data: 'StoredData') -> 'None'",
@@ -246,6 +248,8 @@
   "aioslsk.config": {
     "BlockFlag": "enum(MESSAGES, SHARES, UPLOADS, ROOMS)",
     "Config": "class Config(object) init(credentials: 'Credentials', network: 'NetworkConfig' = <factory>, data_dir: 'StrPath | None' = None, transfers: 'TransferConfig' = <factory>, info: 'UserInfoConfig' = <factory>, users: 'UsersConfig' = <factory>, rooms: 'RoomsConfig' = <factory>, interests: 'InterestsConfig' = <factory>, shares: 'SharesConfig' = <factory>, search: 'SearchConfig' = <factory>) -> None",
+    "Config.from_dict": "classmethod def(cls, values: 'Mapping[str, Any]') -> 'Config'",
+    "Config.to_dict": "def(self) -> 'dict[str, Any]'",
     "Credentials": "class Credentials(object) init(username: 'str', password: 'str') -> None",
     "DownloadConfig": "class DownloadConfig(object) init(directory: 'StrPath | None' = None, layout: 'str' = '', incomplete_directory: 'StrPath | None' = None, on_exists: 'OnExists' = <OnExists.RENAME: 'rename'>, skip_existing: 'bool' = False, portable_filenames: 'bool' = True, min_free_space: 'int' = 268435456) -> None",
     "ExcludeRules": "class ExcludeRules(object) init(hidden: 'bool' = True, names: 'tuple[str, ...]' = ('Thumbs.db', 'desktop.ini'), paths: 'tuple[StrPath, ...]' = ()) -> None",
@@ -384,6 +388,9 @@
     "UploadRequest": "class UploadRequest(object) init(username: 'str', remote_path: 'str', local_path: 'Path', size: 'int') -> None",
     "mutagen_extractor": "def(path: 'Path') -> 'AudioAttributes | None'",
     "sanitize_path_component": "def(name: 'str', *, portable: 'bool' = True, max_bytes: 'int' = 255, reserve: 'int' = 0) -> 'str'"
+  },
+  "aioslsk.migrate": {
+    "config_from_v1": "def(settings: 'Mapping[str, Any]', *, data_dir: 'StrPath | None' = None) -> 'tuple[Config, tuple[str, ...]]'"
   },
   "aioslsk.protocol": {
     "DecompressedTooLargeError": "class DecompressedTooLargeError(LimitExceededError) init(limit: 'int') -> 'None'",

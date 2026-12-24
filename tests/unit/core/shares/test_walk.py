@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from aioslsk._core.shares.exclude import Exclusions
-from aioslsk._core.shares.walk import WalkedFolder, is_mounted, mount_of, walk
+from aioslsk._core.shares.walk import WalkedFolder, is_unmounted, mount_of, walk
 from aioslsk._model.config import ExcludeRules, SharedDirectoryConfig
 from aioslsk._store.shares_index import ScannedFile
 
@@ -229,15 +229,94 @@ class TestLinks:
         assert files(read(share, share / 'PRIVATE')) == ['a']
 
 
+class TestShareBehindALink:
+    """The shared directory itself is a link, and everything in it has a path
+    that does not say where it is
+    """
+
+    def read(self, tmp_path: Path, to: str, *, follow: bool = True, **kwargs: Path) -> list[str]:
+        link(tmp_path / 'library', tmp_path / to)
+        directory = SharedDirectoryConfig(tmp_path / 'library')
+        internal = [kwargs['incomplete']] if 'incomplete' in kwargs else []
+        exclusions = Exclusions(ExcludeRules(), directory, internal, data_directory=kwargs.get('data'))
+        folders = walk(tmp_path / 'library', (), exclusions, follow_symlinks=follow, stopped=lambda: False)
+        return files(list(folders))
+
+    @pytest.mark.parametrize('follow', [False, True])
+    def test_to_the_data_directory(self, tmp_path: Path, follow: bool):
+        make(tmp_path / 'data', 'aioslsk.db', 'aioslsk.db-wal', 'aioslsk.db-shm', 'lock', 'remote-shares/1.db', 'song')
+
+        assert self.read(tmp_path, 'data', follow=follow, data=tmp_path / 'data') == ['song']
+
+    def test_to_what_the_data_directory_is_in(self, tmp_path: Path):
+        make(tmp_path / 'home', 'state/aioslsk.db', 'state/other', 'song', 'lock')
+
+        assert self.read(tmp_path, 'home', data=tmp_path / 'home' / 'state') == ['lock', 'song']
+
+    def test_to_what_the_incomplete_downloads_are_in(self, tmp_path: Path):
+        make(tmp_path / 'home', 'unfinished/part', 'song')
+
+        assert self.read(tmp_path, 'home', incomplete=tmp_path / 'home' / 'unfinished') == ['song']
+
+    @pytest.mark.parametrize('to', ['unfinished', 'unfinished/folder'])
+    def test_to_the_incomplete_downloads(self, tmp_path: Path, to: str):
+        make(tmp_path / 'unfinished', 'part', 'folder/part')
+
+        assert self.read(tmp_path, to, incomplete=tmp_path / 'unfinished') == []
+
+    def test_the_data_directory_is_behind_a_link_as_well(self, tmp_path: Path):
+        make(tmp_path / 'real', 'aioslsk.db', 'song')
+        link(tmp_path / 'data', tmp_path / 'real')
+
+        assert self.read(tmp_path, 'real', data=tmp_path / 'data') == ['song']
+
+    def test_an_excluded_path_is_the_one_that_was_given(self, tmp_path: Path):
+        """What the user excludes is not looked for behind the link"""
+        make(tmp_path / 'music', 'a/song', 'b/song')
+        link(tmp_path / 'library', tmp_path / 'music')
+        rules = ExcludeRules(paths=(tmp_path / 'music' / 'a',))
+
+        for share, expected in (('music', ['b\\song']), ('library', ['a\\song', 'b\\song'])):
+            assert files(read(tmp_path / share, rules=rules)) == expected
+
+    def test_to_something_else(self, tmp_path: Path):
+        make(tmp_path / 'data', 'aioslsk.db')
+        make(tmp_path / 'music', 'aioslsk.db', 'lock', 'album/song')
+
+        assert self.read(tmp_path, 'music', data=tmp_path / 'data') == ['aioslsk.db', 'album\\song', 'lock']
+
+    def test_no_file_is_resolved_by_itself(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        make(tmp_path / 'music', *(f'{number}/song' for number in range(20)))
+        resolved: list[Path] = []
+        resolve = Path.resolve
+
+        def counted(path: Path, strict: bool = False) -> Path:
+            resolved.append(path)
+            return resolve(path, strict)
+
+        monkeypatch.setattr(Path, 'resolve', counted)
+
+        assert len(self.read(tmp_path, 'music', data=tmp_path / 'data')) == 20
+        assert len(resolved) < 10
+
+
 class TestMount:
     def test_a_real_one(self, tmp_path: Path):
         """Whatever this system has"""
         mount = mount_of(tmp_path)
 
-        assert mount is not None and is_mounted(mount)
+        assert mount is not None and not is_unmounted(tmp_path, mount)
         assert tmp_path.resolve().is_relative_to(mount)
-        assert not is_mounted(str(tmp_path))
-        assert not is_mounted(str(tmp_path / 'gone'))
+        assert is_unmounted(tmp_path, str(tmp_path.resolve()))
+
+    def test_a_link_that_leads_to_another_place_now(self, tmp_path: Path):
+        """Somebody changed it, that is not a disk that went away"""
+        make(tmp_path, 'usb/music/a', 'home/music/a')
+        link(tmp_path / 'link', tmp_path / 'home' / 'music')
+        usb = str(tmp_path.resolve() / 'usb')
+
+        assert is_unmounted(tmp_path / 'usb' / 'music', usb)
+        assert not is_unmounted(tmp_path / 'link', usb)
 
     def test_the_nearest_one_behind_the_links(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         (tmp_path / 'usb' / 'music').mkdir(parents=True)

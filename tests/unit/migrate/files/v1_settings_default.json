@@ -1,0 +1,80 @@
+{
+  "network": {
+    "server": {
+      "hostname": "server.slsknet.org",
+      "port": 2416,
+      "reconnect": {
+        "auto": false,
+        "timeout": 10
+      }
+    },
+    "listening": {
+      "error_mode": "clear",
+      "port": 60000,
+      "obfuscated_port": 60001
+    },
+    "peer": {
+      "obfuscate": false,
+      "connect_mode": "race"
+    },
+    "upnp": {
+      "enabled": true,
+      "lease_duration": 21600,
+      "check_interval": 600,
+      "search_timeout": 10
+    },
+    "limits": {
+      "upload_speed_kbps": 0,
+      "download_speed_kbps": 0
+    }
+  },
+  "credentials": {
+    "username": "TestUser",
+    "password": "Pass0",
+    "info": {
+      "description": null,
+      "picture": null
+    }
+  },
+  "searches": {
+    "send": {
+      "store_results": true,
+      "request_timeout": 0,
+      "wishlist_request_timeout": -1
+    },
+    "receive": {
+      "store_amount": 500,
+      "max_results": 100
+    },
+    "wishlist": []
+  },
+  "shares": {
+    "scan_on_start": true,
+    "download": "/downloads",
+    "directories": []
+  },
+  "users": {
+    "friends": [],
+    "blocked": {}
+  },
+  "rooms": {
+    "auto_join": true,
+    "private_room_invites": true,
+    "favorites": []
+  },
+  "interests": {
+    "liked": [],
+    "hated": []
+  },
+  "transfers": {
+    "limits": {
+      "upload_slots": 2
+    },
+    "report_interval": 0.25
+  },
+  "debug": {
+    "search_for_parent": true,
+    "ip_overrides": {},
+    "log_connection_count": false
+  }
+}

@@ -1,0 +1,1604 @@
+{
+ "client": {
+  "distributed_network": [
+   "children",
+   "distributed_alive_interval",
+   "distributed_peers",
+   "get_distributed_peer",
+   "load_data",
+   "min_parents_in_cache",
+   "parent",
+   "parent_inactivity_timeout",
+   "parent_min_speed",
+   "parent_speed_ratio",
+   "potential_parents",
+   "register_listeners",
+   "reset",
+   "send_messages_to_children",
+   "start",
+   "stop",
+   "store_data"
+  ],
+  "events": [
+   "emit",
+   "emit_sync",
+   "register",
+   "unregister"
+  ],
+  "interests": [
+   "advertise_interests",
+   "load_data",
+   "register_listeners",
+   "start",
+   "stop",
+   "store_data"
+  ],
+  "network": [
+   "advertise_listening_ports",
+   "connect_listening_ports",
+   "connect_server",
+   "create_listening_connections",
+   "create_peer_connection",
+   "create_peer_response_future",
+   "create_server_connection",
+   "create_server_response_future",
+   "disconnect",
+   "disconnect_listening_ports",
+   "disconnect_server",
+   "get_active_peer_connections",
+   "get_listening_ports",
+   "get_peer_connection",
+   "get_peer_connections",
+   "initialize",
+   "listening_connections",
+   "load_speed_limits",
+   "on_message_received",
+   "on_peer_accepted",
+   "on_state_changed",
+   "peer_connections",
+   "queue_server_messages",
+   "register_listeners",
+   "register_response_future",
+   "remove_peer_connection",
+   "select_port",
+   "send_peer_messages",
+   "send_server_messages",
+   "server_connection",
+   "set_download_speed_limit",
+   "set_upload_speed_limit",
+   "start_server_connection_watchdog",
+   "start_upnp_job",
+   "stop_server_connection_watchdog",
+   "stop_upnp_job",
+   "wait_for_peer_message",
+   "wait_for_server_message"
+  ],
+  "peers": [
+   "load_data",
+   "register_listeners",
+   "start",
+   "stop",
+   "store_data"
+  ],
+  "rooms": [
+   "auto_join_rooms",
+   "get_joined_rooms",
+   "get_operated_rooms",
+   "get_or_create_room",
+   "get_owned_rooms",
+   "get_private_rooms",
+   "get_public_rooms",
+   "load_data",
+   "register_listeners",
+   "reset_rooms",
+   "rooms",
+   "start",
+   "stop",
+   "store_data"
+  ],
+  "searches": [
+   "excluded_search_phrases",
+   "load_data",
+   "received_searches",
+   "register_listeners",
+   "remove_request",
+   "requests",
+   "search",
+   "search_inactivity_timeout",
+   "search_room",
+   "search_user",
+   "start",
+   "stop",
+   "store_data",
+   "wishlist_interval"
+  ],
+  "server_manager": [
+   "connection_state",
+   "load_data",
+   "register_listeners",
+   "send_ping",
+   "start",
+   "stop",
+   "store_data"
+  ],
+  "shares": [
+   "add_shared_directory",
+   "cache",
+   "calculate_download_path",
+   "create_directory",
+   "create_directory_reply",
+   "create_shares_reply",
+   "executor",
+   "executor_factory",
+   "find_shared_item",
+   "find_shared_item_cache",
+   "generate_alias",
+   "get_download_directory",
+   "get_filesize",
+   "get_shared_directories_for_user",
+   "get_shared_directory",
+   "get_shared_item",
+   "get_shared_item_cache",
+   "get_stats",
+   "is_directory_locked",
+   "is_directory_shared",
+   "is_item_locked",
+   "load_data",
+   "load_from_settings",
+   "naming_strategies",
+   "query",
+   "read_cache",
+   "rebuild_term_map",
+   "register_listeners",
+   "remove_shared_directory",
+   "report_shares",
+   "scan",
+   "scan_directory_file_attributes",
+   "scan_directory_files",
+   "shared_directories",
+   "start",
+   "stop",
+   "store_data",
+   "update_shared_directory",
+   "write_cache"
+  ],
+  "transfers": [
+   "abort",
+   "add",
+   "cache",
+   "download",
+   "find_transfer",
+   "get_average_upload_speed",
+   "get_download_speed",
+   "get_downloading",
+   "get_downloads",
+   "get_finished_transfers",
+   "get_free_upload_slots",
+   "get_place_in_queue",
+   "get_queue_size",
+   "get_transfer",
+   "get_unfinished_transfers",
+   "get_upload_slots",
+   "get_upload_speed",
+   "get_uploading",
+   "get_uploads",
+   "has_slots_free",
+   "load_data",
+   "manage_shares_changed",
+   "manage_transfers",
+   "manage_user_tracking",
+   "on_transfer_state_changed",
+   "pause",
+   "queue",
+   "read_cache",
+   "register_listeners",
+   "remove",
+   "request_management_cycle",
+   "request_place_in_queue",
+   "start",
+   "start_progress_reporting_task",
+   "stop",
+   "stop_progress_reporting_task",
+   "store_data",
+   "transfers",
+   "write_cache"
+  ],
+  "users": [
+   "get_self",
+   "get_tracking_flags",
+   "get_tracking_state",
+   "get_user_object",
+   "is_tracked",
+   "load_data",
+   "privileged_users",
+   "register_listeners",
+   "reset_users",
+   "start",
+   "stop",
+   "store_data",
+   "track_friend",
+   "track_friends",
+   "track_user",
+   "untrack_friend",
+   "untrack_user",
+   "users"
+  ]
+ },
+ "names": {
+  "client.SoulSeekClient": [
+   "connect",
+   "create_distributed_network",
+   "create_interest_manager",
+   "create_network",
+   "create_peer_manager",
+   "create_room_manager",
+   "create_search_manager",
+   "create_server_manager",
+   "create_shares_manager",
+   "create_transfer_manager",
+   "create_user_manager",
+   "distributed_network",
+   "events",
+   "execute",
+   "get_event_loop",
+   "interests",
+   "login",
+   "network",
+   "peers",
+   "register_listeners",
+   "rooms",
+   "run_until_stopped",
+   "searches",
+   "server_manager",
+   "services",
+   "session",
+   "settings",
+   "shares",
+   "start",
+   "stop",
+   "ticket_generator",
+   "transfers",
+   "users"
+  ],
+  "commands.AddHatedInterestCommand": [
+   "build_expected_response",
+   "handle_response",
+   "hated_interest",
+   "send"
+  ],
+  "commands.AddInterestCommand": [
+   "build_expected_response",
+   "handle_response",
+   "interest",
+   "send"
+  ],
+  "commands.BaseCommand": [
+   "build_expected_response",
+   "handle_response",
+   "send"
+  ],
+  "commands.CheckPrivilegesCommand": [
+   "build_expected_response",
+   "handle_response",
+   "send"
+  ],
+  "commands.DropRoomMembershipCommand": [
+   "build_expected_response",
+   "handle_response",
+   "room",
+   "send"
+  ],
+  "commands.DropRoomOwnershipCommand": [
+   "build_expected_response",
+   "handle_response",
+   "room",
+   "send"
+  ],
+  "commands.GetGlobalRecommendationsCommand": [
+   "build_expected_response",
+   "handle_response",
+   "send"
+  ],
+  "commands.GetItemRecommendationsCommand": [
+   "build_expected_response",
+   "handle_response",
+   "item",
+   "send"
+  ],
+  "commands.GetItemSimilarUsersCommand": [
+   "build_expected_response",
+   "handle_response",
+   "item",
+   "send"
+  ],
+  "commands.GetPeerAddressCommand": [
+   "build_expected_response",
+   "handle_response",
+   "send",
+   "username"
+  ],
+  "commands.GetRecommendationsCommand": [
+   "build_expected_response",
+   "handle_response",
+   "send"
+  ],
+  "commands.GetRoomListCommand": [
+   "build_expected_response",
+   "handle_response",
+   "send"
+  ],
+  "commands.GetSimilarUsersCommand": [
+   "build_expected_response",
+   "handle_response",
+   "send"
+  ],
+  "commands.GetUserInterestsCommand": [
+   "build_expected_response",
+   "handle_response",
+   "send",
+   "username"
+  ],
+  "commands.GetUserStatsCommand": [
+   "build_expected_response",
+   "handle_response",
+   "send",
+   "username"
+  ],
+  "commands.GetUserStatusCommand": [
+   "build_expected_response",
+   "handle_response",
+   "send",
+   "username"
+  ],
+  "commands.GivePrivilegesCommand": [
+   "build_expected_response",
+   "days",
+   "handle_response",
+   "send",
+   "username"
+  ],
+  "commands.GlobalSearchCommand": [
+   "build_expected_response",
+   "handle_response",
+   "query",
+   "send"
+  ],
+  "commands.GrantRoomMembershipCommand": [
+   "build_expected_response",
+   "handle_response",
+   "room",
+   "send",
+   "username"
+  ],
+  "commands.GrantRoomOperatorCommand": [
+   "build_expected_response",
+   "handle_response",
+   "room",
+   "send",
+   "username"
+  ],
+  "commands.JoinRoomCommand": [
+   "build_expected_response",
+   "handle_response",
+   "private",
+   "room",
+   "send"
+  ],
+  "commands.LeaveRoomCommand": [
+   "build_expected_response",
+   "handle_response",
+   "room",
+   "send"
+  ],
+  "commands.PeerGetDirectoryContentCommand": [
+   "build_expected_response",
+   "directory",
+   "handle_response",
+   "send",
+   "username"
+  ],
+  "commands.PeerGetSharesCommand": [
+   "build_expected_response",
+   "handle_response",
+   "send",
+   "username"
+  ],
+  "commands.PeerGetUserInfoCommand": [
+   "build_expected_response",
+   "handle_response",
+   "send",
+   "username"
+  ],
+  "commands.PrivateMessageCommand": [
+   "build_expected_response",
+   "handle_response",
+   "message",
+   "send",
+   "username"
+  ],
+  "commands.PrivateMessageUsersCommand": [
+   "build_expected_response",
+   "handle_response",
+   "message",
+   "send",
+   "usernames"
+  ],
+  "commands.RemoveHatedInterestCommand": [
+   "build_expected_response",
+   "handle_response",
+   "hated_interest",
+   "send"
+  ],
+  "commands.RemoveInterestCommand": [
+   "build_expected_response",
+   "handle_response",
+   "interest",
+   "send"
+  ],
+  "commands.RevokeRoomMembershipCommand": [
+   "build_expected_response",
+   "handle_response",
+   "room",
+   "send",
+   "username"
+  ],
+  "commands.RevokeRoomOperatorCommand": [
+   "build_expected_response",
+   "handle_response",
+   "room",
+   "send",
+   "username"
+  ],
+  "commands.RoomMessageCommand": [
+   "build_expected_response",
+   "handle_response",
+   "message",
+   "room",
+   "send"
+  ],
+  "commands.RoomSearchCommand": [
+   "build_expected_response",
+   "handle_response",
+   "query",
+   "room",
+   "send"
+  ],
+  "commands.SetNewPasswordCommand": [
+   "build_expected_response",
+   "handle_response",
+   "password",
+   "send"
+  ],
+  "commands.SetRoomTickerCommand": [
+   "build_expected_response",
+   "handle_response",
+   "room",
+   "send",
+   "ticker"
+  ],
+  "commands.SetStatusCommand": [
+   "build_expected_response",
+   "handle_response",
+   "send",
+   "status"
+  ],
+  "commands.TogglePrivateRoomInvitesCommand": [
+   "build_expected_response",
+   "enable",
+   "handle_response",
+   "send"
+  ],
+  "commands.TogglePublicChatCommand": [
+   "build_expected_response",
+   "enable",
+   "handle_response",
+   "send"
+  ],
+  "commands.TrackUserCommand": [
+   "build_expected_response",
+   "handle_response",
+   "send",
+   "username"
+  ],
+  "commands.UntrackUserCommand": [
+   "build_expected_response",
+   "handle_response",
+   "send",
+   "username"
+  ],
+  "commands.UserInfo": [
+   "description",
+   "has_slots_free",
+   "picture",
+   "queue_length",
+   "upload_permissions",
+   "upload_slots"
+  ],
+  "commands.UserSearchCommand": [
+   "build_expected_response",
+   "handle_response",
+   "query",
+   "send",
+   "username"
+  ],
+  "commands.UserStatsInfo": [
+   "avg_speed",
+   "shared_file_count",
+   "shared_folder_count",
+   "uploads"
+  ],
+  "commands.UserStatusInfo": [
+   "privileged",
+   "status"
+  ],
+  "distributed.DistributedNetwork": [],
+  "events.AdminMessageEvent": [
+   "message",
+   "raw_message"
+  ],
+  "events.BlockListChangedEvent": [
+   "changes"
+  ],
+  "events.ConnectionStateChangedEvent": [
+   "close_reason",
+   "connection",
+   "state"
+  ],
+  "events.Event": [],
+  "events.EventBus": [],
+  "events.FriendListChangedEvent": [
+   "added",
+   "removed"
+  ],
+  "events.GlobalRecommendationsEvent": [
+   "raw_message",
+   "recommendations",
+   "unrecommendations"
+  ],
+  "events.InternalEvent": [],
+  "events.ItemRecommendationsEvent": [
+   "item",
+   "raw_message",
+   "recommendations"
+  ],
+  "events.ItemSimilarUsersEvent": [
+   "item",
+   "raw_message",
+   "users"
+  ],
+  "events.KickedEvent": [
+   "raw_message"
+  ],
+  "events.MessageReceivedEvent": [
+   "connection",
+   "message"
+  ],
+  "events.PeerInitializedEvent": [
+   "connection",
+   "requested"
+  ],
+  "events.PrivateMessageEvent": [
+   "message",
+   "raw_message"
+  ],
+  "events.PrivilegedUserAddedEvent": [
+   "user"
+  ],
+  "events.PrivilegedUsersEvent": [
+   "raw_message",
+   "users"
+  ],
+  "events.PrivilegesUpdateEvent": [
+   "raw_message",
+   "time_left"
+  ],
+  "events.PublicMessageEvent": [
+   "message",
+   "raw_message",
+   "room",
+   "timestamp",
+   "user"
+  ],
+  "events.RecommendationsEvent": [
+   "raw_message",
+   "recommendations",
+   "unrecommendations"
+  ],
+  "events.RoomJoinedEvent": [
+   "raw_message",
+   "room",
+   "user"
+  ],
+  "events.RoomLeftEvent": [
+   "raw_message",
+   "room",
+   "user"
+  ],
+  "events.RoomListEvent": [
+   "raw_message",
+   "rooms"
+  ],
+  "events.RoomMembersEvent": [
+   "members",
+   "raw_message",
+   "room"
+  ],
+  "events.RoomMembershipGrantedEvent": [
+   "member",
+   "raw_message",
+   "room"
+  ],
+  "events.RoomMembershipRevokedEvent": [
+   "member",
+   "raw_message",
+   "room"
+  ],
+  "events.RoomMessageEvent": [
+   "message",
+   "raw_message"
+  ],
+  "events.RoomOperatorGrantedEvent": [
+   "member",
+   "raw_message",
+   "room"
+  ],
+  "events.RoomOperatorRevokedEvent": [
+   "member",
+   "raw_message",
+   "room"
+  ],
+  "events.RoomOperatorsEvent": [
+   "operators",
+   "raw_message",
+   "room"
+  ],
+  "events.RoomTickerAddedEvent": [
+   "raw_message",
+   "room",
+   "ticker",
+   "user"
+  ],
+  "events.RoomTickerRemovedEvent": [
+   "raw_message",
+   "room",
+   "user"
+  ],
+  "events.RoomTickersEvent": [
+   "raw_message",
+   "room",
+   "tickers"
+  ],
+  "events.ScanCompleteEvent": [
+   "file_count",
+   "folder_count"
+  ],
+  "events.SearchRequestReceivedEvent": [
+   "query",
+   "result_count",
+   "username"
+  ],
+  "events.SearchRequestRemovedEvent": [
+   "query"
+  ],
+  "events.SearchRequestSentEvent": [
+   "query"
+  ],
+  "events.SearchResultEvent": [
+   "query",
+   "result"
+  ],
+  "events.ServerReconnectedEvent": [],
+  "events.SessionDestroyedEvent": [
+   "session"
+  ],
+  "events.SessionInitializedEvent": [
+   "raw_message",
+   "session"
+  ],
+  "events.SharedDirectoryChangeEvent": [
+   "shared_directory"
+  ],
+  "events.SimilarUsersEvent": [
+   "raw_message",
+   "users"
+  ],
+  "events.TransferAddedEvent": [
+   "transfer"
+  ],
+  "events.TransferProgressEvent": [
+   "updates"
+  ],
+  "events.TransferRemovedEvent": [
+   "transfer"
+  ],
+  "events.UserDirectoryEvent": [
+   "directories",
+   "directory",
+   "raw_message",
+   "user"
+  ],
+  "events.UserInfoUpdateEvent": [
+   "before",
+   "current",
+   "raw_message"
+  ],
+  "events.UserInterestsEvent": [
+   "hated_interests",
+   "interests",
+   "raw_message",
+   "user"
+  ],
+  "events.UserSharesReplyEvent": [
+   "directories",
+   "locked_directories",
+   "raw_message",
+   "user"
+  ],
+  "events.UserStatsUpdateEvent": [
+   "before",
+   "current",
+   "raw_message"
+  ],
+  "events.UserStatusUpdateEvent": [
+   "before",
+   "current",
+   "raw_message"
+  ],
+  "events.UserTrackingEvent": [
+   "raw_message",
+   "user"
+  ],
+  "events.UserTrackingFailedEvent": [
+   "raw_message",
+   "username"
+  ],
+  "events.UserTrackingStateChangedEvent": [
+   "raw_message",
+   "state",
+   "user"
+  ],
+  "events.UserUntrackingEvent": [
+   "user"
+  ],
+  "events.build_message_map": [],
+  "events.on_message": [],
+  "exceptions.AioSlskException": [],
+  "exceptions.AuthenticationError": [
+   "message",
+   "reason"
+  ],
+  "exceptions.ConnectionFailedError": [],
+  "exceptions.ConnectionReadError": [],
+  "exceptions.ConnectionWriteError": [],
+  "exceptions.FileError": [],
+  "exceptions.FileNotFoundError": [],
+  "exceptions.FileNotSharedError": [],
+  "exceptions.InvalidSessionError": [],
+  "exceptions.InvalidStateTransition": [
+   "current",
+   "desired",
+   "message",
+   "transfer"
+  ],
+  "exceptions.ListeningConnectionFailedError": [],
+  "exceptions.MessageDeserializationError": [
+   "message",
+   "proto_message"
+  ],
+  "exceptions.MessageSerializationError": [],
+  "exceptions.NetworkError": [],
+  "exceptions.NoSuchUserError": [],
+  "exceptions.PeerConnectionError": [],
+  "exceptions.RequestPlaceFailedError": [],
+  "exceptions.SharedDirectoryError": [],
+  "exceptions.TransferException": [],
+  "exceptions.TransferNotFoundError": [],
+  "exceptions.UnknownMessageError": [
+   "data",
+   "message",
+   "message_id"
+  ],
+  "interest.manager.InterestManager": [],
+  "log_utils.ConnectionLoggerAdapter": [
+   "process"
+  ],
+  "log_utils.DistributedSearchMessageFilter": [
+   "TYPES",
+   "filter"
+  ],
+  "log_utils.MessageFilter": [
+   "filter",
+   "message_types"
+  ],
+  "log_utils.resolve": [],
+  "naming.DefaultNamingStrategy": [
+   "NAME",
+   "apply",
+   "should_be_applied"
+  ],
+  "naming.DuplicateNamingStrategy": [
+   "NAME",
+   "apply",
+   "should_be_applied"
+  ],
+  "naming.KeepDirectoryStrategy": [
+   "NAME",
+   "apply",
+   "should_be_applied"
+  ],
+  "naming.NamingStrategy": [
+   "NAME",
+   "apply",
+   "should_be_applied"
+  ],
+  "naming.NumberDuplicateStrategy": [
+   "NAME",
+   "PATTERN",
+   "apply",
+   "should_be_applied"
+  ],
+  "naming.chain_strategies": [],
+  "network.connection.CloseReason": [
+   "CONNECT_FAILED",
+   "EOF",
+   "READ_ERROR",
+   "REQUESTED",
+   "TIMEOUT",
+   "UNKNOWN",
+   "WRITE_ERROR"
+  ],
+  "network.connection.Connection": [
+   "disconnect",
+   "hostname",
+   "network",
+   "port",
+   "set_state",
+   "state"
+  ],
+  "network.connection.ConnectionState": [
+   "CLOSED",
+   "CLOSING",
+   "CONNECTED",
+   "CONNECTING",
+   "UNINITIALIZED"
+  ],
+  "network.connection.DataConnection": [
+   "connect",
+   "decode_message_data",
+   "deserialize_message",
+   "disconnect",
+   "encode_message_data",
+   "get_connecting_ip",
+   "obfuscated",
+   "queue_message",
+   "queue_messages",
+   "read_timeout",
+   "receive_message",
+   "receive_message_object",
+   "receive_until_eof",
+   "send_message",
+   "serialize_message",
+   "set_state",
+   "start_reader_task",
+   "stop_reader_task"
+  ],
+  "network.connection.ListeningConnection": [
+   "accept",
+   "connect",
+   "disconnect",
+   "obfuscated",
+   "set_state"
+  ],
+  "network.connection.PeerConnection": [
+   "connect",
+   "connection_state",
+   "connection_type",
+   "decode_message_data",
+   "deserialize_message",
+   "disconnect",
+   "download_rate_limiter",
+   "encode_message_data",
+   "get_connecting_ip",
+   "incoming",
+   "queue_message",
+   "queue_messages",
+   "receive_data",
+   "receive_file",
+   "receive_message",
+   "receive_message_object",
+   "receive_transfer_offset",
+   "receive_transfer_ticket",
+   "receive_until_eof",
+   "send_data",
+   "send_file",
+   "send_message",
+   "serialize_message",
+   "set_connection_state",
+   "set_state",
+   "start_reader_task",
+   "stop_reader_task",
+   "transfer_read_timeout",
+   "upload_rate_limiter",
+   "username"
+  ],
+  "network.connection.PeerConnectionState": [
+   "AWAITING_INIT",
+   "ESTABLISHED",
+   "NEGOTIATING_TRANSFER",
+   "TRANSFERRING"
+  ],
+  "network.connection.PeerConnectionType": [
+   "DISTRIBUTED",
+   "FILE",
+   "PEER"
+  ],
+  "network.connection.ServerConnection": [
+   "connect",
+   "decode_message_data",
+   "deserialize_message",
+   "disconnect",
+   "encode_message_data",
+   "get_connecting_ip",
+   "queue_message",
+   "queue_messages",
+   "receive_message",
+   "receive_message_object",
+   "receive_until_eof",
+   "send_message",
+   "serialize_message",
+   "set_state",
+   "start_reader_task",
+   "stop_reader_task"
+  ],
+  "network.network.ExpectedResponse": [
+   "connection_class",
+   "fields",
+   "matches",
+   "message_class",
+   "peer"
+  ],
+  "network.network.ListeningConnectionErrorMode": [
+   "ALL",
+   "ANY",
+   "CLEAR"
+  ],
+  "network.network.Network": [],
+  "network.network.PeerConnectMode": [
+   "FALLBACK",
+   "RACE"
+  ],
+  "network.network.PeerFuture": [
+   "ticket",
+   "typ",
+   "username"
+  ],
+  "network.network.WatchdogContext": [
+   "last_state"
+  ],
+  "peer.PeerManager": [],
+  "room.manager.RoomManager": [],
+  "room.model.Room": [
+   "add_user",
+   "joined",
+   "members",
+   "name",
+   "operators",
+   "owner",
+   "private",
+   "remove_user",
+   "tickers",
+   "user_count",
+   "users"
+  ],
+  "room.model.RoomMessage": [
+   "message",
+   "room",
+   "timestamp",
+   "user"
+  ],
+  "search.manager.SearchManager": [],
+  "search.model.ReceivedSearch": [
+   "query",
+   "result_count",
+   "username"
+  ],
+  "search.model.SearchQuery": [
+   "exclude_terms",
+   "has_inclusion_terms",
+   "include_terms",
+   "matchers_iter",
+   "parse",
+   "query",
+   "wildcard_terms"
+  ],
+  "search.model.SearchRequest": [
+   "query",
+   "results",
+   "room",
+   "search_type",
+   "started",
+   "ticket",
+   "timer",
+   "username"
+  ],
+  "search.model.SearchResult": [
+   "avg_speed",
+   "has_free_slots",
+   "locked_results",
+   "queue_size",
+   "shared_items",
+   "ticket",
+   "username"
+  ],
+  "search.model.SearchType": [
+   "NETWORK",
+   "ROOM",
+   "USER",
+   "WISHLIST"
+  ],
+  "server.ServerManager": [],
+  "session.Session": [
+   "client_version",
+   "greeting",
+   "ip_address",
+   "logged_in_at",
+   "minor_version",
+   "privileged",
+   "privileges_time_left",
+   "user"
+  ],
+  "settings.CredentialsSettings": [],
+  "settings.DebugSettings": [],
+  "settings.InterestsSettings": [],
+  "settings.ListeningSettings": [],
+  "settings.NetworkLimitSettings": [],
+  "settings.NetworkSettings": [],
+  "settings.PeerSettings": [],
+  "settings.ReconnectSettings": [],
+  "settings.RoomsSettings": [],
+  "settings.SearchReceiveSettings": [],
+  "settings.SearchSendSettings": [],
+  "settings.SearchSettings": [],
+  "settings.ServerSettings": [],
+  "settings.Settings": [],
+  "settings.SharedDirectorySettingEntry": [],
+  "settings.SharesSettings": [],
+  "settings.TransferLimitSettings": [],
+  "settings.TransfersSettings": [],
+  "settings.UpnpSettings": [],
+  "settings.UserInfoSettings": [],
+  "settings.UsersSettings": [],
+  "settings.WishlistSettingEntry": [],
+  "settings.translate_blocked_users": [],
+  "shares.cache.SharesCache": [
+   "read",
+   "write"
+  ],
+  "shares.cache.SharesNullCache": [
+   "read",
+   "write"
+  ],
+  "shares.cache.SharesShelveCache": [
+   "DEFAULT_FILENAME",
+   "data_directory",
+   "filename",
+   "read",
+   "write"
+  ],
+  "shares.manager.SharesManager": [],
+  "shares.model.DirectoryShareMode": [
+   "EVERYONE",
+   "FRIENDS",
+   "USERS"
+  ],
+  "shares.model.SharedDirectory": [
+   "absolute_path",
+   "alias",
+   "directory",
+   "get_item_by_remote_path",
+   "get_items_for_directory",
+   "get_remote_path",
+   "is_child_of",
+   "is_parent_of",
+   "items",
+   "share_mode",
+   "users"
+  ],
+  "shares.model.SharedItem": [
+   "attributes",
+   "filename",
+   "get_absolute_path",
+   "get_query_path",
+   "get_remote_directory_path",
+   "get_remote_directory_path_parts",
+   "get_remote_path",
+   "modified",
+   "shared_directory",
+   "subdir"
+  ],
+  "transfer.cache.TransferCache": [
+   "read",
+   "write"
+  ],
+  "transfer.cache.TransferNullCache": [
+   "read",
+   "write"
+  ],
+  "transfer.cache.TransferShelveCache": [
+   "DEFAULT_FILENAME",
+   "data_directory",
+   "read",
+   "write"
+  ],
+  "transfer.interface.UploadInfoProvider": [
+   "get_average_upload_speed",
+   "get_free_upload_slots",
+   "get_queue_size",
+   "get_upload_slots",
+   "has_slots_free"
+  ],
+  "transfer.manager.TransferManager": [],
+  "transfer.model.AbortReason": [
+   "BLOCKED",
+   "FILE_NOT_SHARED",
+   "REQUESTED"
+  ],
+  "transfer.model.FailReason": [
+   "CANCELLED",
+   "COMPLETE",
+   "FILE_NOT_SHARED",
+   "FILE_READ_ERROR",
+   "QUEUED"
+  ],
+  "transfer.model.Transfer": [
+   "abort_reason",
+   "add_speed_log_entry",
+   "bytes_transfered",
+   "bytes_transferred",
+   "cancel_tasks",
+   "complete_time",
+   "direction",
+   "fail_reason",
+   "filesize",
+   "get_speed",
+   "get_tasks",
+   "increase_queue_attempts",
+   "increase_upload_request_attempt",
+   "is_download",
+   "is_finalized",
+   "is_processing",
+   "is_transfered",
+   "is_transferring",
+   "is_upload",
+   "last_queue_attempt",
+   "last_upload_request_attempt",
+   "local_path",
+   "place_in_queue",
+   "progress_snapshot",
+   "queue_attempts",
+   "remote_path",
+   "remotely_queued",
+   "reset_local_vars",
+   "reset_progress_vars",
+   "reset_queue_attempts",
+   "reset_queue_vars",
+   "reset_time_vars",
+   "reset_upload_request_attempts",
+   "set_complete_time",
+   "set_start_time",
+   "start_time",
+   "state",
+   "state_listeners",
+   "take_progress_snapshot",
+   "transition",
+   "upload_request_attempts",
+   "username"
+  ],
+  "transfer.model.TransferDirection": [
+   "DOWNLOAD",
+   "UPLOAD"
+  ],
+  "transfer.model.TransferProgressSnapshot": [
+   "abort_reason",
+   "bytes_transfered",
+   "bytes_transferred",
+   "complete_time",
+   "fail_reason",
+   "speed",
+   "start_time",
+   "state"
+  ],
+  "transfer.state.AbortedState": [
+   "ABORTED",
+   "COMPLETE",
+   "DOWNLOADING",
+   "FAILED",
+   "INCOMPLETE",
+   "INITIALIZING",
+   "PAUSED",
+   "QUEUED",
+   "State",
+   "UNSET",
+   "UPLOADING",
+   "VALUE",
+   "VIRGIN",
+   "abort",
+   "complete",
+   "fail",
+   "incomplete",
+   "init_from_state",
+   "initialize",
+   "pause",
+   "queue",
+   "start_transferring",
+   "transfer"
+  ],
+  "transfer.state.CompleteState": [
+   "ABORTED",
+   "COMPLETE",
+   "DOWNLOADING",
+   "FAILED",
+   "INCOMPLETE",
+   "INITIALIZING",
+   "PAUSED",
+   "QUEUED",
+   "State",
+   "UNSET",
+   "UPLOADING",
+   "VALUE",
+   "VIRGIN",
+   "abort",
+   "complete",
+   "fail",
+   "incomplete",
+   "init_from_state",
+   "initialize",
+   "pause",
+   "queue",
+   "start_transferring",
+   "transfer"
+  ],
+  "transfer.state.DownloadingState": [
+   "ABORTED",
+   "COMPLETE",
+   "DOWNLOADING",
+   "FAILED",
+   "INCOMPLETE",
+   "INITIALIZING",
+   "PAUSED",
+   "QUEUED",
+   "State",
+   "UNSET",
+   "UPLOADING",
+   "VALUE",
+   "VIRGIN",
+   "abort",
+   "complete",
+   "fail",
+   "incomplete",
+   "init_from_state",
+   "initialize",
+   "pause",
+   "queue",
+   "start_transferring",
+   "transfer"
+  ],
+  "transfer.state.FailedState": [
+   "ABORTED",
+   "COMPLETE",
+   "DOWNLOADING",
+   "FAILED",
+   "INCOMPLETE",
+   "INITIALIZING",
+   "PAUSED",
+   "QUEUED",
+   "State",
+   "UNSET",
+   "UPLOADING",
+   "VALUE",
+   "VIRGIN",
+   "abort",
+   "complete",
+   "fail",
+   "incomplete",
+   "init_from_state",
+   "initialize",
+   "pause",
+   "queue",
+   "start_transferring",
+   "transfer"
+  ],
+  "transfer.state.IncompleteState": [
+   "ABORTED",
+   "COMPLETE",
+   "DOWNLOADING",
+   "FAILED",
+   "INCOMPLETE",
+   "INITIALIZING",
+   "PAUSED",
+   "QUEUED",
+   "State",
+   "UNSET",
+   "UPLOADING",
+   "VALUE",
+   "VIRGIN",
+   "abort",
+   "complete",
+   "fail",
+   "incomplete",
+   "init_from_state",
+   "initialize",
+   "pause",
+   "queue",
+   "start_transferring",
+   "transfer"
+  ],
+  "transfer.state.InitializingState": [
+   "ABORTED",
+   "COMPLETE",
+   "DOWNLOADING",
+   "FAILED",
+   "INCOMPLETE",
+   "INITIALIZING",
+   "PAUSED",
+   "QUEUED",
+   "State",
+   "UNSET",
+   "UPLOADING",
+   "VALUE",
+   "VIRGIN",
+   "abort",
+   "complete",
+   "fail",
+   "incomplete",
+   "init_from_state",
+   "initialize",
+   "pause",
+   "queue",
+   "start_transferring",
+   "transfer"
+  ],
+  "transfer.state.PausedState": [
+   "ABORTED",
+   "COMPLETE",
+   "DOWNLOADING",
+   "FAILED",
+   "INCOMPLETE",
+   "INITIALIZING",
+   "PAUSED",
+   "QUEUED",
+   "State",
+   "UNSET",
+   "UPLOADING",
+   "VALUE",
+   "VIRGIN",
+   "abort",
+   "complete",
+   "fail",
+   "incomplete",
+   "init_from_state",
+   "initialize",
+   "pause",
+   "queue",
+   "start_transferring",
+   "transfer"
+  ],
+  "transfer.state.QueuedState": [
+   "ABORTED",
+   "COMPLETE",
+   "DOWNLOADING",
+   "FAILED",
+   "INCOMPLETE",
+   "INITIALIZING",
+   "PAUSED",
+   "QUEUED",
+   "State",
+   "UNSET",
+   "UPLOADING",
+   "VALUE",
+   "VIRGIN",
+   "abort",
+   "complete",
+   "fail",
+   "incomplete",
+   "init_from_state",
+   "initialize",
+   "pause",
+   "queue",
+   "start_transferring",
+   "transfer"
+  ],
+  "transfer.state.TransferState": [
+   "ABORTED",
+   "COMPLETE",
+   "DOWNLOADING",
+   "FAILED",
+   "INCOMPLETE",
+   "INITIALIZING",
+   "PAUSED",
+   "QUEUED",
+   "State",
+   "UNSET",
+   "UPLOADING",
+   "VALUE",
+   "VIRGIN",
+   "abort",
+   "complete",
+   "fail",
+   "incomplete",
+   "init_from_state",
+   "initialize",
+   "pause",
+   "queue",
+   "start_transferring",
+   "transfer"
+  ],
+  "transfer.state.TransferStateListener": [
+   "on_transfer_state_changed"
+  ],
+  "transfer.state.UploadingState": [
+   "ABORTED",
+   "COMPLETE",
+   "DOWNLOADING",
+   "FAILED",
+   "INCOMPLETE",
+   "INITIALIZING",
+   "PAUSED",
+   "QUEUED",
+   "State",
+   "UNSET",
+   "UPLOADING",
+   "VALUE",
+   "VIRGIN",
+   "abort",
+   "complete",
+   "fail",
+   "incomplete",
+   "init_from_state",
+   "initialize",
+   "pause",
+   "queue",
+   "start_transferring",
+   "transfer"
+  ],
+  "transfer.state.VirginState": [
+   "ABORTED",
+   "COMPLETE",
+   "DOWNLOADING",
+   "FAILED",
+   "INCOMPLETE",
+   "INITIALIZING",
+   "PAUSED",
+   "QUEUED",
+   "State",
+   "UNSET",
+   "UPLOADING",
+   "VALUE",
+   "VIRGIN",
+   "abort",
+   "complete",
+   "fail",
+   "incomplete",
+   "init_from_state",
+   "initialize",
+   "pause",
+   "queue",
+   "start_transferring",
+   "transfer"
+  ],
+  "user.manager.UserManager": [],
+  "user.model.BlockingFlag": [
+   "ALL",
+   "IGNORE",
+   "INFO",
+   "NONE",
+   "PRIVATE_MESSAGES",
+   "ROOM_MESSAGES",
+   "SEARCHES",
+   "SHARES",
+   "UPLOADS"
+  ],
+  "user.model.ChatMessage": [
+   "id",
+   "is_admin",
+   "is_direct",
+   "is_server_message",
+   "message",
+   "timestamp",
+   "user"
+  ],
+  "user.model.TrackingFlag": [
+   "FRIEND",
+   "REQUESTED",
+   "TRANSFER"
+  ],
+  "user.model.TrackingState": [
+   "RETRY_PENDING",
+   "TRACKED",
+   "UNTRACKED"
+  ],
+  "user.model.UploadPermissions": [
+   "EVERYONE",
+   "NOONE",
+   "PERMITTED_LIST",
+   "UNKNOWN",
+   "USER_LIST"
+  ],
+  "user.model.User": [
+   "avg_speed",
+   "clear",
+   "clear_all",
+   "country",
+   "description",
+   "has_slots_free",
+   "hated_interests",
+   "interests",
+   "name",
+   "picture",
+   "privileged",
+   "queue_length",
+   "shared_file_count",
+   "shared_folder_count",
+   "slots_free",
+   "status",
+   "update_from_user_stats",
+   "upload_permissions",
+   "upload_slots",
+   "uploads"
+  ],
+  "user.model.UserStatus": [
+   "AWAY",
+   "OFFLINE",
+   "ONLINE",
+   "UNKNOWN"
+  ],
+  "utils.cancel_task": [],
+  "utils.get_attribute_string": [],
+  "utils.get_duration": [],
+  "utils.split_remote_path": [],
+  "utils.ticket_generator": [],
+  "utils.try_decoding": []
+ },
+ "settings": {
+  "credentials.info.description": null,
+  "credentials.info.picture": null,
+  "credentials.password": null,
+  "credentials.username": null,
+  "debug.ip_overrides": {},
+  "debug.log_connection_count": false,
+  "debug.search_for_parent": true,
+  "interests.hated": [],
+  "interests.liked": [],
+  "network.limits.download_speed_kbps": 0,
+  "network.limits.upload_speed_kbps": 0,
+  "network.listening.error_mode": "clear",
+  "network.listening.obfuscated_port": 60001,
+  "network.listening.port": 60000,
+  "network.peer.connect_mode": "race",
+  "network.peer.obfuscate": false,
+  "network.server.hostname": "server.slsknet.org",
+  "network.server.port": 2416,
+  "network.server.reconnect.auto": false,
+  "network.server.reconnect.timeout": 10,
+  "network.upnp.check_interval": 600,
+  "network.upnp.enabled": true,
+  "network.upnp.lease_duration": 21600,
+  "network.upnp.search_timeout": 10,
+  "rooms.auto_join": true,
+  "rooms.favorites": [],
+  "rooms.private_room_invites": true,
+  "searches.receive.max_results": 100,
+  "searches.receive.store_amount": 500,
+  "searches.send.request_timeout": 0,
+  "searches.send.store_results": true,
+  "searches.send.wishlist_request_timeout": -1,
+  "searches.wishlist": [],
+  "shares.directories": [],
+  "shares.download": null,
+  "shares.scan_on_start": true,
+  "transfers.limits.upload_slots": 2,
+  "transfers.report_interval": 0.25,
+  "users.blocked": {},
+  "users.friends": []
+ }
+}

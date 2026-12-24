@@ -1290,6 +1290,42 @@ async def test_the_partial_file_is_used_again_when_the_copy_is_gone(tmp_path: Pa
         await s.storage.close()
 
 
+async def test_the_partial_file_is_cut_after_it_was_checked(s: Setup):
+    s.partial()
+    makedirs = s.ops.makedirs
+
+    def cut(path: Path) -> None:
+        makedirs(path)
+        s.incomplete.write_bytes(DATA[:-1])
+
+    s.ops.makedirs = cut  # type: ignore[method-assign]
+    with pytest.raises(OSError, match='were announced'):
+        await s.finalise()
+
+    assert (s.files(), s.log.committed) == ({}, [])
+
+
+async def test_the_partial_file_is_replaced_while_it_is_copied(tmp_path: Path):
+    s = across(Setup(tmp_path, FaultyOps()))
+    try:
+        s.partial()
+        copy = s.ops.copy
+
+        def replaced(source: Path, staging: Path) -> None:
+            copy(source, staging)
+            other = tmp_path / 'other'
+            other.write_bytes(DATA[::-1])
+            other.replace(source)
+
+        s.ops.copy = replaced  # type: ignore[method-assign]
+        with pytest.raises(OSError, match='is not the file that was received'):
+            await s.finalise()
+
+        assert (s.files(), s.log.committed) == ({}, [])
+    finally:
+        await s.storage.close()
+
+
 class TestTheLastCopy:
     """The data that was received is somewhere, whatever goes wrong"""
 

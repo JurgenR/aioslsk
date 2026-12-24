@@ -252,3 +252,24 @@ class TestWhyExcluded:
 
         # What it says differs between versions of Python
         self.why(share / 'one', share)
+
+
+@pytest.mark.parametrize('name', ['aioslsk.db', 'aioslsk.db-wal', 'lock'])
+@pytest.mark.parametrize('follow', [True, False])
+def test_our_own_files_behind_a_shared_link(tmp_path: Path, name: str, follow: bool):
+    data = tmp_path / 'data'
+    data.mkdir()
+    for file in (name, 'song'):
+        (data / file).write_bytes(DATA)
+
+    library = tmp_path / 'library'
+    link(library, data)
+    target = ScanTarget(1, library, (), ExcludeRules(), follow, frozenset(), None, data)
+
+    with pytest.raises(NotSharedError, match='its own data'):
+        open_shared(target, library / name)
+
+    assert 'its own data' in (why_excluded(target, library / name) or '')
+    assert why_excluded(target, library / 'song') is None
+    with open_shared(target, library / 'song') as file:
+        assert file.read() == DATA

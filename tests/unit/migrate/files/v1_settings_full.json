@@ -1,0 +1,137 @@
+{
+  "network": {
+    "server": {
+      "hostname": "example.test",
+      "port": 2242,
+      "reconnect": {
+        "auto": true,
+        "timeout": 900
+      }
+    },
+    "listening": {
+      "error_mode": "any",
+      "port": 0,
+      "obfuscated_port": 60010
+    },
+    "peer": {
+      "obfuscate": true,
+      "connect_mode": "fallback"
+    },
+    "upnp": {
+      "enabled": false,
+      "lease_duration": 1,
+      "check_interval": 2,
+      "search_timeout": 3
+    },
+    "limits": {
+      "upload_speed_kbps": 100,
+      "download_speed_kbps": 200
+    }
+  },
+  "credentials": {
+    "username": "alice",
+    "password": "s3cret",
+    "info": {
+      "description": "hello \u00e9",
+      "picture": "GIF89a"
+    }
+  },
+  "searches": {
+    "send": {
+      "store_results": false,
+      "request_timeout": 30,
+      "wishlist_request_timeout": 40
+    },
+    "receive": {
+      "store_amount": 0,
+      "max_results": 50
+    },
+    "wishlist": [
+      {
+        "query": "rare song",
+        "enabled": false
+      },
+      {
+        "query": "other song",
+        "enabled": true
+      },
+      {
+        "query": "rare song",
+        "enabled": true
+      },
+      {
+        "query": " ",
+        "enabled": true
+      }
+    ]
+  },
+  "shares": {
+    "scan_on_start": false,
+    "download": "/downloads",
+    "directories": [
+      {
+        "path": "/music",
+        "share_mode": "everyone",
+        "users": []
+      },
+      {
+        "path": "/private",
+        "share_mode": "users",
+        "users": [
+          "bob",
+          "carol"
+        ]
+      },
+      {
+        "path": "/friends",
+        "share_mode": "friends",
+        "users": []
+      }
+    ]
+  },
+  "users": {
+    "friends": [
+      "carol",
+      "bob"
+    ],
+    "blocked": {
+      "mallory": 63,
+      "trudy": 3,
+      "eve": 4,
+      "oscar": 32,
+      "peggy": 16,
+      "victor": 0
+    }
+  },
+  "rooms": {
+    "auto_join": true,
+    "private_room_invites": false,
+    "favorites": [
+      "blues",
+      "jazz"
+    ]
+  },
+  "interests": {
+    "liked": [
+      "rock",
+      "jazz"
+    ],
+    "hated": [
+      "noise",
+      "rock"
+    ]
+  },
+  "transfers": {
+    "limits": {
+      "upload_slots": 5
+    },
+    "report_interval": 0.5
+  },
+  "debug": {
+    "search_for_parent": false,
+    "ip_overrides": {
+      "bob": "127.0.0.1"
+    },
+    "log_connection_count": true
+  }
+}

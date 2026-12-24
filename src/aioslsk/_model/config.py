@@ -9,14 +9,16 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
+import math
 import os
 from pathlib import Path
 import string
 from types import MappingProxyType
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from .enums import BlockFlag, ListenErrorMode, OnExists, PeerConnectMode, ShareAccess
 from .paths import StrPath, to_path
+from .plain import from_plain, to_plain
 
 __all__ = [
     'Config',
@@ -55,6 +57,18 @@ DEFAULT_UPLOAD_SLOTS: int = 2
 INCOMPLETE_DIRECTORY: str = '.incomplete'
 DEFAULT_EXCLUDED_NAMES: tuple[str, ...] = ('Thumbs.db', 'desktop.ini')
 LAYOUT_FIELDS: frozenset[str] = frozenset({'username', 'parent', 'path'})
+
+
+def _check_finite(name: str, value: float) -> None:
+    """Also one that is not a number: no comparison finds that"""
+    try:
+        finite = math.isfinite(value)
+
+    except OverflowError:
+        finite = False
+
+    if not finite:
+        raise ValueError(f"{name} must be a number that is not infinite")
 
 
 def _check_port(name: str, port: int | None) -> None:
@@ -98,6 +112,8 @@ class Reconnect:
     """Seconds between attempts, at most"""
 
     def __post_init__(self) -> None:
+        _check_finite('initial_delay', self.initial_delay)
+        _check_finite('max_delay', self.max_delay)
         if self.initial_delay <= 0:
             raise ValueError(f"initial_delay must be above 0, got {self.initial_delay}")
         if self.max_delay < self.initial_delay:
@@ -243,6 +259,7 @@ class TransferConfig:
     max_queued_bytes_per_user: int | None = None
 
     def __post_init__(self) -> None:
+        _check_finite('progress_interval', self.progress_interval)
         if self.upload_slots < 0:
             raise ValueError(f"upload_slots cannot be negative, got {self.upload_slots}")
 
@@ -603,3 +620,23 @@ class Config:
         for directory in self.shares.directories:
             if Path(directory.path).is_relative_to(incomplete):
                 raise ValueError(f"{directory.path} is in the directory of the incomplete downloads")
+
+    def to_dict(self) -> dict[str, Any]:
+        """All settings as what JSON can hold, for an application that keeps
+        them in a file. :meth:`from_dict` makes the same configuration of it
+
+        The password is in it as readable text. Durations are in seconds, paths
+        are text and the picture is in base64
+        """
+        values: dict[str, Any] = to_plain(self)
+        return values
+
+    @classmethod
+    def from_dict(cls, values: Mapping[str, Any]) -> Config:
+        """The configuration of what :meth:`to_dict` returned, also after it
+        went through JSON. A setting that is not in it has its default
+
+        :raise ValueError: a value is not valid or there is no such setting,
+            the error has the place of it
+        """
+        return from_plain(cls, values)
