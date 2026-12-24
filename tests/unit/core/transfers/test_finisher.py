@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 import errno
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from aioslsk._core.transfers.record import InvalidTransition, TransferRecord, sn
 from aioslsk._core.transfers.service import TransferService
 from aioslsk._core.storage.filesystem import FileSystemDownloadStorage
 from aioslsk._model.config import DownloadConfig, TransferConfig
+from aioslsk._model.storage import Recovery, RecoveryKind
 from aioslsk._model.transfers import FailureInfo
 from aioslsk._model.enums import OnExists, TransferFailure, TransferState
 from aioslsk._util.clock import ManualClock
@@ -474,6 +476,68 @@ class TestRecover:
 
         assert record.state is S.FAILED and record.data.finalisation is not None
         await s.controller.resume(record)
+        assert (record.state, record.data.local_path) == (S.COMPLETE, s.target)
+
+    @pytest.mark.parametrize('how', ['start', 'resume'])
+    @pytest.mark.parametrize('on_exists', list(OnExists))
+    async def test_a_name_that_is_still_not_on_disk_completes_nothing(self, s: Setup, how: str, on_exists: OnExists):
+        """What was seen when the data was looked at does not count then"""
+        s.config = replace(s.config, on_exists=on_exists)
+        record = await self.cut_short(s, S.QUEUED if how == 'start' else S.PAUSED)
+        s.ops.fail('fsync_dir', OSError(errno.EIO, 'sync'))
+
+        if how == 'start':
+            await s.finisher.recover()
+        else:
+            with pytest.raises(InvalidTransition, match='sync'):
+                await s.controller.resume(record)
+
+        assert record.state is S.FAILED and record.data.finalisation is not None
+        await s.controller.resume(record)
+        assert (record.state, record.data.local_path) == (S.COMPLETE, s.target)
+        assert s.target.read_bytes() == DATA
+
+    @pytest.mark.parametrize('how', ['start', 'resume'])
+    async def test_a_file_that_is_replaced_after_it_was_looked_at_completes_nothing(self, s: Setup, how: str):
+        s.config = replace(s.config, on_exists=OnExists.OVERWRITE)
+        record = await self.cut_short(s, S.QUEUED if how == 'start' else S.PAUSED)
+        recover = s.storage.recover
+
+        async def replaced(*args: Any) -> Any:
+            verdict = await recover(*args)
+            other = s.root / 'other'
+            other.write_bytes(DATA[::-1])
+            other.replace(s.target)
+            return verdict
+
+        s.storage.recover = replaced  # type: ignore[method-assign]
+        if how == 'start':
+            await s.finisher.recover()
+        else:
+            with pytest.raises(InvalidTransition, match='what is there now is not it'):
+                await s.controller.resume(record)
+
+        assert record.state is S.FAILED and record.data.local_path is None
+        assert s.target.read_bytes() == DATA[::-1]
+
+    async def test_a_leftover_that_cannot_be_removed_does_not_fail_a_complete_download(self, s: Setup):
+        record = await self.cut_short(s, S.PAUSED)
+        s.ops.fail('unlink', OSError(errno.EIO, 'the disk'))
+
+        await s.controller.resume(record)
+
+        assert (record.state, record.data.finalisation) == (S.COMPLETE, None)
+
+    async def test_a_verdict_without_a_record_of_a_storage_of_the_application(self, s: Setup):
+        record = await s.download(S.QUEUED)
+
+        async def recover(*args: Any) -> Recovery:
+            await asyncio.sleep(0)
+            return Recovery(RecoveryKind.COMPLETE, local_path=s.target)
+
+        s.storage.recover = recover  # type: ignore[method-assign]
+        await s.finisher.recover()
+
         assert (record.state, record.data.local_path) == (S.COMPLETE, s.target)
 
     async def test_partial_data_that_cannot_be_looked_at_is_left_to_the_next_try(self, s: Setup):

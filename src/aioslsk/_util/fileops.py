@@ -19,12 +19,18 @@ __all__ = [
     'COPY_CHUNK',
     'FileOps',
     'long_path',
+    'volume_type',
 ]
 
 COPY_CHUNK: int = 1024 * 1024
 LONG_PATH_LIMIT: int = 240
 """Longer than this, Windows needs the ``\\\\?\\`` prefix"""
 FILE_ATTRIBUTE_HIDDEN: int = 0x2
+VOLUME_NAME_SIZE: int = 261
+RENUMBERING: tuple[str, ...] = ('FAT', 'EXFAT')
+"""How the names of the file systems begin on which the number of a file
+depends on where its name is
+"""
 
 _OPEN_FLAGS: int = int(getattr(os, 'O_BINARY', 0)) | int(getattr(os, 'O_NOFOLLOW', 0))
 
@@ -44,6 +50,26 @@ def long_path(path: Path) -> str:
     return '\\\\?\\' + absolute
 
 
+def volume_type(path: Path) -> str:
+    """The name of the file system on Windows, such as ``NTFS``. Empty when it
+    is not known
+    """
+    if sys.platform != 'win32':
+        return ''
+
+    root = ctypes.create_unicode_buffer(VOLUME_NAME_SIZE)
+    name = ctypes.create_unicode_buffer(VOLUME_NAME_SIZE)
+    try:
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        known = kernel32.GetVolumePathNameW(long_path(path), root, VOLUME_NAME_SIZE) and (
+            kernel32.GetVolumeInformationW(root, None, 0, None, None, None, name, VOLUME_NAME_SIZE)
+        )
+    except (AttributeError, OSError):
+        return ''
+
+    return name.value.upper() if known else ''
+
+
 def _stamp(info: os.stat_result) -> list[int]:
     return [info.st_size, info.st_mtime_ns, info.st_ino]
 
@@ -54,6 +80,9 @@ class FileOps:
     ``checkpoint`` is called at the named points where a crash is of
     interest, it does nothing here
     """
+
+    moves_open_files: bool = sys.platform != 'win32'
+    """Whether a file can get another name while it is open"""
 
     def checkpoint(self, name: str) -> None:
         """A named point of the finalisation, for tests"""
@@ -79,6 +108,21 @@ class FileOps:
     def open_append(self, path: Path) -> int:
         """Open a file that is there, for appending. It is not a link"""
         return os.open(long_path(path), os.O_WRONLY | os.O_APPEND | _OPEN_FLAGS)
+
+    def open_read(self, path: Path) -> int:
+        return os.open(long_path(path), os.O_RDONLY | _OPEN_FLAGS)
+
+    def stamp_open(self, fd: int) -> list[int]:
+        """The :meth:`stamp` of a file that is open, whatever its name is by
+        now
+        """
+        return _stamp(os.fstat(fd))
+
+    def renumbers(self, path: Path) -> bool:
+        """Whether the disk is one of Windows that gives a file another number
+        when it is moved
+        """
+        return volume_type(path).startswith(RENUMBERING)
 
     def read_at(self, path: Path, offset: int, size: int) -> tuple[bytes, list[int], list[int]]:
         """Read from a file that is not kept open. Fewer bytes than ``size``

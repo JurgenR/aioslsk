@@ -223,7 +223,8 @@ class TestRecoveryStates:
         assert record.state is state
         assert not s.target.exists()
 
-    async def test_the_leftovers_stay_until_the_cleanup(self, s: Setup):
+    @pytest.mark.parametrize('stays', [False, True])
+    async def test_the_leftovers_go_at_once_or_with_the_cleanup(self, s: Setup, stays: bool):
         record = await s.download(S.QUEUED)
         assert record.data.incomplete_path is not None
         incomplete = record.data.incomplete_path
@@ -239,11 +240,13 @@ class TestRecoveryStates:
             source_identity=[incomplete.stat().st_dev, incomplete.stat().st_ino],
             source_time=incomplete.stat().st_mtime_ns,
         ).dumps()
+        if stays:
+            s.ops.fail('unlink', OSError(errno.EIO, 'the disk'))
 
         await s.finisher.recover()
 
         assert record.state is S.COMPLETE
-        assert incomplete.exists()
+        assert incomplete.exists() is stays
 
         await s.finisher.cleanup()
 

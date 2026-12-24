@@ -571,6 +571,21 @@ class TransferService:
         record.activity.counted = True
         self._on_changed(record, False)
 
+    async def distrust_partial(self, record: TransferRecord) -> None:
+        """Nobody knows what is in the partial data: it is not continued, also
+        not after a restart. Where it is stays known, for it to be replaced
+
+        :raise StoreError: that could not be stored
+        """
+        self._require_owned(record)
+        if record.available > 0:
+            record.activity.generation += 1
+
+        record.data.partial_size = None
+        record.activity.bytes_transferred = 0
+        self._on_changed(record, False)
+        await self.save_durable(record)
+
     def data_replaced(self, record: TransferRecord) -> None:
         """The file is not the one that was being received, or was finished"""
         self._require_owned(record)

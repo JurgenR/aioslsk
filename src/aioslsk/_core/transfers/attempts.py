@@ -27,7 +27,7 @@ import os
 from typing import Protocol
 
 from ..._model.enums import AttemptStep, RejectReason, TransferDirection, TransferFailure
-from ..._model.errors import PeerError
+from ..._model.errors import PeerError, StoreError
 from ..._model.storage import DownloadStorage, PartialWriter
 from ..._transport.connection import FileConnection, MessageConnection
 from ..._transport.connector import IncomingPeer
@@ -666,23 +666,37 @@ class AttemptRunner:
     async def _close_partial(self, record: TransferRecord, writer: PartialWriter) -> OSError | None:
         """Close the partial data
 
-        :return: why what was written may not be there, and then the transfer
-            has as much as the storage says
+        :return: why what was written may not be there. The transfer has what
+            was there before then, or nothing when the storage could not take
+            back what was written
         """
         refused = await _close(writer)
         if refused is None:
             return None
 
+        partial_size = record.data.partial_size
+        if partial_size is None or record.removed:
+            return refused
+
         try:
-            stored = await self._storage.stored_size(self._service.snapshot(record))
+            stored: int | None = await self._storage.stored_size(self._service.snapshot(record))
 
         except OSError:
-            stored = 0
+            stored = None
 
-        partial_size = record.data.partial_size
-        if partial_size is not None and not record.removed:
-            received = min(stored, record.activity.bytes_transferred)
-            self._service.set_partial(record, record.data.incomplete_path, partial_size, received)
+        if record.removed:
+            return refused
+
+        if stored is not None and stored <= writer.offset:
+            self._service.set_partial(record, record.data.incomplete_path, partial_size, stored)
+            return refused
+
+        logger.warning("the partial data of transfer %d cannot be trusted, it starts over", record.id)
+        try:
+            await self._service.distrust_partial(record)
+
+        except StoreError:
+            logger.exception("could not store that the partial data of transfer %d cannot be trusted", record.id)
 
         return refused
 

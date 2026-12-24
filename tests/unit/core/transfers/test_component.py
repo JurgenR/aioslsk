@@ -1397,11 +1397,12 @@ class TestResumeAfterTheMove:
         rig = Rig(tmp_path, clock, scope, use_links=False)
         try:
             record = await rig.download()
-            rig.ops.fail('fsync_dir', OSError(errno.EIO, 'sync'), times=2)
+            rig.ops.fail('fsync_dir', OSError(errno.EIO, 'sync'))
             with pytest.raises(OSError, match='sync'):
                 await rig.transfers.controller.finalise(record)
 
             rig.transfers.controller._move(record, S.PAUSED)
+            rig.ops.fail('unlink', OSError(errno.EIO, 'the disk'))
 
             await rig.transfers.controller.resume(record)
 

@@ -121,15 +121,19 @@ class _Writer:
         """
         ops = self._storage._ops
         try:
-            try:
-                ops.fsync(fd)
+            ops.fsync(fd)
 
-            except OSError:
-                self._cut(fd, self.offset)
-                raise
+        except OSError:
+            self._cut(fd, self.offset)
+            raise
 
         finally:
-            ops.close(fd)
+            try:
+                ops.close(fd)
+
+            except OSError:
+                # Everything is on the disk by now, or it was refused already
+                logger.warning("could not close %s", self.incomplete_path, exc_info=True)
 
     def _cut(self, fd: int, size: int) -> None:
         try:

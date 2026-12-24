@@ -91,8 +91,10 @@ class PartialWriter(Protocol):
         """Flush and release, also after a failure
 
         :raise OSError: what was written may not be there. A download does not
-            complete with it, and goes on with as much as
-            :meth:`DownloadStorage.stored_size` tells
+            complete with it, and goes on with the :attr:`offset` bytes that
+            were there before. When :meth:`DownloadStorage.stored_size` tells
+            that there are more, what was written could not be taken back:
+            none of it is used and the next try opens it with ``resume=False``
         """
 
 
