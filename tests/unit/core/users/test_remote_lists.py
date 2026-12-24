@@ -515,6 +515,19 @@ class TestReadingADirectory:
             assert await self.read(shares, 'a', recursive=False) == [['a\\0.mp3']]
             assert await self.read(shares, 'c') == []
 
+    async def test_not_too_many_bytes_at_a_time(self, s: Service, open_shares: Opener, monkeypatch):
+        """The names of a user can be long"""
+        async with await open_shares() as shares:
+            sent = [directory(f'x\\{name}') for name in 'abcdefgh']
+            await s.shares_from(s.pool.connected[0], m.PeerSharesReply.Request(sent))
+            parts = [(await shares._opened._file.parts(f'x\\{name}', locked=False))[0] for name in 'abcdefgh']
+            assert all(part.size > 0 for part in parts)
+
+            monkeypatch.setattr(remote_lists, 'READ_BYTES', parts[0].size * 3)
+            found = await self.read(shares, 'x')
+
+        assert [len(batch) for batch in found] == [3, 3, 2]
+
     async def test_files_that_cannot_be_read(self, s: Service, open_shares: Opener, monkeypatch):
         async with await open_shares() as shares:
             await s.shares_from(s.pool.connected[0], m.PeerSharesReply.Request([directory('a')]))

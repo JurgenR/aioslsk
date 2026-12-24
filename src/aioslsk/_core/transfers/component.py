@@ -9,7 +9,7 @@ the lock of the transfer, so whoever comes first wins
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -24,11 +24,13 @@ from ..._transport.router import Router
 from ..._util.clock import Clock
 from ..._util.config_view import ConfigView
 from ..._util.tasks import TaskScope, run_to_completion, run_uninterruptible
+from ..._util.turns import Turns
 from .controller import TransferController, UploadPorts
 from .controller import TransferUsers as ControllerUsers
 from .destination import DestinationPlanner, PlannedDestination
 from .handlers import TransferHandlers
 from .progress import ProgressReporter
+from .readers import DownloadData, Readers
 from .record import TransferRecord
 from .requester import PeerSender
 from .service import Follower, TransferService
@@ -80,6 +82,9 @@ class Transfers:
         self.controller: TransferController = TransferController(
             self.service, storage, self.planner, config, users, peers, requests, uploads, self.progress, scope, clock
         )
+        self._folders: Turns[str] = Turns()
+        """The folder downloads of a user are queued one after the other"""
+        self.readers: Readers = Readers(self.service, storage, self.controller, clock, self.controller.is_removing)
         self.handlers: TransferHandlers = TransferHandlers(self.service, self.controller)
 
     def _destination(self, record: TransferRecord) -> Path | None:
@@ -101,9 +106,15 @@ class Transfers:
         """Stop the tries that run and queue their transfers again, with what
         was received kept, and tell whoever waits that the client is going
         """
+        self.readers.stop()
         await self.controller.stop()
 
     # Downloading
+
+    def open_reader(self, record: TransferRecord) -> DownloadData:
+        """Read the data of a download, also while it is received"""
+        self.controller.require_running()
+        return DownloadData(self.readers, record)
 
     async def download(
         self,
@@ -161,16 +172,33 @@ class Transfers:
         """
         self.check_directory(directory)
         base = None if directory is None else self.planner.override(directory)
-        planned = await run_uninterruptible(None, self._plan_folders, remote_paths, depth, base)
-        for start in range(0, len(remote_paths), QUEUE_BATCH):
-            batch = remote_paths[start : start + QUEUE_BATCH]
-            plans = [planned[_directory_of(path)] for path in batch]
-            # The transfers are made whether or not the caller waits, so who
-            # leaves waits for this batch to know them
-            await run_to_completion(self._queue(username, batch, plans, queued))
+        # Until its transfers are there, the next one does not see the names
+        # that this one gives
+        async with self._folders.take(username):
+            existing = self.service.planned_directories(username)
+            planned = await run_uninterruptible(None, self._plan_folders, remote_paths, depth, base, existing)
+            for start in range(0, len(remote_paths), QUEUE_BATCH):
+                batch = remote_paths[start : start + QUEUE_BATCH]
+                plans = [planned[_directory_of(path)] for path in batch]
+                # The transfers are made whether or not the caller waits, so
+                # who leaves waits for this batch to know them
+                await run_to_completion(self._queue(username, batch, plans, queued))
 
-    def _plan_folders(self, remote_paths: Sequence[str], depth: int, base: str | None) -> dict[str, PlannedDestination]:
-        return self.planner.plan_below(dict.fromkeys(map(_directory_of, remote_paths)), depth, base)
+    def _plan_folders(
+        self,
+        remote_paths: Sequence[str],
+        depth: int,
+        base: str | None,
+        existing: Iterable[tuple[str, str | None, str | None]],
+    ) -> dict[str, PlannedDestination]:
+        # Most files are in a folder with others
+        places = dict.fromkeys((_directory_of(path), override, layout) for path, override, layout in existing)
+        return self.planner.plan_below(
+            dict.fromkeys(map(_directory_of, remote_paths)),
+            depth,
+            base,
+            [(directory, PlannedDestination(layout or '', override)) for directory, override, layout in places],
+        )
 
     async def _queue(
         self,

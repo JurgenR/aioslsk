@@ -8,10 +8,11 @@ bytes until it is discarded
 from __future__ import annotations
 
 from collections.abc import Collection, Set
+import errno
 from pathlib import Path
 
 from ..._model.enums import OnExists
-from ..._model.storage import FinalisationLog, PartialWriter, Recovery, RecoveryKind
+from ..._model.storage import FinalisationLog, PartialWriter, Recovery, RecoveryKind, StoredBytes
 from ..._model.transfers import TransferSnapshot
 from ..._model.types import TransferId
 
@@ -66,6 +67,16 @@ class MemoryDownloadStorage:
             data = self._data[transfer.id] = bytearray()
 
         return _Writer(data, len(data))
+
+    async def stored_size(self, transfer: TransferSnapshot) -> int:
+        return len(self._data.get(transfer.id, b''))
+
+    async def read_at(self, transfer: TransferSnapshot, offset: int, size: int) -> StoredBytes:
+        data = self._data.get(transfer.id)
+        if data is None:
+            raise FileNotFoundError(errno.ENOENT, f"the data of transfer {transfer.id} is not in memory any more")
+
+        return StoredBytes(bytes(memoryview(data)[offset : offset + size]))
 
     async def finalise(
         self,

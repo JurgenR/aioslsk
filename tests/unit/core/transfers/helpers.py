@@ -242,7 +242,7 @@ class FakeLog:
         self.data = data
         self.stored.append(data)
 
-    async def commit(self, local_path: Path | None) -> None:
+    async def commit(self, local_path: Path | None, version: object = None) -> None:
         if self.before_commit is not None:
             result = self.before_commit()
             if inspect.isawaitable(result):

@@ -573,6 +573,10 @@ class TransferController:
                 if not record.removed and record.state in FINISHED:
                     self._settle(record)
 
+    def is_removing(self, record: TransferRecord) -> bool:
+        """Whether an abort of the transfer is the first step of its removal"""
+        return record.id in self._removing
+
     async def request_place_in_queue(self, record: TransferRecord) -> int:
         """Ask the peer for the place of the download in its queue
 
@@ -1236,14 +1240,16 @@ class TransferController:
 
     # What the finisher asks for, under the lock
 
-    async def commit_locked(self, record: TransferRecord, local_path: Path | None, *, recovering: bool) -> None:
+    async def commit_locked(
+        self, record: TransferRecord, local_path: Path | None, version: object, *, recovering: bool
+    ) -> None:
         """The file is in its place: the transfer is complete. The row is
         committed first, only then the transfer is ``COMPLETE`` for the
         others
 
         :raise StoreError: the row could not be committed
         """
-        await self._service.complete_download(record, local_path, recovering=recovering)
+        await self._service.complete_download(record, local_path, version, recovering=recovering)
         self._changed(record)
         if local_path is not None:
             self._on_finished(local_path)

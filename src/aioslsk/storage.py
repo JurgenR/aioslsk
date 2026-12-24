@@ -8,7 +8,7 @@ stable
 
 from ._core.storage.memory import MemoryDownloadStorage
 from ._core.storage.filesystem import FileSystemDownloadStorage
-from ._model.storage import DownloadStorage, FinalisationLog, PartialWriter, Recovery, RecoveryKind
+from ._model.storage import DownloadStorage, FinalisationLog, PartialWriter, Recovery, RecoveryKind, StoredBytes
 
 __all__ = [
     'DownloadStorage',
@@ -18,4 +18,5 @@ __all__ = [
     'PartialWriter',
     'Recovery',
     'RecoveryKind',
+    'StoredBytes',
 ]

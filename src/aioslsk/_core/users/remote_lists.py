@@ -34,6 +34,8 @@ EVENT_INTERVAL: float = 1
 """Seconds between two events about a list that comes in"""
 READ_FILES: int = 10_000
 """Files that are read at once, about, when all that is in a directory is asked"""
+READ_BYTES: int = 4 * 1024 * 1024
+"""Stored bytes that are read at once, about. The names of a user can be long"""
 READ_PARTS: int = 500
 """Directories, or parts of them, that are read at once"""
 
@@ -368,11 +370,12 @@ def _listings(parts: Sequence[DirectoryPart]) -> list[DirectoryListing]:
 
 def _batches(parts: Sequence[StoredPart]) -> list[Sequence[StoredPart]]:
     batches = []
-    start = files = 0
+    start = files = size = 0
     for end, part in enumerate(parts, 1):
         files += part.files
-        if files >= READ_FILES or end - start >= READ_PARTS or end == len(parts):
+        size += part.size
+        if files >= READ_FILES or size >= READ_BYTES or end - start >= READ_PARTS or end == len(parts):
             batches.append(parts[start:end])
-            start, files = end, 0
+            start, files, size = end, 0, 0
 
     return batches

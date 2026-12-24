@@ -198,6 +198,7 @@ class TransferService:
         status of the user is about
         """
         self._creating: dict[TransferKey, asyncio.Future[TransferRecord]] = {}
+        self._on_changed: Callable[[TransferRecord, bool], None] = lambda record, only_progress: None
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -219,6 +220,16 @@ class TransferService:
         """The transfers with a user that are not over"""
         records = (self._entries.get(transfer_id) for transfer_id in tuple(self._by_user.get(username, ())))
         return [record for record in records if record is not None]
+
+    def planned_directories(self, username: str) -> list[tuple[str, str | None, str | None]]:
+        """Where the downloads of a user go: the remote path, the directory
+        that was chosen for it and the one of the layout
+        """
+        return [
+            (data.remote_path, data.directory_override, data.layout_dir)
+            for data in (record.data for record in self._entries.values())
+            if data.username == username and data.direction is TransferDirection.DOWNLOAD
+        ]
 
     def lock(self, record: TransferRecord) -> asyncio.Lock:
         """The lock of a transfer: whoever changes its file, or the state that
@@ -457,6 +468,12 @@ class TransferService:
 
     # Changing
 
+    def set_change_listener(self, listener: Callable[[TransferRecord, bool], None]) -> None:
+        """Set what is told that a transfer changed, and whether that is only
+        that more bytes moved. It must not change a transfer
+        """
+        self._on_changed = listener
+
     def move(
         self,
         record: TransferRecord,
@@ -504,6 +521,7 @@ class TransferService:
             record.activity.step = step
 
         self._sync_following(record)
+        self._on_changed(record, False)
         if publish:
             self.announce(record, previous)
 
@@ -526,7 +544,12 @@ class TransferService:
         if not 0 <= size <= MAX_INTEGER:
             raise ValueError(f"size {size} cannot be stored")
 
+        if record.data.size not in (None, size):
+            # What there is of the file is of another one
+            record.activity.generation += 1
+
         record.data.size = size
+        self._on_changed(record, False)
 
     def set_step(self, record: TransferRecord, step: AttemptStep | None) -> None:
         """Set the step of the try that is in progress, shown in the snapshot"""
@@ -539,9 +562,37 @@ class TransferService:
         :meth:`save_durable` before the first byte is written to it
         """
         self._require_owned(record)
+        if received < record.available:
+            record.activity.generation += 1
+
         record.data.incomplete_path = incomplete_path
         record.data.partial_size = size
         record.activity.bytes_transferred = received
+        record.activity.counted = True
+        self._on_changed(record, False)
+
+    def data_replaced(self, record: TransferRecord) -> None:
+        """The file is not the one that was being received, or was finished"""
+        self._require_owned(record)
+        record.activity.generation += 1
+        self._on_changed(record, False)
+
+    def see_version(self, record: TransferRecord, version: object) -> bool:
+        """Compare the finished file that was read with the one that was put
+        there, or that was read before
+
+        :return: ``False`` when it is another one, which is the one of the
+            transfer from here on
+        """
+        if version is None:
+            return True
+
+        known, record.activity.version = record.activity.version, version
+        if known is None or known == version:
+            return True
+
+        self.data_replaced(record)
+        return False
 
     def set_upload(self, record: TransferRecord, local_path: Path, size: int) -> None:
         """Set the shared file that an upload is of, as it is now. Stored with
@@ -560,6 +611,7 @@ class TransferService:
         """Count bytes that were received and written, or sent. Not stored"""
         self._require_owned(record)
         record.activity.bytes_transferred += count
+        self._on_changed(record, True)
 
     def set_speed(self, record: TransferRecord, speed: float) -> None:
         """Set the smoothed speed, in bytes per second. Not stored"""
@@ -610,7 +662,7 @@ class TransferService:
         await self._store.write_through(to_stored(record.data))
 
     async def complete_download(
-        self, record: TransferRecord, local_path: Path | None, *, recovering: bool = False
+        self, record: TransferRecord, local_path: Path | None, version: object = None, *, recovering: bool = False
     ) -> TransferState:
         """The file of a download is in its place: the transfer is complete
 
@@ -620,6 +672,7 @@ class TransferService:
         record and the published state are as they were, and the file stays
         where it is: a retry finds it and adopts it
 
+        :param version: of the file, as the storage tells it when it is read
         :param recovering: a recovery found the file of a paused or failed
             transfer in its place
         :raise InvalidTransition: the transfer is not in a state to complete
@@ -639,8 +692,10 @@ class TransferService:
 
         self._require_owned(record)
         _finished(record, local_path)
+        record.activity.version = version
         previous = transition(record, TransferState.COMPLETE, now, recovering=recovering)
         self._sync_following(record)
+        self._on_changed(record, False)
         self._publish(TransferStateChanged(self.snapshot(record), previous))
         return previous
 
@@ -653,6 +708,7 @@ class TransferService:
         data.finalisation = None
         record.activity.bytes_transferred = 0
         self._store.put(to_stored(data))
+        self._on_changed(record, False)
 
     def save(self, record: TransferRecord) -> None:
         """Store what changed of a record that is not its state
@@ -684,6 +740,7 @@ class TransferService:
         del self._entries[record.id]
         self._unindex(record)
         self._sync_following(record)
+        self._on_changed(record, False)
 
         self._store.delete(record.id)
         self._publish(TransferRemoved(record.id, self.snapshot(record)))

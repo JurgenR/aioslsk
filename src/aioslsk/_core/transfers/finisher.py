@@ -41,7 +41,9 @@ RECOVERABLE: frozenset[TransferState] = frozenset({TransferState.QUEUED, Transfe
 class Decisions(Protocol):
     """What the finisher leaves to whoever decides about the transfers"""
 
-    async def commit_locked(self, record: TransferRecord, local_path: Path | None, *, recovering: bool) -> None:
+    async def commit_locked(
+        self, record: TransferRecord, local_path: Path | None, version: object, *, recovering: bool
+    ) -> None:
         """The file is in its place: the transfer is complete, durably and
         only then in the live state. The caller of the commit holds the lock
 
@@ -53,15 +55,26 @@ class Decisions(Protocol):
 
 
 class _Log:
-    """The finalisation log of one transfer"""
+    """The finalisation log of one transfer
+
+    :param replacing: the file is not the one that was being received, and
+        somebody can have read of that one
+    """
 
     def __init__(
-        self, service: TransferService, decisions: Decisions, record: TransferRecord, *, recovering: bool = False
+        self,
+        service: TransferService,
+        decisions: Decisions,
+        record: TransferRecord,
+        *,
+        recovering: bool = False,
+        replacing: bool = False,
     ) -> None:
         self._service: TransferService = service
         self._decisions: Decisions = decisions
         self._entry: TransferRecord = record
         self._recovering: bool = recovering
+        self._replacing: bool = replacing
         self.committed: bool = False
 
     @property
@@ -71,9 +84,9 @@ class _Log:
     async def store(self, data: str | None) -> None:
         await self._service.store_finalisation(self._entry, data)
 
-    async def commit(self, local_path: Path | None) -> None:
+    async def commit(self, local_path: Path | None, version: object = None) -> None:
         try:
-            await self._decisions.commit_locked(self._entry, local_path, recovering=self._recovering)
+            await self._decisions.commit_locked(self._entry, local_path, version, recovering=self._recovering)
 
         except StoreError as exc:
             # The file is in its place and the row is not committed: to the
@@ -81,6 +94,8 @@ class _Log:
             raise OSError(errno.EIO, f"the completion could not be stored : {exc}") from exc
 
         self.committed = True
+        if self._replacing:
+            self._service.data_replaced(self._entry)
 
 
 class StorageFinisher:
@@ -165,7 +180,7 @@ class StorageFinisher:
             logger.warning("cannot look for the file of transfer %d", record.id, exc_info=exc)
             return False
 
-        log = _Log(self._service, self._decisions, record)
+        log = _Log(self._service, self._decisions, record, replacing=record.available > 0)
         try:
             return await self._storage.adopt_existing(self._service.snapshot(record), size, target, log)
 
@@ -264,8 +279,13 @@ class StorageFinisher:
         kind = verdict.kind
 
         if kind is RecoveryKind.COMPLETE:
-            # The file is there: a paused or a failed transfer catches up
-            await self._decisions.commit_locked(record, verdict.local_path, recovering=True)
+            # The file is there: a paused or a failed transfer catches up. A
+            # start of the client cleans up after it, otherwise nobody does
+            if resuming:
+                await self._try_to_end_locked(record)
+
+            if record.state is not TransferState.COMPLETE:
+                await self._decisions.commit_locked(record, verdict.local_path, verdict.version, recovering=True)
 
         elif kind is RecoveryKind.FINALISE:
             try:
@@ -280,6 +300,16 @@ class StorageFinisher:
             await self._fail(record, verdict.message)
 
         return kind
+
+    async def _try_to_end_locked(self, record: TransferRecord) -> None:
+        """Let the storage complete a transfer whose file is in its place, so
+        that it also removes what is left of the download
+        """
+        try:
+            await self.give_up_place_locked(record)
+
+        except OSError:
+            logger.warning("could not clean up after transfer %d", record.id, exc_info=True)
 
     async def _fail(self, record: TransferRecord, message: str) -> None:
         logger.warning("transfer %d : %s", record.id, message)

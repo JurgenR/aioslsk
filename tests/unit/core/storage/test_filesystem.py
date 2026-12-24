@@ -397,6 +397,36 @@ class TestDiscard:
         await s.storage.discard(s.snapshot(), FakeLog())
 
 
+class TestRead:
+    async def test_what_was_written_is_there_at_once(self, s: Setup):
+        writer = await s.storage.open_partial(s.snapshot(), 10, resume=False)
+        await writer.write(b'hello')
+        snapshot = s.snapshot(incomplete_path=writer.incomplete_path)
+
+        assert await s.storage.stored_size(snapshot) == 5
+        assert (await s.storage.read_at(snapshot, 1, 3)).data == b'ell'
+        assert (await s.storage.read_at(snapshot, 3, 100)).data == b'lo'
+        assert (await s.storage.read_at(snapshot, 5, 100)).data == b''
+        await writer.close()
+
+    async def test_nothing_there(self, s: Setup):
+        for path in (None, s.incomplete / 'gone'):
+            assert await s.storage.stored_size(s.snapshot(incomplete_path=path)) == 0
+            with pytest.raises(FileNotFoundError):
+                await s.storage.read_at(s.snapshot(incomplete_path=path), 0, 10)
+
+    async def test_nothing_is_left_of_the_turns(self, s: Setup):
+        writer = await s.storage.open_partial(s.snapshot(), 10, resume=False)
+        await writer.write(b'hello')
+        snapshot = s.snapshot(incomplete_path=writer.incomplete_path)
+
+        reads = await asyncio.gather(*(s.storage.read_at(snapshot, offset, 1) for offset in range(5)))
+        await s.storage.discard(snapshot, FakeLog())
+
+        assert b''.join(read.data for read in reads) == b'hello'
+        assert len(s.storage._turns) == 0
+
+
 class TestCleanup:
     def make(self, folder: Path, *names: str) -> None:
         folder.mkdir(parents=True, exist_ok=True)
@@ -770,7 +800,7 @@ class TestAdoptExisting:
         )
         commit = log.commit
 
-        async def dropping(local_path: Path | None) -> None:
+        async def dropping(local_path: Path | None, version: object = None) -> None:
             await commit(local_path)
             log.data = None  # as the completed transfer does
 

@@ -26,6 +26,7 @@ __all__ = [
     'PartialWriter',
     'Recovery',
     'RecoveryKind',
+    'StoredBytes',
 ]
 
 
@@ -52,6 +53,21 @@ class Recovery:
     local_path: Path | None = None
     """Where the file is, for ``COMPLETE``"""
     message: str = ''
+    version: object = None
+    """Of that file, see :class:`StoredBytes`"""
+
+
+@dataclass(frozen=True, slots=True)
+class StoredBytes:
+    """What was read of a download
+
+    :param version: of a finished download, which file it was read from. Equal
+        for as long as it is the same file and nobody wrote to it, ``None``
+        when the storage cannot tell or when that never changes
+    """
+
+    data: bytes
+    version: object = None
 
 
 class PartialWriter(Protocol):
@@ -63,10 +79,13 @@ class PartialWriter(Protocol):
     """Where the data lives, ``None`` for storage without files"""
 
     async def write(self, data: bytes) -> None:
-        """Append, the size of the data grows by ``len(data)``"""
+        """Append, the size of the data grows by ``len(data)``
+
+        When this returns, :meth:`DownloadStorage.read_at` gives these bytes too
+        """
 
     async def flush(self) -> None:
-        """Make what was written visible to readers and to the file system"""
+        """The last byte was written: hand over what is still in a buffer"""
 
     async def close(self) -> None:
         """Flush and release, also after a failure"""
@@ -87,9 +106,12 @@ class FinalisationLog(Protocol):
     async def store(self, data: str | None) -> None:
         """Store ``data``, it is on disk when this returns"""
 
-    async def commit(self, local_path: Path | None) -> None:
+    async def commit(self, local_path: Path | None, version: object = None) -> None:
         """Make the transfer complete with ``local_path`` and drop what was
         stored, it is on disk when this returns
+
+        :param version: of the file that was put there, as
+            :meth:`DownloadStorage.read_at` gives it
 
         A storage calls this once, at the moment the file is where it belongs
         and before it removes what the download leaves behind
@@ -111,6 +133,28 @@ class DownloadStorage(Protocol):
             empty, whatever was there is thrown away
         :raise OSError: the data cannot be opened, for example for lack of
             space or permission
+        """
+
+    async def stored_size(self, transfer: TransferSnapshot) -> int:
+        """How many bytes of the partial data of a transfer there are, 0 when
+        there are none
+        """
+
+    async def read_at(self, transfer: TransferSnapshot, offset: int, size: int) -> StoredBytes:
+        """Read data of a download, which can be received or finalised at the
+        same time. Of a finished file all bytes are of the version that is
+        told with them
+
+        The library asks for bytes that it knows are there. A finalisation can
+        have moved them after ``transfer`` was made: then this raises
+        ``FileNotFoundError`` and the library asks again
+
+        :param transfer: a download that is ``COMPLETE`` is read from where it
+            was put
+        :param size: more than 0, fewer bytes may be returned
+        :raise FileNotFoundError: the data is not there, or not any more. Also
+            when something of another size has its place
+        :raise OSError: it cannot be read
         """
 
     async def finalise(

@@ -50,7 +50,7 @@ class StrictClient(Client):
     _strict = True
 
 
-def digest(data: bytes) -> str:
+def digest(data: bytes | bytearray) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
@@ -221,7 +221,6 @@ class TestDownload:
         assert digest(world.target.read_bytes()) == digest(DATA)
         assert [offer.offset for offer in alice.offers] == [0, 120_000]
 
-
     async def test_a_restart_downloads_the_file_again(self, world: World):
         alice = await world.uploader()
         bob = await world.start('bob')
@@ -254,6 +253,80 @@ class TestDownload:
         await eventually(lambda: alice.offers and alice.offers[0].reply is not None)
         assert (alice.offers[0].reply.allowed, alice.offers[0].offset) == (False, None)  # type: ignore[union-attr]
         assert [path.name for path in world.target.parent.iterdir() if path.is_file()] == [world.target.name]
+
+
+class TestReading:
+    async def test_a_file_is_read_while_it_arrives(self, world: World):
+        """Through the queue, a cut connection, the retry and the move"""
+        alice = await world.uploader(cut_at=120_000)
+        bob = await world.start('bob')
+        transfer = await bob.transfers.download('alice', FILE, paused=True)
+        received = bytearray()
+
+        async def play() -> None:
+            async for chunk in transfer.iter_bytes():
+                received.extend(chunk)
+
+        playing = asyncio.ensure_future(play())
+        await let_the_loop_run()
+        await transfer.resume()
+        await finished(playing)
+
+        assert digest(received) == digest(DATA)
+        assert [offer.offset for offer in alice.offers] == [0, 120_000]
+        await finished(transfer.wait())
+
+    async def test_a_part_of_a_finished_file(self, world: World):
+        """What a browser asks with ``Range: bytes=1000-1999``"""
+        await world.uploader()
+        bob = await world.start('bob')
+        transfer = await bob.transfers.download('alice', FILE)
+        await finished(transfer.wait())
+
+        part = b''.join([chunk async for chunk in transfer.iter_bytes(1000, 2000, chunk_size=300)])
+
+        assert part == DATA[1000:2000]
+
+    async def test_after_a_restart_of_the_client(self, world: World):
+        """What an earlier run received is read, and then what this one does"""
+        alice = await world.uploader(cut_at=120_000)
+        # The next try is an hour away, so the client stops before it
+        config = world.config('bob', backoff=3600)
+        first = StrictClient(config)
+        world.clients.append(first)
+        await first.start()
+        transfer = await first.transfers.download('alice', FILE)
+        await eventually(lambda: alice.offers and transfer.snapshot().bytes_transferred == 120_000)
+        await eventually(lambda: transfer.state is TransferState.QUEUED)
+        await transfer.pause()
+        await first.stop()
+
+        second = StrictClient(config)
+        world.clients.append(second)
+        await second.start()
+        again = second.transfers.get(transfer.id)
+        assert again is not None
+        async with again.open_reader() as reader:
+            assert (reader.size, reader.available) == (len(DATA), 120_000)
+            received = bytearray(await reader.read(50_000))
+            await again.resume()
+            async with asyncio.timeout(DEADLINE):
+                while chunk := await reader.read():
+                    received.extend(chunk)
+
+        assert digest(received) == digest(DATA)
+        await finished(again.wait())
+
+    async def test_a_stop_ends_a_reader(self, world: World):
+        bob = await world.start('bob')
+        transfer = await bob.transfers.download('nobody', FILE)
+        reading = asyncio.ensure_future(transfer.open_reader().read())
+        await let_the_loop_run()
+
+        await bob.stop()
+
+        with pytest.raises(ClientStoppedError):
+            await reading
 
 
 class TestHandle:

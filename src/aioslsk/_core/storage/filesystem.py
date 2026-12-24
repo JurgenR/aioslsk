@@ -20,12 +20,13 @@ import sys
 from typing import Callable, TypeVar, TypeVarTuple
 
 from ..._model.config import INCOMPLETE_DIRECTORY, DownloadConfig
-from ..._model.enums import OnExists
+from ..._model.enums import OnExists, TransferState
 from ..._model.paths import sanitize_path_component, split_remote_path
-from ..._model.storage import FinalisationLog, PartialWriter, Recovery
+from ..._model.storage import FinalisationLog, PartialWriter, Recovery, StoredBytes
 from ..._model.transfers import TransferSnapshot
 from ..._model.types import TransferId
 from ..._util.config_view import ConfigView
+from ..._util.turns import Turns
 from ..._util.tasks import run_to_completion, run_uninterruptible
 from ..._util.fileops import FileOps
 from .finaliser import Finaliser, FinalisationRecord, existing_file
@@ -38,6 +39,10 @@ T = TypeVar('T')
 Ts = TypeVarTuple('Ts')
 
 IO_THREADS: int = 4
+READ_TRIES: int = 3
+"""How often a finished file is read again that is written to meanwhile"""
+READ_THREADS: int = 2
+"""Of their own, so that readers do not keep a download from being written"""
 WRITE_SIZE: int = 1024 * 1024
 
 
@@ -147,14 +152,19 @@ class FileSystemDownloadStorage:
         self._install_id: str = install_id
         self._ops: FileOps = ops if ops is not None else FileOps()
         self._executor: ThreadPoolExecutor | None = None
+        self._read_executor: ThreadPoolExecutor | None = None
         self._writers: dict[int, _Writer] = {}
+        self._turns: Turns[int] = Turns()
+        """Who moves, removes or reads the file of a transfer, one at a time:
+        Windows does not move a file that is open
+        """
         self._opening: dict[int, tuple[Path, int]] = {}
         """The downloads that are being opened: the folder and what they will
         need, so that two that start together do not both count on the same
         free space
         """
         self._finaliser: Finaliser = Finaliser(
-            self._ops, self._io, install_id, platform=platform or sys.platform, use_links=use_links
+            self._ops, self._io, self._turns.take, install_id, platform=platform or sys.platform, use_links=use_links
         )
         escaped = re.escape(install_id)
         self._partial = re.compile(rf'^{escaped}-(\d+)-')
@@ -169,9 +179,11 @@ class FileSystemDownloadStorage:
 
     async def close(self) -> None:
         """Release the threads, after every writer is closed"""
-        executor, self._executor = self._executor, None
-        if executor is not None:
-            executor.shutdown(wait=True)
+        executors = self._executor, self._read_executor
+        self._executor = self._read_executor = None
+        for executor in executors:
+            if executor is not None:
+                executor.shutdown(wait=True)
 
     async def _io(self, fn: Callable[[*Ts], T], /, *args: *Ts) -> T:
         if self._executor is None:
@@ -236,7 +248,9 @@ class FileSystemDownloadStorage:
         self._opening[transfer.id] = (path.parent, size)
         made: list[_Writer] = []
         try:
-            await self._io(self._open, made, transfer, directory, path, stored, size, resume, minimum, others)
+            async with self._turns.take(transfer.id):
+                await self._io(self._open, made, transfer, directory, path, stored, size, resume, minimum, others)
+
         except BaseException:
             # A cancel waits for the thread and then leaves, and the file
             # that it opened has no owner: it is closed here
@@ -317,7 +331,9 @@ class FileSystemDownloadStorage:
             await writer.close()
 
         record = None if log.data is None else _record_or_none(log.data)
-        await self._io(self._discard, transfer, record)
+        async with self._turns.take(transfer.id):
+            await self._io(self._discard, transfer, record)
+
         if log.data is not None:
             await log.store(None)
 
@@ -344,6 +360,48 @@ class FileSystemDownloadStorage:
 
         except FileNotFoundError:
             pass
+
+    # Reading
+
+    async def stored_size(self, transfer: TransferSnapshot) -> int:
+        path = transfer.incomplete_path
+        return 0 if path is None else await self._io(self._ops.stat_size, path) or 0
+
+    async def read_at(self, transfer: TransferSnapshot, offset: int, size: int) -> StoredBytes:
+        finished = transfer.state is TransferState.COMPLETE
+        path = transfer.local_path if finished else transfer.incomplete_path
+        if path is None:
+            raise FileNotFoundError(errno.ENOENT, f"there is no file of transfer {transfer.id}")
+
+        async with self._turns.take(transfer.id):
+            if self._read_executor is None:
+                self._read_executor = ThreadPoolExecutor(READ_THREADS, thread_name_prefix='aioslsk-read')
+
+            total = transfer.size if finished else None
+            return await run_uninterruptible(self._read_executor, self._read, path, offset, size, total)
+
+    def _read(self, path: Path, offset: int, size: int, total: int | None) -> StoredBytes:
+        """
+        :param total: the size that a finished file has to have. A partial one
+            is written to while it is read
+        :raise FileNotFoundError: there is a file of another size, so it is
+            not the one that was downloaded
+        :raise OSError: somebody keeps on writing to a finished file
+        """
+        for _ in range(READ_TRIES):
+            data, before, after = self._ops.read_at(path, offset, size)
+            if total is None:
+                return StoredBytes(data)
+
+            if before[0] != total:
+                raise FileNotFoundError(
+                    errno.ENOENT, f"the finished file is gone, {path} is one of {before[0]} bytes and not of {total}"
+                )
+
+            if before == after:
+                return StoredBytes(data, after)
+
+        raise OSError(errno.EBUSY, f"{path} is being written to")
 
     # Finishing
 
@@ -378,7 +436,7 @@ class FileSystemDownloadStorage:
         return await self._finaliser.recover(transfer.id, transfer.incomplete_path, size, log)
 
     async def undo_finalise(self, transfer: TransferSnapshot, log: FinalisationLog) -> bool:
-        return await self._finaliser.undo(transfer.incomplete_path, log)
+        return await self._finaliser.undo(transfer.id, transfer.incomplete_path, log)
 
     async def adopt_existing(self, transfer: TransferSnapshot, size: int, target: Path, log: FinalisationLog) -> bool:
         # Taken before the commit, which drops what is stored
@@ -394,19 +452,27 @@ class FileSystemDownloadStorage:
         if found is None:
             return False
 
-        await run_to_completion(self._adopt(transfer, record, found, log))
+        await run_to_completion(self._adopt(transfer, record, *found, log))
         return True
 
     async def _adopt(
-        self, transfer: TransferSnapshot, record: FinalisationRecord | None, found: Path, log: FinalisationLog
+        self,
+        transfer: TransferSnapshot,
+        record: FinalisationRecord | None,
+        found: Path,
+        version: list[int],
+        log: FinalisationLog,
     ) -> None:
-        await log.commit(found)
-        await self._io(self._remove_unused, transfer, record)
+        async with self._turns.take(transfer.id):
+            await log.commit(found, version)
+            await self._io(self._remove_unused, transfer, record)
 
     def _find_existing(
         self, transfer: TransferSnapshot, record: FinalisationRecord | None, target: Path, size: int
-    ) -> Path | None:
-        """A file that stays when what the download has is removed"""
+    ) -> tuple[Path, list[int]] | None:
+        """A file that stays when what the download has is removed, and its
+        version
+        """
         paths = [transfer.incomplete_path]
         own: list[list[int] | None] = []
         if record is not None:
@@ -414,7 +480,9 @@ class FileSystemDownloadStorage:
             own.append(record.target_identity)
 
         own.extend(self._ops.identity(path) for path in paths if path is not None)
-        return existing_file(self._ops, target, size, [identity for identity in own if identity is not None])
+        found = existing_file(self._ops, target, size, [identity for identity in own if identity is not None])
+        version = None if found is None else self._ops.stamp(found)
+        return None if found is None or version is None or version[0] != size else (found, version)
 
     def _remove_unused(self, transfer: TransferSnapshot, record: FinalisationRecord | None) -> None:
         """What an earlier try received and made is not needed any more"""

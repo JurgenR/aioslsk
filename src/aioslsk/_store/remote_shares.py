@@ -104,11 +104,13 @@ class StoredPart:
     """Files of a directory
 
     :param path: the directory as the user calls it
+    :param size: bytes, as the user sent them
     """
 
     id: int
     path: str
     files: int
+    size: int
 
 
 class RemoteShareFile:
@@ -419,7 +421,7 @@ def _parts(connection: sqlite3.Connection, directory: str, locked: bool) -> list
         return []
 
     rows = connection.execute(
-        """SELECT p.id, d.path, p.files
+        """SELECT p.id, d.path, p.files, length(p.data)
         FROM directories d JOIN parts p ON p.id BETWEEN d.first_part AND d.last_part
         WHERE d.node = ? AND d.locked = ? ORDER BY p.id""",
         (node, locked),
@@ -462,7 +464,7 @@ def _parts_below(connection: sqlite3.Connection, directory: str) -> list[StoredP
         """WITH RECURSIVE below (id) AS (
             VALUES (?) UNION ALL SELECT n.id FROM below b CROSS JOIN nodes n ON n.parent = b.id
         )
-        SELECT p.id, d.path, p.files
+        SELECT p.id, d.path, p.files, length(p.data)
         FROM below b CROSS JOIN directories d ON d.node = b.id
         CROSS JOIN parts p ON p.id BETWEEN d.first_part AND d.last_part
         WHERE NOT d.locked ORDER BY p.id""",

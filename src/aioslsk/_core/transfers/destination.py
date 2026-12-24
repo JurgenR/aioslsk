@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import errno
 import os
 from pathlib import Path, PurePath
+import re
 import sys
 from typing import TYPE_CHECKING
 import unicodedata
@@ -39,6 +40,7 @@ can get when the name is taken
 """
 SHARE_ROOT_PREFIX: str = '@@'
 LAYOUT_SEPARATOR: str = '/'
+NUMBERED: re.Pattern[str] = re.compile(r' \([1-9][0-9]*\)$')
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +86,93 @@ def _relative_parts(text: str, what: str) -> list[str]:
     return parts
 
 
+class _FolderNames:
+    """The local names of the folders of a user: in the same local folder two
+    of them have different names
+    """
+
+    def __init__(self, portable: bool) -> None:
+        self._portable: bool = portable
+        # Where capitals make no difference for the disk they make none here
+        self._fold: bool = portable or sys.platform in ('win32', 'darwin')
+        self._used: dict[tuple[str, ...], dict[tuple[str, ...], str]] = {}
+        """By local folder, the remote folders in it with the name they have"""
+
+    def _key(self, name: str) -> str:
+        return unicodedata.normalize('NFC', name).casefold() if self._fold else name
+
+    def use(self, local: tuple[str, ...], remote: tuple[str, ...]) -> None:
+        """Files of a remote folder go to a local one. So do the folders that
+        it is in, as far up as the names are the same. A folder that somebody
+        chose another name for says nothing
+        """
+        while local and remote and _is_name_of(local[-1], remote[-1], portable=self._portable):
+            names = self._used.setdefault(tuple(map(self._key, local[:-1])), {})
+            if remote in names:
+                return
+
+            names[remote] = local[-1]
+            local, remote = local[:-1], remote[:-1]
+
+    def choose(self, paths: Iterable[tuple[str, ...]], depth: int, base: tuple[str, ...]) -> dict[tuple[str, ...], str]:
+        """Name folders, by their whole remote path
+
+        :param paths: the ones that they are in are named too
+        :param depth: how many of the first folders are left out
+        :param base: the local folder that they are put in
+        """
+        inside: dict[tuple[str, ...], dict[str, None]] = {}
+        for path in dict.fromkeys(paths):
+            for end in range(depth, len(path)):
+                inside.setdefault(path[:end], {})[path[end]] = None
+
+        # A folder comes after the one that it is in
+        found: dict[tuple[str, ...], str] = {}
+        places: dict[tuple[str, ...], tuple[str, ...]] = {}
+        for parent, folders in inside.items():
+            place = places.setdefault(parent, tuple(map(self._key, base)))
+            for folder, name in self._distinct(parent, folders, self._used.get(place, {})).items():
+                found[*parent, folder] = name
+                places[*parent, folder] = (*place, self._key(name))
+
+        return found
+
+    def _distinct(
+        self, parent: tuple[str, ...], folders: Iterable[str], used: dict[tuple[str, ...], str]
+    ) -> dict[str, str]:
+        """Make the names of folders safe, with a number where that gives a
+        name that another one has
+
+        :param used: the names that remote folders have in the same place
+        """
+        names: dict[str, str] = {}
+        taken = set(map(self._key, used.values()))
+        changed: list[tuple[str, str]] = []
+        for folder in folders:
+            name = sanitize_path_component(folder, portable=self._portable)
+            if (own := used.get((*parent, folder))) is not None:
+                names[folder] = own
+            elif name == folder and self._key(name) not in taken:
+                names[folder] = name
+                taken.add(self._key(name))
+            else:
+                changed.append((folder, name))
+
+        # After the names that are good as they are, so that those stay
+        numbers: dict[str, int] = {}
+        for folder, safe in changed:
+            name, number = safe, numbers.get(self._key(safe), 0)
+            while self._key(name) in taken:
+                number += 1
+                name = _numbered_folder(folder, f' ({number})', portable=self._portable)
+
+            numbers[self._key(safe)] = number
+            names[folder] = name
+            taken.add(self._key(name))
+
+        return names
+
+
 class DestinationPlanner:
     """Works out where downloads go
 
@@ -123,13 +212,18 @@ class DestinationPlanner:
         return planned
 
     def plan_below(
-        self, directories: Iterable[str], depth: int, base: str | None = None
+        self,
+        directories: Iterable[str],
+        depth: int,
+        base: str | None = None,
+        existing: Iterable[tuple[str, PlannedDestination]] = (),
     ) -> dict[str, PlannedDestination]:
         """Decide where the files of a folder download go: they keep the
         folders that they are in, the layout and the policy have no say in it
 
         Two folders of the user stay two folders, also when their names are
-        the same after they were made safe
+        the same after they were made safe, and when one of them was downloaded
+        before
 
         This can take long for many directories, nothing of the planner is
         changed so it can run in a thread
@@ -138,14 +232,27 @@ class DestinationPlanner:
         :param depth: how many of the first folders are left out
         :param base: what the folders are put in, from :meth:`override`.
             Without it that is the download directory
+        :param existing: where the files of remote directories of this user go
+            already. A folder keeps the name that it has there
         :return: by remote directory
         """
-        folders = {directory: tuple(split_remote_path(directory)[depth:]) for directory in directories}
-        names = _folder_names(folders.values(), portable=self._config().portable_filenames)
+        folders = {directory: tuple(split_remote_path(directory)) for directory in directories}
+        names = _FolderNames(self._config().portable_filenames)
+        for directory, plan in existing:
+            names.use(self._local_parts(plan), tuple(split_remote_path(directory)))
+
+        found = names.choose(folders.values(), depth, self._local_parts(self._plan_in(base, [])))
         return {
-            directory: self._plan_in(base, [names[path[: end + 1]] for end in range(len(path))])
+            directory: self._plan_in(base, [found[path[: end + 1]] for end in range(depth, len(path))])
             for directory, path in folders.items()
         }
+
+    def _local_parts(self, plan: PlannedDestination) -> tuple[str, ...]:
+        """The folders of a plan from the root of the disk on, to compare it
+        with another one
+        """
+        relative = plan.directory_override if plan.directory_override is not None else plan.layout_dir
+        return Path(os.path.abspath(Path(self._config().directory or '', relative))).parts
 
     @staticmethod
     def _plan_in(base: str | None, names: list[str]) -> PlannedDestination:
@@ -315,57 +422,14 @@ def _as_path(value: StrPath, what: str) -> Path:
     return to_path(value)
 
 
-def _folder_names(paths: Iterable[tuple[str, ...]], *, portable: bool) -> dict[tuple[str, ...], str]:
-    """The local names of the folders of a user, by their whole path. Folders
-    in the same one get different names
-
-    :param paths: the folders by their remote names, the ones that they are in
-        are named too
-    """
-    inside: dict[tuple[str, ...], dict[str, None]] = {}
-    for path in dict.fromkeys(paths):
-        for end in range(len(path)):
-            inside.setdefault(path[:end], {})[path[end]] = None
-
-    return {
-        (*parent, folder): name
-        for parent, folders in inside.items()
-        for folder, name in _distinct_names(folders, portable=portable).items()
-    }
+def _numbered_folder(folder: str, suffix: str, *, portable: bool) -> str:
+    return sanitize_path_component(folder, portable=portable, reserve=len(suffix)) + suffix
 
 
-def _distinct_names(folders: Iterable[str], *, portable: bool) -> dict[str, str]:
-    """Make the names of folders safe, with a number where that gives a name
-    that another one has
-    """
-    # Where capitals make no difference for the disk they make none here
-    fold = portable or sys.platform in ('win32', 'darwin')
+def _is_name_of(name: str, folder: str, *, portable: bool) -> bool:
+    """Whether a folder of a user can have got this local name"""
+    if name == sanitize_path_component(folder, portable=portable):
+        return True
 
-    def key(name: str) -> str:
-        return unicodedata.normalize('NFC', name).casefold() if fold else name
-
-    names: dict[str, str] = {}
-    taken: set[str] = set()
-    changed: list[tuple[str, str]] = []
-    for folder in folders:
-        name = sanitize_path_component(folder, portable=portable)
-        if name == folder and key(name) not in taken:
-            names[folder] = name
-            taken.add(key(name))
-        else:
-            changed.append((folder, name))
-
-    # After the names that are good as they are, so that those stay
-    numbers: dict[str, int] = {}
-    for folder, safe in changed:
-        name, number = safe, numbers.get(key(safe), 0)
-        while key(name) in taken:
-            number += 1
-            suffix = f' ({number})'
-            name = sanitize_path_component(folder, portable=portable, reserve=len(suffix)) + suffix
-
-        numbers[key(safe)] = number
-        names[folder] = name
-        taken.add(key(name))
-
-    return names
+    numbered = NUMBERED.search(name)
+    return numbered is not None and name == _numbered_folder(folder, numbered[0], portable=portable)
