@@ -42,10 +42,14 @@ class _Turn:
 
 
 class ListingReceiver:
-    """Makes a :class:`.SharesListing` of a list while it comes in"""
+    """Makes a :class:`.SharesListing` of a list while it comes in
 
-    def __init__(self, username: str) -> None:
+    :param below: keep only this directory and what is below it
+    """
+
+    def __init__(self, username: str, below: str | None = None) -> None:
         self._username: str = username
+        self._below: str | None = below
         self._reader: ShareListReader = ShareListReader()
         self._directories: list[DirectoryListing] = []
         self._locked: list[DirectoryListing] = []
@@ -88,6 +92,9 @@ class ListingReceiver:
         for part in parts:
             # Some clients end it with a separator
             name = part.path.rstrip(REMOTE_SEPARATOR)
+            if self._below is not None and not _is_below(name, self._below):
+                continue
+
             files = remote_files(part.files(), name)
             if part.number or not part.last:
                 self._files.extend(files)
@@ -119,15 +126,17 @@ class ShareLists:
         self._clock: Clock = clock
         self._turns: dict[str, _Turn] = {}
 
-    async def browse(self, username: str, timeout: float) -> SharesListing:
+    async def browse(self, username: str, timeout: float, below: str | None = None) -> SharesListing:
         """The whole list
 
         :param timeout: seconds for all of it, from when the user was asked
+        :param below: keep only this directory and what is below it, the user
+            sends everything anyway
         :raise PeerError: the user could not be reached, or what it sent is
             not a complete list
         :raise RequestTimeoutError: the list was not there in time
         """
-        receiver = ListingReceiver(username)
+        receiver = ListingReceiver(username, below)
         await self.receive(username, receiver, whole=timeout)
         return receiver.listing
 
@@ -206,3 +215,7 @@ class ShareLists:
             turn.users -= 1
             if not turn.users:
                 del self._turns[username]
+
+
+def _is_below(name: str, directory: str) -> bool:
+    return name == directory or name.startswith(directory + REMOTE_SEPARATOR)

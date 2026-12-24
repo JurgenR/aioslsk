@@ -2,20 +2,30 @@
 
 from __future__ import annotations
 
+import asyncio
 import builtins
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from typing import Protocol
 
 from .._model.enums import TransferDirection, TransferState
-from .._model.errors import ClientStoppedError, TransferRemovedError
-from .._model.paths import StrPath
+from .._model.errors import AioSlskError, ClientStoppedError, TransferRemovedError
+from .._model.paths import StrPath, split_remote_path
+from .._model.shares import DirectoryListing, SharesListing
 from .._model.transfers import TransferStats
 from .._model.types import TransferId
 from .._core.transfers.record import TransferRecord
 from .handles import Transfer, TransferComponent
 from .run import RunAccess
+from .users import BROWSE_TIMEOUT
 
-__all__ = ['Transfers']
+__all__ = ['DirectoryDownloadError', 'Transfers']
+
+
+class DirectoryLister(Protocol):
+    """Who is asked what is in a directory of a user"""
+
+    async def browse(self, username: str, timeout: float, below: str | None = None) -> SharesListing: ...
+    async def get_directory(self, username: str, directory: str) -> DirectoryListing: ...
 
 
 class TransfersRun(Protocol):
@@ -26,6 +36,23 @@ class TransfersRun(Protocol):
         """The transfers that can be read, and the identity of the database
         they are in. ``None`` before the client started the first time
         """
+
+    @property
+    def user_service(self) -> DirectoryLister: ...
+
+
+class DirectoryDownloadError(AioSlskError):
+    """Not every file of a directory could be queued, the cause is kept as
+    ``__cause__``
+
+    :param queued: the downloads that are queued, they stay
+    """
+
+    def __init__(self, username: str, remote_directory: str, queued: Sequence[Transfer]) -> None:
+        super().__init__(
+            f"cannot queue every file of {remote_directory!r} of {username} : {len(queued)} of them are queued"
+        )
+        self.queued: tuple[Transfer, ...] = tuple(queued)
 
 
 class Transfers:
@@ -93,6 +120,77 @@ class Transfers:
         transfers, store_id = self._current()
         record = await transfers.download(username, remote_path, directory=directory, filename=filename, paused=paused)
         return self._handle(record, store_id)
+
+    async def download_directory(
+        self,
+        username: str,
+        remote_directory: str,
+        *,
+        recursive: bool = True,
+        directory: StrPath | None = None,
+    ) -> builtins.list[Transfer]:
+        """Queue a download of every file in a directory of ``username``
+
+        The user is asked what is in it first, then the files are queued. They
+        keep the folders that they are in from ``remote_directory`` on: a file
+        ``Music\\Album\\CD1\\song.mp3`` of ``Music\\Album`` goes to
+        ``Album/CD1/song.mp3``. The layout of the settings and a destination
+        policy are not used
+
+        A download that exists for a file is returned as it is, like
+        :meth:`download` does. Files that the user locked for us are left out
+
+        :param remote_directory: as the user calls it
+        :param recursive: also what is in the directories below it. For this
+            the user sends the list of everything that it shares, which can
+            take minutes. Without it only the one directory is asked
+        :param directory: what the folder is put in, absolute or relative to
+            the download directory
+        :return: the downloads in the order that the user sent the files. There
+            are none when the user does not share the directory
+        :raise ValueError: ``remote_directory`` is empty, or there is no
+            download directory in the settings and ``directory`` is not
+            absolute
+        :raise UnsafeDownloadPathError: ``directory`` leaves the download
+            directory
+        :raise PeerError: the user could not be reached, or what it sent
+            cannot be read
+        :raise RequestTimeoutError: the user did not answer in time
+        :raise DirectoryDownloadError: queueing failed. ``queued`` has the
+            downloads that are queued, they stay. A cancellation while files
+            are queued has the same attribute on the ``CancelledError``
+        :raise ClientStoppedError: the client is stopped
+        """
+        depth = len(split_remote_path(remote_directory)) - 1
+        if depth < 0:
+            raise ValueError("remote_directory must not be empty")
+
+        transfers, store_id = self._current()
+        transfers.check_directory(directory)
+        users = self._access.current().user_service
+        if recursive:
+            listings = (await users.browse(username, BROWSE_TIMEOUT, remote_directory)).directories
+        else:
+            listings = (await users.get_directory(username, remote_directory),)
+
+        # A user can send a directory twice
+        paths = tuple(dict.fromkeys(file.remote_path for listing in listings for file in listing.files))
+        queued: builtins.list[Transfer] = []
+
+        def add(records: Sequence[TransferRecord]) -> None:
+            queued.extend(self._handle(record, store_id) for record in records)
+
+        try:
+            await transfers.download_files(username, paths, depth, add, directory=directory)
+
+        except asyncio.CancelledError as exc:
+            vars(exc)['queued'] = tuple(queued)
+            raise
+
+        except Exception as exc:
+            raise DirectoryDownloadError(username, remote_directory, queued) from exc
+
+        return queued
 
     def get(self, transfer_id: int) -> Transfer | None:
         """The transfer with this id, ``None`` when there is none

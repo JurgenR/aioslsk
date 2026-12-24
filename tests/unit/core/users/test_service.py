@@ -441,6 +441,27 @@ class TestBrowsing:
             (DirectoryListing('Private', (file('Private\\2.flac', 'flac'),)),),
         )
 
+    async def test_only_one_directory_and_what_is_below_it(self, s: Service, scope: TaskScope):
+        task = scope.spawn(s.service.browse('alice', 300, 'Music\\a\\'), name='ask')
+        await let_the_loop_run()
+        names = ['Music', 'Music\\a\\', 'Music\\a\\b', 'Music\\a b', 'music\\a', 'x\\Music\\a']
+        await s.shares_from(
+            s.pool.connected[0],
+            m.PeerSharesReply.Request(
+                [DirectoryData(name, [data('1')]) for name in names],
+                locked_directories=[DirectoryData('Music\\a\\c', [data('2')]), DirectoryData('y', [])],
+            ),
+        )
+
+        assert await task == SharesListing(
+            'alice',
+            (
+                DirectoryListing('Music\\a', (file('Music\\a\\1', ''),)),
+                DirectoryListing('Music\\a\\b', (file('Music\\a\\b\\1', ''),)),
+            ),
+            (DirectoryListing('Music\\a\\c', (file('Music\\a\\c\\2', ''),)),),
+        )
+
     async def test_no_locked_directories(self, s: Service, scope: TaskScope):
         task = scope.spawn(s.service.browse('alice', 300), name='ask')
         await let_the_loop_run()

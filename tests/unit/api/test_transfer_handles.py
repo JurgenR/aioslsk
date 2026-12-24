@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,16 +11,22 @@ import pytest
 import pytest_asyncio
 
 from aioslsk._api.run import RunAccess
+from aioslsk._api.transfers import DirectoryDownloadError
 from aioslsk._api.transfers import Transfers as TransfersApi
+from aioslsk._api.users import BROWSE_TIMEOUT
 from aioslsk._core.transfers.component import Transfers
 from aioslsk._model.config import DownloadConfig, TransferConfig
 from aioslsk._model.enums import TransferDirection, TransferFailure, TransferState
 from aioslsk._model.errors import (
     ClientStoppedError,
     InvalidTransferOperation,
+    PeerError,
+    StoreError,
     TransferFailedError,
     TransferRemovedError,
+    UnsafeDownloadPathError,
 )
+from aioslsk._model.shares import AudioAttributes, DirectoryListing, RemoteFile, SharesListing
 from aioslsk._model.transfers import FailureInfo
 from aioslsk._transport.requests import RequestRegistry
 from aioslsk._util.clock import ManualClock
@@ -27,6 +34,7 @@ from aioslsk._util.config_view import ConfigView
 from aioslsk._util.tasks import TaskScope
 from tests.unit.core.transfers.helpers import FakeUsers, MemoryStore, make_ports
 from tests.unit.core.transfers.test_component import INSTALL, FakePeers
+from tests.waiting import let_the_loop_run
 
 S = TransferState
 FILE = '@@m\\Artist\\track.flac'
@@ -50,6 +58,8 @@ class Rig:
             make_ports(),
             self.storage,
         )
+        self.root = root
+        self.user_service = Lister()
         self.running = True
         self.store_id = 'store-1'
         self.api = TransfersApi(RunAccess(lambda: self, lambda: self.running))
@@ -65,6 +75,140 @@ async def rig(tmp_path: Path, clock: ManualClock, scope: TaskScope) -> AsyncIter
     yield rig
     await rig.transfers.stop()
     await rig.storage.close()
+
+
+class Lister:
+    """The user that is asked what is in a directory"""
+
+    def __init__(self, *directories: DirectoryListing) -> None:
+        self.directories = directories
+        self.asked: list[tuple[object, ...]] = []
+        self.error: Exception | None = None
+
+    async def browse(self, *args: object) -> SharesListing:
+        self.asked.append(args)
+        if self.error is not None:
+            raise self.error
+
+        return SharesListing('alice', self.directories, (listing('Music\\Album\\locked', 'x'),))
+
+    async def get_directory(self, *args: object) -> DirectoryListing:
+        self.asked.append(args)
+        return self.directories[0]
+
+
+def listing(directory: str, *names: str) -> DirectoryListing:
+    files = (RemoteFile(f'{directory}\\{name}', 1, '', AudioAttributes()) for name in names)
+    return DirectoryListing(directory, tuple(files))
+
+
+class TestDownloadDirectory:
+    ALBUM = 'Music\\Album'
+
+    @pytest.fixture(autouse=True)
+    def album(self, rig: Rig) -> None:
+        rig.user_service = Lister(listing(self.ALBUM, 'b', 'a'), listing(self.ALBUM + '\\CD1', 'c'))
+
+    async def test_everything_below_it(self, rig: Rig):
+        found = await rig.api.download_directory('alice', self.ALBUM + '\\')
+
+        assert rig.user_service.asked == [('alice', BROWSE_TIMEOUT, self.ALBUM + '\\')]
+        assert [transfer.remote_path for transfer in found] == [
+            'Music\\Album\\b',
+            'Music\\Album\\a',
+            'Music\\Album\\CD1\\c',
+        ]
+        assert found == rig.api.list()
+        assert found[2].snapshot().destination == rig.root / 'downloads' / 'Album' / 'CD1' / 'c'
+
+    async def test_only_the_directory_itself(self, rig: Rig, tmp_path: Path):
+        found = await rig.api.download_directory('alice', self.ALBUM, recursive=False, directory=tmp_path / 'x')
+
+        assert rig.user_service.asked == [('alice', self.ALBUM)]
+        assert [transfer.snapshot().destination for transfer in found] == [
+            tmp_path / 'x' / 'Album' / 'b',
+            tmp_path / 'x' / 'Album' / 'a',
+        ]
+
+    async def test_a_directory_that_is_sent_twice(self, rig: Rig):
+        rig.user_service = Lister(*[listing(self.ALBUM, 'a')] * 2)
+        assert len(await rig.api.download_directory('alice', self.ALBUM)) == 1
+
+    async def test_a_directory_that_is_not_shared(self, rig: Rig):
+        rig.user_service = Lister()
+        assert await rig.api.download_directory('alice', self.ALBUM) == []
+
+    async def test_what_is_wrong_is_said_before_the_user_is_asked(self, rig: Rig):
+        for name in ('', '\\'):
+            with pytest.raises(ValueError, match='remote_directory'):
+                await rig.api.download_directory('alice', name)
+
+        with pytest.raises(UnsafeDownloadPathError):
+            await rig.api.download_directory('alice', self.ALBUM, directory='..')
+
+        rig.running = False
+        with pytest.raises(ClientStoppedError):
+            await rig.api.download_directory('alice', self.ALBUM)
+
+        assert rig.user_service.asked == []
+
+    async def test_a_user_that_cannot_be_reached(self, rig: Rig):
+        rig.user_service.error = PeerError('gone')
+        with pytest.raises(PeerError, match='gone'):
+            await rig.api.download_directory('alice', self.ALBUM)
+
+        assert rig.api.list() == []
+
+    async def test_a_failure_tells_what_is_queued(self, rig: Rig, monkeypatch: pytest.MonkeyPatch):
+        insert = MemoryStore.insert
+
+        async def failing(store: MemoryStore, transfer):
+            if transfer.remote_path.endswith('\\a'):
+                raise StoreError('disk full')
+
+            return await insert(store, transfer)
+
+        monkeypatch.setattr(MemoryStore, 'insert', failing)
+
+        with pytest.raises(DirectoryDownloadError, match='2 of them') as caught:
+            await rig.api.download_directory('alice', self.ALBUM)
+
+        assert isinstance(caught.value.__cause__, StoreError)
+        assert [transfer.remote_path for transfer in caught.value.queued] == [
+            'Music\\Album\\b',
+            'Music\\Album\\CD1\\c',
+        ]
+        assert list(caught.value.queued) == rig.api.list()
+
+    async def test_a_cancellation_tells_it_too(self, rig: Rig, scope: TaskScope, monkeypatch: pytest.MonkeyPatch):
+        insert = MemoryStore.insert
+        reached, release = asyncio.Event(), asyncio.Event()
+
+        async def waiting(store: MemoryStore, transfer):
+            reached.set()
+            await release.wait()
+            return await insert(store, transfer)
+
+        monkeypatch.setattr(MemoryStore, 'insert', waiting)
+        found: list[object] = []
+
+        async def run() -> None:
+            try:
+                await rig.api.download_directory('alice', self.ALBUM)
+
+            except asyncio.CancelledError as exc:
+                found.extend(exc.queued)  # type: ignore[attr-defined]
+                raise
+
+        task = scope.spawn(run(), name='folder')
+        await reached.wait()
+        task.cancel()
+        await let_the_loop_run()
+        release.set()
+        await asyncio.wait([task])
+
+        assert task.cancelled()
+        assert len(found) == 3 and found == rig.api.list()
 
 
 class TestHandle:

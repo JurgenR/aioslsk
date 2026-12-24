@@ -312,3 +312,43 @@ class TestNulBeforeExpansion:
             planner(root).plan('alice', REMOTE, directory='~\0')
         with pytest.raises(UnsafeDownloadPathError):
             planner(root, policy=lambda request: Destination('~\0')).plan('alice', REMOTE)
+
+
+class TestFolderDownloads:
+    """A file keeps the folders that it is in, from the one that was asked for"""
+
+    FILE = 'Music\\Album\\CD1\\song.mp3'
+
+    def test_the_layout_and_the_policy_are_not_used(self, root: Path):
+        def policy(request):
+            raise AssertionError('the policy was asked')
+
+        plan = planner(root, '{username}/{path}', policy).plan_below(self.FILE, 1)
+
+        assert plan == PlannedDestination('Album/CD1')
+        assert planner(root).target(plan, self.FILE) == root / 'Album' / 'CD1' / 'song.mp3'
+
+    def test_below_a_relative_directory(self, root: Path):
+        p = planner(root)
+        plan = p.plan_below(self.FILE, 1, p.override('new/music'))
+
+        assert plan == PlannedDestination('', 'new/music/Album/CD1')
+        assert p.target(plan, self.FILE) == root / 'new' / 'music' / 'Album' / 'CD1' / 'song.mp3'
+
+    def test_below_the_download_directory_itself(self, root: Path):
+        p = planner(root)
+        plan = p.plan_below(self.FILE, 1, p.override('.'))
+        assert p.target(plan, self.FILE) == root / 'Album' / 'CD1' / 'song.mp3'
+
+    def test_below_an_absolute_directory(self, root: Path, tmp_path: Path):
+        p = planner(root)
+        plan = p.plan_below(self.FILE, 1, p.override(tmp_path / 'else'))
+        assert p.target(plan, self.FILE) == tmp_path / 'else' / 'Album' / 'CD1' / 'song.mp3'
+
+    @given(remote=remote_paths, depth=st.integers(0, 3), portable=st.booleans(), base=st.sampled_from([None, '', 'x']))
+    def test_it_stays_inside(self, tmp_path_factory, remote, depth, portable, base):
+        root = tmp_path_factory.getbasetemp() / 'root'
+        for directory, inside in ((base, root), (str(root / 'abs'), root / 'abs')):
+            p = planner(root, portable_filenames=portable)
+            target = p.target(p.plan_below(remote, depth, directory), remote)
+            assert is_inside(target, inside) and target != inside

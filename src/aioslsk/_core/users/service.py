@@ -81,7 +81,7 @@ class UserService:
         self._clock: Clock = clock
         self._infos: Coalescer[str, UserInfo] = Coalescer(scope)
         self._share_lists: ShareLists = ShareLists(pool, requests, clock)
-        self._shares: Coalescer[tuple[str, float], SharesListing] = Coalescer(scope, cancel_unused=True)
+        self._shares: Coalescer[tuple[str, float, str | None], SharesListing] = Coalescer(scope, cancel_unused=True)
         self.remote_lists: RemoteLists = RemoteLists(self._share_lists, files, publish, scope, clock)
         self._directories: Coalescer[tuple[str, str], DirectoryListing] = Coalescer(scope)
 
@@ -170,13 +170,19 @@ class UserService:
         reply = await self._ask_peer(username, m.PeerUserInfoReply.Request, m.PeerUserInfoRequest.Request())
         return to_user_info(username, reply)
 
-    async def browse(self, username: str, timeout: float) -> SharesListing:
+    async def browse(self, username: str, timeout: float, below: str | None = None) -> SharesListing:
         """Everything that the user shares, asked from the user
 
+        :param below: only this directory and what is below it
         :raise PeerError: the user could not be reached, or did not send a
             complete list
         """
-        return await self._shares.run((username, timeout), lambda: self._share_lists.browse(username, timeout))
+        if below is not None:
+            below = below.rstrip(REMOTE_SEPARATOR)
+
+        return await self._shares.run(
+            (username, timeout, below), lambda: self._share_lists.browse(username, timeout, below)
+        )
 
     async def open_shares(self, username: str, timeout: float, total_timeout: float | None) -> RemoteList:
         """Ask for everything that the user shares and keep it on disk

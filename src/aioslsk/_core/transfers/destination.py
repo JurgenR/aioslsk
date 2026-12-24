@@ -119,6 +119,25 @@ class DestinationPlanner:
         self._check_inside(planned)
         return planned
 
+    def plan_below(self, remote_path: str, depth: int, base: str | None = None) -> PlannedDestination:
+        """Decide where a file of a folder download goes: it keeps the folders
+        that it is in, the layout and the policy have no say in it
+
+        :param depth: how many of the first folders are left out
+        :param base: what the folders are put in, from :meth:`override`.
+            Without it that is the download directory
+        """
+        portable = self._config().portable_filenames
+        folders = split_remote_path(remote_path)[depth:-1]
+        names = [sanitize_path_component(folder, portable=portable) for folder in folders]
+        if base is None:
+            return PlannedDestination(LAYOUT_SEPARATOR.join(names))
+
+        if Path(base).is_absolute():
+            return PlannedDestination('', str(Path(base, *names)))
+
+        return PlannedDestination('', LAYOUT_SEPARATOR.join([base, *names] if base else names))
+
     def override(self, directory: StrPath) -> str:
         """The directory that a caller chose, as it is stored
 

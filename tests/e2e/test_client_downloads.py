@@ -131,7 +131,8 @@ class TestDownload:
         assert snapshot.destination == world.target  # type: ignore[attr-defined]
         assert snapshot.bytes_transferred == len(DATA)  # type: ignore[attr-defined]
         assert alice.queued == [FILE]
-        assert list((world.root / 'downloads' / '.incomplete').iterdir()) == []
+        # What is left of the partial data goes after the download is complete
+        await eventually(lambda: not list((world.root / 'downloads' / '.incomplete').iterdir()))
 
     async def test_a_download_in_a_shared_directory_is_shared(self, world: World):
         await world.uploader()
@@ -382,7 +383,7 @@ class TestWithoutADownloadDirectory:
 
         assert snapshot.state is TransferState.COMPLETE  # type: ignore[attr-defined]
         assert digest((music / '01 - Track.flac').read_bytes()) == digest(DATA)
-        assert list((music / '.incomplete').iterdir()) == []
+        await eventually(lambda: not list((music / '.incomplete').iterdir()))
 
 
 class GatedStorage(MemoryDownloadStorage):
