@@ -315,11 +315,14 @@ class TestChanging:
         with pytest.raises(ShareError, match='not shared'):
             await alice.client.shares.remove_directory(music)
 
-    async def test_a_directory_that_disappears(self, make, music: Path):
+    @pytest.mark.parametrize('leaves_a_folder', [False, True])
+    async def test_a_directory_that_disappears(self, make, music: Path, leaves_a_folder: bool):
         alice = make(SharedDirectoryConfig(music))
         await alice.client.start()
         await alice.idle()
         music.rename(music.with_name('away'))
+        if leaves_a_folder:
+            music.mkdir()
 
         await alice.client.shares.scan()
 
