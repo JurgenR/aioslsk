@@ -24,7 +24,7 @@ from ..._store.shares_index import ScannedFile
 from .exclude import Exclusions
 from .layout import SEPARATOR, remote_name
 
-__all__ = ['WalkedFolder', 'is_hidden', 'name_key', 'walk']
+__all__ = ['WalkedFolder', 'is_hidden', 'is_mounted', 'mount_of', 'name_key', 'walk']
 
 
 Identity = tuple[int, int]
@@ -120,6 +120,30 @@ def walk(
         result.only = names
         result.empty = empty
         yield result
+
+
+def mount_of(directory: Path) -> str | None:
+    """Where the disk is mounted that a directory is on. ``None`` when that
+    cannot be told
+    """
+    try:
+        real = directory.resolve()
+        mount = next((str(path) for path in (real, *real.parents) if os.path.ismount(path)), None)
+        if mount is not None:
+            mount.encode()
+
+    except (OSError, UnicodeEncodeError):
+        # The path can have bytes that are no text, which cannot be stored
+        return None
+
+    return mount
+
+
+def is_mounted(mount: str) -> bool:
+    """Whether there is still a disk at a path that :func:`mount_of` gave. It
+    can be another one
+    """
+    return os.path.ismount(mount)
 
 
 class _Walker:

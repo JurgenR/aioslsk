@@ -368,34 +368,124 @@ class TestWhatCannotBeRead:
         assert h.scanner.error(music) is None
         assert h.extractor.read == []
 
+    @pytest.fixture
+    def mounts(self, h: Harness, monkeypatch: pytest.MonkeyPatch) -> set[str]:
+        """Where a disk is mounted"""
+        mounts = {str(h.root.resolve())}
+        monkeypatch.setattr(os.path, 'ismount', lambda path: str(path) in mounts)
+        return mounts
+
+    def unmount(self, h: Harness, mounts: set[str], name: str = 'music') -> None:
+        """It leaves an empty folder"""
+        (h.root / name).rename(h.root / 'disk')
+        (h.root / name).mkdir()
+        mounts.discard(str((h.root / name).resolve()))
+
+    def mount(self, h: Harness, mounts: set[str], name: str = 'music') -> None:
+        (h.root / name).rmdir()
+        (h.root / 'disk').rename(h.root / name)
+        mounts.add(str((h.root / name).resolve()))
+
+    @pytest.mark.parametrize('restarted', [False, True])
     @pytest.mark.parametrize('part', [False, True])
-    async def test_the_disk_is_not_mounted(self, h: Harness, music: int, part: bool):
-        """The folder that it is mounted on is there, and empty"""
+    async def test_the_disk_is_not_mounted(
+        self, h: Harness, music: int, mounts: set[str], part: bool, restarted: bool
+    ):
+        """The folder that it was mounted on is there, and empty"""
+        mounts.add(str((h.root / 'music').resolve()))
         other = await h.share('other')
         h.write('music/a/1')
         h.write('other/2')
         await h.scanner.scan()
-        (h.root / 'music').rename(h.root / 'disk')
-        (h.root / 'music').mkdir()
+        self.unmount(h, mounts)
+        if restarted:
+            await h.scanner.close()
+            h.scanner = h.make()
+            h.scanner.load(await h.index.shares())
 
-        if part:
-            # As when somebody asks for a file that is not there
-            result = await h.scanner.request([], parts={music: {('a', '1')}})
-        else:
-            result = await h.scanner.scan()
+        for _ in range(2):
+            if part:
+                # As when somebody asks for a file that is not there
+                result = await h.scanner.request([], parts={music: {('a', '1')}})
+            else:
+                result = await h.scanner.scan()
 
-        status = {share.share_id: share.status for share in result.shares}
-        assert status == {music: ShareStatus.UNAVAILABLE} | ({} if part else {other: ShareStatus.READY})
-        assert 'may not be mounted' in (h.scanner.error(music) or '')
-        assert h.scanner.error(other) is None
-        assert (await h.files(music), await h.files(other)) == ({'a\\1': 1}, {'2': 1})
+            status = {share.share_id: share.status for share in result.shares}
+            assert status == {music: ShareStatus.UNAVAILABLE} | ({} if part else {other: ShareStatus.READY})
+            assert 'nothing is mounted' in (h.scanner.error(music) or '')
+            assert h.scanner.error(other) is None
+            assert (await h.files(music), await h.files(other)) == ({'a\\1': 1}, {'2': 1})
 
-        (h.root / 'music').rmdir()
-        (h.root / 'disk').rename(h.root / 'music')
+        self.mount(h, mounts)
         h.extractor.read.clear()
         await h.scanner.scan()
         assert h.scanner.error(music) is None
         assert (await h.files(music), h.extractor.read) == ({'a\\1': 1}, [])
+
+    async def test_a_directory_on_a_disk_that_is_not_mounted(self, h: Harness, mounts: set[str]):
+        """The same folder is on the disk below it, and empty"""
+        (h.root / 'usb').mkdir()
+        mounts.add(str((h.root / 'usb').resolve()))
+        share_id = await h.share('usb/music')
+        h.write('usb/music/1')
+        await h.scanner.scan()
+        self.unmount(h, mounts, 'usb')
+        (h.root / 'usb/music').mkdir()
+
+        assert (await h.scanner.scan()).shares[0].status is ShareStatus.UNAVAILABLE
+        assert await h.files(share_id) == {'1': 1}
+
+    async def test_a_first_scan_that_did_not_end(self, h: Harness, music: int, mounts: set[str]):
+        """What it found is not lost either"""
+        mounts.add(str((h.root / 'music').resolve()))
+        h.write('music/1')
+        h.extractor.before = gate = Gate()
+        waiting = h.scanner.request()
+        await eventually(gate.reached.is_set)
+        cancelling = asyncio.ensure_future(h.scanner.cancel())
+        await let_the_loop_run()
+        gate.release.set()
+        await cancelling
+        assert (await waiting).cancelled
+        h.extractor.before = lambda path: None
+        self.unmount(h, mounts)
+
+        assert (await h.scanner.scan()).shares[0].status is ShareStatus.UNAVAILABLE
+        assert set(await h.files(music)) == {'1'}
+
+    @pytest.mark.parametrize('how', ['emptied', 'made again', 'on a disk', 'no disk known'])
+    async def test_a_directory_that_is_empty_now(self, h: Harness, music: int, mounts: set[str], how: str):
+        if how == 'on a disk':
+            mounts.add(str((h.root / 'music').resolve()))
+        elif how == 'no disk known':
+            mounts.clear()
+
+        file = h.write('music/1')
+        await h.scanner.scan()
+        file.unlink()
+        if how == 'made again':
+            (h.root / 'music').rmdir()
+            (h.root / 'music').mkdir()
+
+        for _ in range(2):
+            assert (await h.scanner.scan()).shares[0].status is ShareStatus.READY
+            assert (await h.files(music), h.scanner.error(music)) == ({}, None)
+
+    async def test_files_that_were_moved_off_a_disk(self, h: Harness, music: int, mounts: set[str]):
+        """The directory is not on the other disk any more, which is no reason
+        to doubt what is in it, or that it is emptied later
+        """
+        mounts.add(str((h.root / 'music').resolve()))
+        h.write('music/1')
+        await h.scanner.scan()
+        self.unmount(h, mounts)
+        file = h.write('music/2')
+        assert (await h.scanner.scan()).shares[0].status is ShareStatus.READY
+        assert await h.files(music) == {'2': 1}
+
+        file.unlink()
+        assert (await h.scanner.scan()).shares[0].status is ShareStatus.READY
+        assert await h.files(music) == {}
 
     async def test_a_directory_that_was_always_empty(self, h: Harness, music: int):
         await h.share('other')
@@ -695,7 +785,6 @@ class TestStoppedWhileStoring:
         path = h.write('music/a')
         await h.index.use_extractor(h.extractor.version)
         if step == 'remove_files':
-            h.write('music/b')  # without anything the directory counts as not there
             await h.scanner.scan()
             path.unlink()
 

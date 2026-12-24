@@ -90,7 +90,8 @@ def _create_shares(connection: sqlite3.Connection) -> None:
     """The shares, their folders and their files
 
     ``default_name`` is the name of a share that the configuration does not
-    name, ``scanned_with`` tells which rules the last scan had. The index
+    name, ``scanned_with`` tells which rules the last scan had and ``mount``
+    where the disk was mounted that the files were found on. The index
     ``files_unread`` finds the files whose attributes were not read yet
 
     The tables of the search terms are not here: which ones there are depends
@@ -109,6 +110,7 @@ def _create_shares(connection: sqlite3.Connection) -> None:
             default_name TEXT,
             scanned_at REAL,
             scanned_with TEXT,
+            mount TEXT,
             folders INTEGER NOT NULL DEFAULT 0,
             files INTEGER NOT NULL DEFAULT 0,
             size INTEGER NOT NULL DEFAULT 0

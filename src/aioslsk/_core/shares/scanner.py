@@ -39,7 +39,7 @@ from ..._util.tasks import TaskScope, run_to_completion, run_uninterruptible
 from .exclude import Exclusions
 from .layout import SEPARATOR, local_path, remote_name
 from .metadata import encode_attributes
-from .walk import WalkedFolder, name_key, walk
+from .walk import WalkedFolder, is_mounted, mount_of, name_key, walk
 
 __all__ = ['STORE_FILES', 'ScanTarget', 'Scanner']
 
@@ -234,6 +234,8 @@ class Scanner:
         """Why a share could not be read the last time"""
         self._scanned: dict[int, float] = {}
         """When a scan got to the end of the shares"""
+        self._mounts: dict[int, str | None] = {}
+        """Where the disks are mounted that the shares were found on"""
         self._on_status: Callable[[], None] = lambda: None
         self._told_at: float = -PROGRESS_INTERVAL
 
@@ -253,6 +255,7 @@ class Scanner:
     def load(self, shares: Iterable[StoredShare]) -> None:
         """Take over what the index knows about the scans before"""
         for share in shares:
+            self._mounts[share.id] = share.mount
             if share.scanned_at is not None:
                 self._scanned[share.id] = share.scanned_at
 
@@ -543,10 +546,8 @@ class Scanner:
         seen: set[str] = set()
         unknown: set[str] = set()
         while batch := await self._in_thread(_next_folders, folders):
-            if not batch[0].folder and batch[0].empty and target.share_id in await self._index.counts():
-                # What a disk that is not mounted leaves behind. Whoever emptied
-                # it can remove the share
-                raise _UnavailableError("it is empty and there were files in it, its disk may not be mounted")
+            if not batch[0].folder:
+                await self._check_mount(target, batch[0].empty)
 
             readable = [folder for folder in batch if folder.readable]
             seen.update(folder.folder for folder in batch)
@@ -590,6 +591,24 @@ class Scanner:
                 if folder not in seen and not _is_unknown(folder, unknown)
             ]
             await self._remove_gone(tally, generation, missed, unknown)
+
+    async def _check_mount(self, target: ScanTarget, empty: bool) -> None:
+        """A disk that is not mounted can leave an empty folder behind. An empty
+        directory is only taken for that when its disk is known to be gone
+
+        :raise _UnavailableError: it is gone
+        """
+        known = self._mounts.get(target.share_id)
+        if empty:
+            if known is not None and not await self._in_thread(is_mounted, known):
+                raise _UnavailableError(f"it is empty and nothing is mounted at {known} any more")
+
+            return
+
+        mount = await self._in_thread(mount_of, target.path)
+        if mount != known:
+            await self._index.set_mount(target.share_id, mount)
+            self._mounts[target.share_id] = mount
 
     # What is stored is stored, also when the scan is cancelled meanwhile. These
     # run to their end, so that what they did is always counted
