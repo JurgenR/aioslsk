@@ -662,8 +662,7 @@ class Finaliser:
         FAT does. The new one counts only when it is surely that of our file:
         another program can have put its own there meanwhile
         """
-        if self._platform == 'win32':
-            # A file that is open is not moved there
+        if not self._ops.moves_open_files:
             move(source, candidate)
             moved, version = self._ops.stamp(candidate), record.version
             ours = version is not None and moved is not None and moved[:2] == version[:2]

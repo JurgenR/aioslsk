@@ -1087,6 +1087,9 @@ class TestAnotherFile:
     async def test_a_file_that_takes_its_place_right_after_the_move(self, files: Rig, platform: str):
         """With the same size and time, so only its number tells"""
         files.storage._finaliser._platform = platform  # type: ignore[attr-defined]
+        if platform == 'win32':
+            files.ops.moves_open_files = False
+
         files.storage._finaliser._use_links = False  # type: ignore[attr-defined]
 
         def replaced(move: Any, source: Path, target: Path) -> None:
@@ -1151,6 +1154,9 @@ class TestAnotherFile:
             monkeypatch.setattr(files.ops, 'renumbers', lambda path: True)
 
         files.storage._finaliser._platform = platform  # type: ignore[attr-defined]
+        if platform == 'win32':
+            files.ops.moves_open_files = False
+
         if across:
             files.ops.device = lambda path: 1 if '.incomplete' in str(path) else 2  # type: ignore[method-assign]
 

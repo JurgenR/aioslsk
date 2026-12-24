@@ -81,6 +81,9 @@ class FileOps:
     interest, it does nothing here
     """
 
+    moves_open_files: bool = sys.platform != 'win32'
+    """Whether a file can get another name while it is open"""
+
     def checkpoint(self, name: str) -> None:
         """A named point of the finalisation, for tests"""
 
