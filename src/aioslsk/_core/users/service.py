@@ -13,6 +13,7 @@ from ..._model.events import Event, UserInfoReceived
 from ..._model.paths import REMOTE_SEPARATOR
 from ..._model.shares import DirectoryListing, SharesListing
 from ..._model.users import PeerAddress, UserInfo, UserStats, UserStatusInfo
+from ..._store.remote_shares import RemoteShareFiles
 from ..._transport.connection import MessageConnection
 from ..._transport.errors import ConnectionLost
 from ..._transport.requests import NO_KEY, RequestRegistry
@@ -26,6 +27,7 @@ from ...protocol.primitives import DirectoryData, MessageDataclass
 from ..ask import REQUEST_TIMEOUT, ServerPort, ask, not_connected
 from ..remote_files import remote_files
 from .registry import FollowReason, UserRegistry, parse_status
+from .remote_lists import RemoteList, RemoteLists
 from .share_lists import PeerConnections, ShareLists
 
 __all__ = [
@@ -55,6 +57,7 @@ class UserService:
 
     :param publish: gives an event to the public event bus
     :param scope: where the requests that callers share are run
+    :param files: where the lists of shares go that are kept on disk
     """
 
     def __init__(
@@ -67,6 +70,7 @@ class UserService:
         publish: Callable[[Event], None],
         scope: TaskScope,
         clock: Clock,
+        files: RemoteShareFiles,
     ) -> None:
         self._users: UserRegistry = users
         self._link: ServerPort = link
@@ -76,8 +80,9 @@ class UserService:
         self._publish: Callable[[Event], None] = publish
         self._clock: Clock = clock
         self._infos: Coalescer[str, UserInfo] = Coalescer(scope)
-        self._share_lists: ShareLists = ShareLists(pool, requests)
+        self._share_lists: ShareLists = ShareLists(pool, requests, clock)
         self._shares: Coalescer[tuple[str, float], SharesListing] = Coalescer(scope, cancel_unused=True)
+        self.remote_lists: RemoteLists = RemoteLists(self._share_lists, files, publish, scope, clock)
         self._directories: Coalescer[tuple[str, str], DirectoryListing] = Coalescer(scope)
 
     def register_handlers(self, router: Router) -> None:
@@ -172,6 +177,13 @@ class UserService:
             complete list
         """
         return await self._shares.run((username, timeout), lambda: self._share_lists.browse(username, timeout))
+
+    async def open_shares(self, username: str, timeout: float, total_timeout: float | None) -> RemoteList:
+        """Ask for everything that the user shares and keep it on disk
+
+        :raise StoreError: there is no place for it on disk
+        """
+        return await self.remote_lists.open(username, timeout, total_timeout)
 
     async def get_directory(self, username: str, directory: str) -> DirectoryListing:
         """The files directly in a directory of the user, asked from the user

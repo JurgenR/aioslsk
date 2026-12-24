@@ -12,6 +12,7 @@ from .types import ShareId
 __all__ = [
     'AudioAttributes',
     'DirectoryListing',
+    'RemoteDirectory',
     'RemoteFile',
     'ScanIssue',
     'ScanResult',
@@ -167,6 +168,25 @@ class RemoteFile:
     size: int
     extension: str
     attributes: AudioAttributes
+
+
+@dataclass(frozen=True, slots=True)
+class RemoteDirectory:
+    """A directory in a list of shares that is kept on disk
+
+    :param path: the whole path, such as ``Music\\Artist``
+    :param name: the last part of it
+    :param files: the files directly in it
+    :param locked_files: the ones that we are told about, but have no access to
+    :param sent: the user has it in the list. Otherwise only something that is
+        in it came in, until now
+    """
+
+    path: str
+    name: str
+    files: int
+    locked_files: int
+    sent: bool
 
 
 @dataclass(frozen=True, slots=True)

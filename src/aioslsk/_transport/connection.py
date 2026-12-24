@@ -128,7 +128,7 @@ class MessageConnection:
         self.host: str
         self.port: int
         self.host, self.port = _peer_address(writer)
-        self.body_sink: Callable[[int], BodySink | None] | None = None
+        self.body_sink: Callable[[int, int], BodySink | None] | None = None
         """Tells by the message code where a body goes that is read in pieces,
         ``None`` for one that is read as a whole
         """
@@ -154,6 +154,10 @@ class MessageConnection:
         self._sent_before: int = 0
         """What was sent when the connection was last looked at for being idle"""
         self._last_activity: float = self._clock.monotonic()
+        self._last_piece: float | None = None
+        """When something came in of a body that is read in pieces, ``None``
+        outside of one. What we send does not keep such a body waiting
+        """
         self._idle: TimerHandle | None = self._clock.call_later(read_timeout, self._on_idle)
         self._deadline: TimerHandle | None = None
         """When a closed connection drops what the peer did not take"""
@@ -411,7 +415,7 @@ class MessageConnection:
             sink = None
             if self.body_sink is not None:
                 message_id = await read_message_id(self._reader, header)
-                sink = None if message_id is None else self.body_sink(message_id)
+                sink = None if message_id is None else self.body_sink(message_id, header.missing)
 
             if sink is None:
                 if self._budget is not None:
@@ -422,7 +426,7 @@ class MessageConnection:
             await self._read_into(sink, header)
 
     async def _read_into(self, sink: BodySink, header: MessageHeader) -> None:
-        self._touch()
+        self._last_piece = self._clock.monotonic()
         try:
             body = BodyReader(self._reader, header)
             while data := await body.read():
@@ -432,11 +436,15 @@ class MessageConnection:
 
                 finally:
                     self._waits_for_us = False
-                    self._touch()
+                    self._last_piece = self._clock.monotonic()
 
         except BaseException as exc:
             sink.fail(ConnectionLost(self._failure_reason(CloseReason.READ_ERROR), str(exc)))
             raise
+
+        finally:
+            self._last_piece = None
+            self._touch()
 
         sink.finish()
 
@@ -489,7 +497,8 @@ class MessageConnection:
             # The peer is still taking what was written earlier
             self._touch()
 
-        remaining = self._last_activity + self._read_timeout - self._clock.monotonic()
+        last = self._last_activity if self._last_piece is None else self._last_piece
+        remaining = last + self._read_timeout - self._clock.monotonic()
         if remaining > 0:
             self._idle = self._clock.call_later(remaining, self._on_idle)
             return

@@ -14,6 +14,7 @@ from aioslsk._model.errors import PeerError, RequestTimeoutError
 from aioslsk._model.events import UserInfoReceived
 from aioslsk._model.shares import AudioAttributes, DirectoryListing, RemoteFile, SharesListing
 from aioslsk._model.users import PeerAddress, UserInfo
+from aioslsk._store.remote_shares import RemoteShareFiles
 from aioslsk._transport.bodies import BodySink
 from aioslsk._transport.connector import PeerConnector
 from aioslsk._transport.decoder import Decoder
@@ -90,6 +91,7 @@ class Service:
     def __init__(self, scope: TaskScope, clock: ManualClock) -> None:
         self.h = Harness(scope, clock)
         self.pool = Pool()
+        self.files = RemoteShareFiles()
         self.service = UserService(
             self.h.users,
             self.h.link,
@@ -99,6 +101,7 @@ class Service:
             self.h.events.append,
             scope,
             clock,
+            self.files,
         )
         self.service.register_handlers(self.h.router)
         self.h.users.session_started(INFO)
@@ -113,8 +116,8 @@ class Service:
         await sink.write(message.serialize()[8:])
         sink.finish()
 
-    def begin(self, connection: FakeConnection) -> BodySink:
-        sink = self.h.requests.body_sink(connection, int(m.PeerSharesReply.Request.MESSAGE_ID))  # type: ignore[arg-type]
+    def begin(self, connection: FakeConnection, size: int = 1000) -> BodySink:
+        sink = self.h.requests.body_sink(connection, int(m.PeerSharesReply.Request.MESSAGE_ID), size)  # type: ignore[arg-type]
         assert sink is not None
         return sink
 
@@ -470,7 +473,7 @@ class TestBrowsing:
         files = [data(f'{index}') for index in range(200_000 // 100)]
         reply = m.PeerSharesReply.Request([DirectoryData('a', files), DirectoryData('b', files[:1])])
         receiver = ListingReceiver('alice')
-        receiver._reader = share_list.ShareListReader(max_part=1000)
+        receiver._reader = share_list.ShareListReader(part_size=1000)
 
         await receiver.receive(reply.serialize()[8:])
         receiver.complete()

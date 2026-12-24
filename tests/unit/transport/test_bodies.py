@@ -49,6 +49,9 @@ class Receiver:
     def data(self) -> bytes:
         return b''.join(self.pieces)
 
+    def begin(self, size: int) -> None:
+        self.size = size
+
     async def receive(self, data: bytes) -> None:
         self.pieces.append(data)
         self.waiting = True
@@ -125,6 +128,7 @@ class TestReceiving:
                 await eventually(lambda: len(peers.messages) == 2)
 
             assert receiver.data == body
+            assert receiver.size == len(body)
             assert len(receiver.pieces) > 1
             assert receiver.completed == 1
             await peers.pool.close()
@@ -188,6 +192,43 @@ class TestReceiving:
                     await expectation.wait(5)
 
             assert info.value.reason is CloseReason.TIMEOUT
+            await peers.pool.close()
+
+    async def test_what_we_send_does_not_keep_it_waiting(self, peers: Peers, receiver: Receiver, clock: ManualClock):
+        async with socket_pair() as (ours, theirs):
+            connection = peers.add(ours)
+            async with peers.expect(receiver) as expectation:
+                theirs.writer.write(frame(bytes(100))[:50])
+                await eventually(lambda: receiver.pieces)
+                for _ in range(6):
+                    assert connection.close_reason is None
+                    await connection.send(m.PeerPlaceInQueueRequest.Request('other'))
+                    await clock.advance(PEER_READ_TIMEOUT / 6)
+
+                with pytest.raises(ConnectionLost):
+                    await expectation.wait(5)
+
+            await peers.pool.close()
+
+    async def test_a_slow_body_is_waited_for(self, peers: Peers, receiver: Receiver, clock: ManualClock):
+        async with socket_pair() as (ours, theirs):
+            connection = peers.add(ours)
+            async with peers.expect(receiver) as expectation:
+                body = frame(bytes(10))
+                theirs.writer.write(body[:-6])
+                for index in range(len(body) - 6, len(body)):
+                    await clock.advance(PEER_READ_TIMEOUT - 1)
+                    before = len(receiver.data)
+                    theirs.writer.write(body[index : index + 1])
+                    await eventually(lambda before=before: len(receiver.data) > before)
+
+                await expectation.wait(5)
+
+            # From here on what we send counts again
+            await clock.advance(PEER_READ_TIMEOUT - 1)
+            await connection.send(m.PeerPlaceInQueueRequest.Request('other'))
+            await clock.advance(PEER_READ_TIMEOUT - 1)
+            assert connection.close_reason is None
             await peers.pool.close()
 
     async def test_a_connection_that_ends_inside_the_body(self, peers: Peers, receiver: Receiver):
@@ -367,7 +408,7 @@ class TestWaiting:
             connection = peers.add(ours)
             async with peers.expect(receiver) as expectation:
                 connection.abort()
-                sink = peers.requests.body_sink(connection, int(SHARES.MESSAGE_ID))
+                sink = peers.requests.body_sink(connection, int(SHARES.MESSAGE_ID), 4)
                 assert sink is not None
                 await sink.write(b'late')
 

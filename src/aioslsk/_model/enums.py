@@ -93,6 +93,25 @@ class RejectReason(enum.StrEnum):
     CANCELLED = 'Cancelled'
 
 
+class RemoteSharesStatus(enum.StrEnum):
+    """Where a list of shares of another user is"""
+
+    CONNECTING = 'connecting'
+    """Nothing came in yet"""
+    RECEIVING = 'receiving'
+    """It comes in, and what is there can be looked at"""
+    COMPLETE = 'complete'
+    """All of it is there. What it says about a file is only read when it is
+    asked for, and can still turn out to be damaged
+    """
+    PARTIALLY_COMPLETE = 'partially_complete'
+    """It was cut off or is damaged, what came before that is there"""
+    FAILED = 'failed'
+    """There is nothing: the user could not be reached or did not answer, or
+    the list ended before the first directory
+    """
+
+
 class RoomRole(enum.Enum):
     """What we are in a room"""
 

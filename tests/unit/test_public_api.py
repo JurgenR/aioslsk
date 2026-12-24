@@ -133,10 +133,12 @@ NOT_PATHS = {
     ('aioslsk.ShareScanResult', 'path'),
     ('aioslsk.SharedDirectorySnapshot', 'path'),
     ('aioslsk.SharedDirectorySnapshot', 'exclude'),
+    ('aioslsk.RemoteDirectory', 'path'),
+    ('aioslsk.RemoteShares.files', 'directory'),
 }
 """Has the name of a path parameter but holds rules, which check their own
 paths, or is a value that the library gives: always a ``Path``, or a ``str``
-for a remote path
+for a remote path. Or it asks for a remote path
 """
 PATH_PARAMETERS = {'path', 'paths', 'directory', 'data_dir', 'incomplete_directory', 'exclude'}
 

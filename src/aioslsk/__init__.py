@@ -8,6 +8,7 @@ anything that is not listed. ``aioslsk.protocol`` is public and provisional
 from ._api.chat import Chat
 from ._api.handles import Transfer
 from ._api.interests import Interests
+from ._api.remote_shares import RemoteShares
 from ._api.rooms import Rooms
 from ._api.search import Search, Searches, Wishlist
 from ._api.shares import Shares
@@ -21,6 +22,7 @@ from ._model.enums import (
     ClientState,
     QueueLocation,
     QueueWait,
+    RemoteSharesStatus,
     RoomLeftReason,
     RoomRole,
     SearchFinishReason,
@@ -41,6 +43,7 @@ from ._model.search import SearchResult, SearchSnapshot
 from ._model.shares import (
     AudioAttributes,
     DirectoryListing,
+    RemoteDirectory,
     RemoteFile,
     ScanIssue,
     ScanResult,
@@ -52,7 +55,7 @@ from ._model.shares import (
     ShareStats,
 )
 from ._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnapshot, TransferStats
-from ._model.types import SearchId, ShareId, TransferId
+from ._model.types import ListingId, SearchId, ShareId, TransferId
 from ._model.users import PeerAddress, UserInfo, UserInterests, UserSnapshot, UserStats, UserStatusInfo
 from .client import Client
 
@@ -68,13 +71,17 @@ __all__ = [
     'DirectoryListing',
     'FailureInfo',
     'Interests',
+    'ListingId',
     'PeerAddress',
     'QueueInfo',
     'QueueLocation',
     'QueueWait',
     'Recommendation',
     'Recommendations',
+    'RemoteDirectory',
     'RemoteFile',
+    'RemoteShares',
+    'RemoteSharesStatus',
     'RetryInfo',
     'RoomLeftReason',
     'RoomList',
