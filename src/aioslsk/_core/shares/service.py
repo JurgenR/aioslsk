@@ -229,6 +229,8 @@ class Shares:
             config.follow_symlinks,
             others,
             incomplete_directory(self._downloads()),
+            self._index.data_directory,
+            self._index.install_id,
         )
 
     async def open(self) -> frozenset[int]:

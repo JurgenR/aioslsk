@@ -176,6 +176,47 @@ class TestResults:
         assert ([result.username for result in search.results], search.dropped) == (['a', 'b'], 2)
         assert sum(isinstance(event, SearchResultReceived) for event in h.events) == 2
 
+    async def test_what_is_not_kept_is_not_read(self, h: Harness, monkeypatch: pytest.MonkeyPatch):
+        read: list[int] = []
+
+        def remote_files(files):
+            read.append(len(files or ()))
+            return remote_files_of_before(files)
+
+        remote_files_of_before = service.remote_files
+        monkeypatch.setattr(service, 'remote_files', remote_files)
+        monkeypatch.setattr(service, 'MAX_FILES_ON_LOOP', 2)
+        await h.configure(max_kept_results=1)
+        search = await h.api.start('song')
+
+        # The second and third come while the first is read in a thread
+        for username in ('a', 'b', 'c'):
+            await h.answer(search, username, '1', '2', '3')
+
+        await eventually(lambda: bool(search.results) and len(h.scope) == 0)
+        await h.answer(search, 'd')
+
+        assert ([result.username for result in search.results], search.dropped) == (['a'], 3)
+        assert sum(read) == 3
+
+    async def test_a_large_reply_takes_one_place(self, h: Harness, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(service, 'MAX_FILES_ON_LOOP', 2)
+        await h.configure(max_kept_results=2)
+        search = await h.api.start('song')
+        await h.answer(search, 'a', '1', '2', '3')
+        await eventually(lambda: bool(search.results))
+        await h.answer(search, 'b')
+
+        assert ([result.username for result in search.results], search.dropped) == (['a', 'b'], 0)
+
+    async def test_an_empty_reply_is_not_counted(self, h: Harness):
+        await h.configure(max_kept_results=1)
+        search = await h.api.start('song')
+        await h.answer(search, 'a')
+        await h.wire.receive_from_peer('b', reply(search.id))
+
+        assert search.dropped == 0
+
     async def test_the_connection_is_closed_unless_more_can_come(self, h: Harness):
         one = await h.api.start('one')
         await h.answer(one, 'a')

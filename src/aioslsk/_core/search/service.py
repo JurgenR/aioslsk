@@ -169,13 +169,20 @@ class SearchService:
     def _on_reply(self, message: m.PeerSearchReply.Request, connection: MessageConnection) -> None:
         search = self._searches.get(message.ticket)
         username = connection.username
-        if search is not None and username is not None and search.username in (None, username):
-            if len(message.results) + len(message.locked_results or ()) <= MAX_FILES_ON_LOOP:
+        count = len(message.results) + len(message.locked_results or ())
+        if count and search is not None and username is not None and search.username in (None, username):
+            # Before the files are read, which is most of the work
+            if len(search.results) + search.reading >= self._config().max_kept_results:
+                search.dropped += 1
+
+            elif count <= MAX_FILES_ON_LOOP:
                 self._add(
                     search, username, message, remote_files(message.results), remote_files(message.locked_results)
                 )
 
             elif not self._scope.closing:
+                # Here, the next reply can come before the task starts
+                search.reading += 1
                 self._scope.spawn(self._read(search, username, message), name=f'search-result-{username}')
 
         # Most of who answers never talks to us again. With more searches the
@@ -184,8 +191,13 @@ class SearchService:
             self._pool.close_if_idle(connection)
 
     async def _read(self, search: OutgoingSearch, username: str, message: m.PeerSearchReply.Request) -> None:
-        files = await run_uninterruptible(None, remote_files, message.results)
-        locked = await run_uninterruptible(None, remote_files, message.locked_results)
+        try:
+            files = await run_uninterruptible(None, remote_files, message.results)
+            locked = await run_uninterruptible(None, remote_files, message.locked_results)
+
+        finally:
+            search.reading -= 1
+
         self._add(search, username, message, files, locked)
 
     def _add(
@@ -196,11 +208,7 @@ class SearchService:
         files: tuple[RemoteFile, ...],
         locked: tuple[RemoteFile, ...],
     ) -> None:
-        if not search.active or not (files or locked):
-            return
-
-        if len(search.results) >= self._config().max_kept_results:
-            search.dropped += 1
+        if not search.active:
             return
 
         result = SearchResult(username, files, locked, message.has_slots_free, message.avg_speed, message.queue_size)

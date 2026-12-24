@@ -78,6 +78,79 @@ def test_the_files_of_the_library_itself():
     assert not excluded('a/.ab12cd-x.tmp')
 
 
+@pytest.mark.parametrize(
+    'path, expected',
+    [
+        ('old/ab12cd-7-song.mp3', True),
+        ('AB12CD-7-song.mp3', True),
+        ('ab12cd-7-', True),
+        ('ab12ce-7-song.mp3', False),
+        ('ab12cd-song.mp3', False),
+        ('ab12cd-x-song.mp3', False),
+        ('my ab12cd-7-song.mp3', False),
+    ],
+)
+def test_our_own_partial_downloads(path: str, expected: bool):
+    exclusions = Exclusions(ExcludeRules(), SharedDirectoryConfig(SHARE), install_id='ab12cd')
+
+    assert (exclusions.why(path.split('/')) is not None) is expected
+    # What a link leads to has its own name
+    assert (exclusions.why_place(Path('/elsewhere') / path) is not None) is expected
+    assert Exclusions(ExcludeRules(), SharedDirectoryConfig(SHARE)).why(path.split('/')) is None
+
+
+@pytest.mark.parametrize(
+    'data, path, expected',
+    [
+        ('/srv/music/state', 'state/aioslsk.db', True),
+        ('/srv/music/state', 'state/anything', True),
+        ('/srv/music/state', 'state2/a.mp3', False),
+        ('/srv/music', 'a.mp3', False),
+        ('/srv/music', 'remote-shares/1.db', True),
+        ('/srv/music', 'album/lock', False),
+        ('/srv', 'a.mp3', False),
+        ('/srv', 'lock', False),
+        ('/other', 'a.mp3', False),
+        *(('/srv/music', name, True) for name in ('aioslsk.db', 'aioslsk.db-wal', 'aioslsk.db-shm', 'lock')),
+    ],
+)
+def test_the_data_directory(data: str, path: str, expected: bool):
+    for follow in (False, True):
+        exclusions = Exclusions(
+            ExcludeRules(), SharedDirectoryConfig(SHARE), data_directory=Path(data).absolute(), follow=follow
+        )
+
+        assert (exclusions.why(path.split('/')) is not None) is expected
+
+
+def link(path: Path, to: Path) -> None:
+    try:
+        path.symlink_to(to, target_is_directory=True)
+
+    except OSError:
+        if sys.platform != 'win32':
+            raise
+
+        pytest.skip("this user cannot make links")
+
+
+def test_links_and_the_data_directory(tmp_path: Path):
+    """The share and the data directory can be the same place by another path"""
+    data = tmp_path / 'data'
+    (data / 'music').mkdir(parents=True)
+    link(tmp_path / 'share', data / 'music')
+    link(tmp_path / 'state', data)
+    share = SharedDirectoryConfig(tmp_path / 'share')
+
+    inside = Exclusions(ExcludeRules(), share, data_directory=data)
+    assert inside.why_place(data / 'music' / 'a.mp3') is None
+    assert inside.why_place(data / 'aioslsk.db') is not None
+
+    around = Exclusions(ExcludeRules(), SharedDirectoryConfig(tmp_path), data_directory=tmp_path / 'state')
+    assert around.why(['data', 'aioslsk.db']) is not None
+    assert around.why(['state', 'aioslsk.db']) is not None
+
+
 @pytest.mark.skipif(sys.platform == 'win32', reason="a dot does not hide there")
 def test_hidden_files():
     directory = SharedDirectoryConfig(SHARE)

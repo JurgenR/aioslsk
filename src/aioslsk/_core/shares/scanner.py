@@ -73,6 +73,8 @@ class ScanTarget:
     :param exclude: directories inside it that are not shared
     :param others: the other shared directories
     :param incomplete: the directory of the unfinished downloads
+    :param data_directory: where the database is
+    :param install_id: the start of the names of our unfinished downloads
     """
 
     share_id: int
@@ -82,6 +84,8 @@ class ScanTarget:
     follow_symlinks: bool
     others: frozenset[Path]
     incomplete: Path | None
+    data_directory: Path | None = None
+    install_id: str | None = None
 
     @property
     def fingerprint(self) -> str:
@@ -96,6 +100,7 @@ class ScanTarget:
                 self.follow_symlinks,
                 sorted(map(str, self.others)),
                 None if self.incomplete is None else str(self.incomplete),
+                None if self.data_directory is None else str(self.data_directory),
             ]
         )
 
@@ -118,7 +123,14 @@ class ScanTarget:
         """
         internal = [] if self.incomplete is None else [self.incomplete]
         directory = SharedDirectoryConfig(self.path, exclude=self.exclude)
-        return Exclusions(self.rules, directory, internal, follow=follow)
+        return Exclusions(
+            self.rules,
+            directory,
+            internal,
+            data_directory=self.data_directory,
+            install_id=self.install_id,
+            follow=follow,
+        )
 
 
 @dataclass(slots=True)
