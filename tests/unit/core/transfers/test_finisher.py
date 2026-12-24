@@ -408,7 +408,7 @@ class TestRecover:
         record = await s.download(S.QUEUED)
         assert record.data.incomplete_path is not None
         record.data.incomplete_path.rename(s.target)
-        self.write_record(record, target=str(s.target))
+        self.write_record(record, target=str(s.target), source_time=s.target.stat().st_mtime_ns)
 
         await s.finisher.recover()
 

@@ -404,9 +404,9 @@ class TestRead:
         snapshot = s.snapshot(incomplete_path=writer.incomplete_path)
 
         assert await s.storage.held(snapshot) == 5
-        assert await s.storage.read(snapshot, 1, 3) == b'ell'
-        assert await s.storage.read(snapshot, 3, 100) == b'lo'
-        assert await s.storage.read(snapshot, 5, 100) == b''
+        assert (await s.storage.read(snapshot, 1, 3)).data == b'ell'
+        assert (await s.storage.read(snapshot, 3, 100)).data == b'lo'
+        assert (await s.storage.read(snapshot, 5, 100)).data == b''
         await writer.close()
 
     async def test_nothing_there(self, s: Setup):
@@ -423,7 +423,7 @@ class TestRead:
         reads = await asyncio.gather(*(s.storage.read(snapshot, offset, 1) for offset in range(5)))
         await s.storage.discard(snapshot, FakeLog())
 
-        assert b''.join(reads) == b'hello'
+        assert b''.join(read.data for read in reads) == b'hello'
         assert s.storage._turns == {}
 
 

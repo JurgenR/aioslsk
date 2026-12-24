@@ -766,7 +766,7 @@ class TestRecoveryTable:
     async def test_target_reserved_and_the_move_finished(self, s: Setup):
         s.target.parent.mkdir(parents=True, exist_ok=True)
         s.target.write_bytes(DATA)
-        s.log = FakeLog(self.record(target=str(s.target)))
+        s.log = FakeLog(self.record(target=str(s.target), source_time=s.target.stat().st_mtime_ns))
 
         verdict = await s.recover()
 
@@ -775,7 +775,10 @@ class TestRecoveryTable:
     async def test_moved_with_the_file_in_place(self, s: Setup):
         s.target.parent.mkdir(parents=True, exist_ok=True)
         s.target.write_bytes(DATA)
-        s.log = FakeLog(self.record(phase=Phase.MOVED, strategy=Strategy.RENAME, target=str(s.target)))
+        written = s.target.stat().st_mtime_ns
+        s.log = FakeLog(
+            self.record(phase=Phase.MOVED, strategy=Strategy.RENAME, target=str(s.target), source_time=written)
+        )
 
         assert (await s.recover()).kind is RecoveryKind.COMPLETE
 
@@ -789,6 +792,7 @@ class TestRecoveryTable:
                 strategy=Strategy.LINK,
                 target=str(s.target),
                 source_identity=self.own(s.target),
+                source_time=s.target.stat().st_mtime_ns,
             )
         )
 
@@ -1158,6 +1162,92 @@ class TestUndo:
 
             assert s.log.data is not None
             assert (s.target.parent / f'.{INSTALL}-1.tmp').read_bytes() == DATA
+        finally:
+            await s.storage.close()
+
+
+@pytest.mark.parametrize('across_disks', [False, True])
+@pytest.mark.parametrize('strategy', ['placeholder', 'rename', 'overwrite'])
+class TestMovedButNotCommitted:
+    """The file got its name, and a failure came before that was stored"""
+
+    async def moved(self, tmp_path: Path, strategy: str, across_disks: bool) -> Setup:
+        args = {'rename': {'platform': 'win32'}, 'placeholder': {'use_links': False}}.get(strategy, {})
+        s = Setup(tmp_path, WindowsOps() if strategy == 'rename' else FaultyOps(), **args)
+        if across_disks:
+            across(s)
+
+        s.partial()
+        s.ops.fail('fsync_dir', OSError(errno.EIO, 'sync'))
+        with pytest.raises(OSError, match='sync'):
+            await s.finalise(OnExists.OVERWRITE if strategy == 'overwrite' else OnExists.RENAME)
+
+        # The first of two disks still has the partial file
+        assert s.incomplete.exists() is across_disks
+        s.incomplete.unlink(missing_ok=True)
+        assert s.files() == {'track.flac': DATA}
+        return s
+
+    async def test_the_file_is_known_again(self, tmp_path: Path, strategy: str, across_disks: bool):
+        s = await self.moved(tmp_path, strategy, across_disks)
+        try:
+            await s.restart()
+            verdict = await s.recover()
+
+            assert (verdict.kind, verdict.local_path) == (RecoveryKind.COMPLETE, s.target)
+            assert await s.storage.undo_finalise(s.snapshot(), s.log) is False
+            assert s.log.committed == [s.target]
+        finally:
+            await s.storage.close()
+
+    async def test_also_when_the_disk_numbers_its_files_anew(
+        self, tmp_path: Path, strategy: str, across_disks: bool, monkeypatch: pytest.MonkeyPatch
+    ):
+        s = await self.moved(tmp_path, strategy, across_disks)
+        try:
+            monkeypatch.setattr(s.ops, 'identity', lambda path: [99, 99] if path.exists() else None)
+
+            assert (await s.recover()).kind is RecoveryKind.COMPLETE
+        finally:
+            await s.storage.close()
+
+    @pytest.mark.parametrize('same_number', [False, True])
+    async def test_a_file_of_the_same_size_is_not_it(
+        self, tmp_path: Path, strategy: str, across_disks: bool, same_number: bool, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Not even when it got the number of the file that it replaced"""
+        s = await self.moved(tmp_path, strategy, across_disks)
+        try:
+            other = tmp_path / 'other'
+            other.write_bytes(DATA[::-1])
+            written = s.target.stat().st_mtime_ns
+            identity = s.ops.identity(s.target)
+            other.replace(s.target)
+            os.utime(s.target, ns=(written + 10**9, written + 10**9))
+            if same_number:
+                monkeypatch.setattr(s.ops, 'identity', lambda path: identity if path.exists() else None)
+
+            stored = s.log.data
+            assert (await s.recover()).kind is RecoveryKind.FAILED
+            with pytest.raises(OSError, match='is not it'):
+                await s.storage.undo_finalise(s.snapshot(), s.log)
+
+            with pytest.raises(FileNotFoundError):
+                await s.finalise()
+
+            assert (s.log.data, s.log.committed) == (stored, [])
+            await s.storage.discard(s.snapshot(), s.log)
+            assert s.files() == {'track.flac': DATA[::-1]}
+        finally:
+            await s.storage.close()
+
+    async def test_when_nothing_is_left_it_can_go_anywhere(self, tmp_path: Path, strategy: str, across_disks: bool):
+        s = await self.moved(tmp_path, strategy, across_disks)
+        try:
+            s.target.unlink()
+
+            assert await s.storage.undo_finalise(s.snapshot(), s.log) is True
+            assert s.log.data is None
         finally:
             await s.storage.close()
 

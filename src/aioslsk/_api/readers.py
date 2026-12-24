@@ -5,9 +5,9 @@ from __future__ import annotations
 from types import TracebackType
 from typing import Protocol, Self
 
-__all__ = ['CHUNK_SIZE', 'DownloadReader', 'StoredData']
+from .._core.transfers.readers import CHUNK_SIZE
 
-CHUNK_SIZE: int = 64 * 1024
+__all__ = ['CHUNK_SIZE', 'DownloadReader', 'StoredData']
 
 
 class StoredData(Protocol):
@@ -17,7 +17,7 @@ class StoredData(Protocol):
     def size(self) -> int | None: ...
     @property
     def available(self) -> int: ...
-    async def look(self) -> bool: ...
+    async def look(self) -> None: ...
     async def wait_size(self) -> int: ...
     async def read(self, offset: int, size: int) -> bytes: ...
 
@@ -96,8 +96,9 @@ class DownloadReader:
         :raise TransferAbortedError: the download was aborted
         :raise TransferRemovedError: the download was removed
         :raise DownloadRestartedError: the download began again after something
-            was read, or after the size was asked. What was read can be wrong,
-            so begin again with a new reader
+            was read, or after the size was asked, or another file took the
+            place of the finished one. What was read can be wrong, so begin
+            again with a new reader
         :raise ClientStoppedError: the client stopped
         :raise FileNotFoundError: the finished file was moved or deleted
         :raise OSError: the file cannot be read

@@ -377,7 +377,7 @@
     "DownloadStorage.finalise": "async def(self, transfer: 'TransferSnapshot', size: 'int', target: 'Path | None', on_exists: 'OnExists', log: 'FinalisationLog') -> 'Path | None'",
     "DownloadStorage.held": "async def(self, transfer: 'TransferSnapshot') -> 'int'",
     "DownloadStorage.open_partial": "async def(self, transfer: 'TransferSnapshot', size: 'int', *, resume: 'bool') -> 'PartialWriter'",
-    "DownloadStorage.read": "async def(self, transfer: 'TransferSnapshot', offset: 'int', size: 'int') -> 'bytes'",
+    "DownloadStorage.read": "async def(self, transfer: 'TransferSnapshot', offset: 'int', size: 'int') -> 'StoredBytes'",
     "DownloadStorage.recover": "async def(self, transfer: 'TransferSnapshot', size: 'int | None', log: 'FinalisationLog') -> 'Recovery'",
     "DownloadStorage.undo_finalise": "async def(self, transfer: 'TransferSnapshot', log: 'FinalisationLog') -> 'bool'",
     "FileSystemDownloadStorage": "class FileSystemDownloadStorage(object) init(config: 'ConfigView[DownloadConfig]', install_id: 'str', *, ops: 'FileOps | None' = None, platform: 'str | None' = None, use_links: 'bool' = True) -> 'None'",
@@ -389,11 +389,11 @@
     "FileSystemDownloadStorage.held": "async def(self, transfer: 'TransferSnapshot') -> 'int'",
     "FileSystemDownloadStorage.incomplete_directory": "def(self) -> 'Path'",
     "FileSystemDownloadStorage.open_partial": "async def(self, transfer: 'TransferSnapshot', size: 'int', *, resume: 'bool') -> 'PartialWriter'",
-    "FileSystemDownloadStorage.read": "async def(self, transfer: 'TransferSnapshot', offset: 'int', size: 'int') -> 'bytes'",
+    "FileSystemDownloadStorage.read": "async def(self, transfer: 'TransferSnapshot', offset: 'int', size: 'int') -> 'StoredBytes'",
     "FileSystemDownloadStorage.recover": "async def(self, transfer: 'TransferSnapshot', size: 'int | None', log: 'FinalisationLog') -> 'Recovery'",
     "FileSystemDownloadStorage.undo_finalise": "async def(self, transfer: 'TransferSnapshot', log: 'FinalisationLog') -> 'bool'",
     "FinalisationLog": "class FinalisationLog(Protocol) init(*args, **kwargs)",
-    "FinalisationLog.commit": "async def(self, local_path: 'Path | None') -> 'None'",
+    "FinalisationLog.commit": "async def(self, local_path: 'Path | None', version: 'object' = None) -> 'None'",
     "FinalisationLog.data": "property -> str | None",
     "FinalisationLog.store": "async def(self, data: 'str | None') -> 'None'",
     "MemoryDownloadStorage": "class MemoryDownloadStorage(object) init() -> 'None'",
@@ -404,7 +404,7 @@
     "MemoryDownloadStorage.finalise": "async def(self, transfer: 'TransferSnapshot', size: 'int', target: 'Path | None', on_exists: 'OnExists', log: 'FinalisationLog') -> 'Path | None'",
     "MemoryDownloadStorage.held": "async def(self, transfer: 'TransferSnapshot') -> 'int'",
     "MemoryDownloadStorage.open_partial": "async def(self, transfer: 'TransferSnapshot', size: 'int', *, resume: 'bool') -> 'PartialWriter'",
-    "MemoryDownloadStorage.read": "async def(self, transfer: 'TransferSnapshot', offset: 'int', size: 'int') -> 'bytes'",
+    "MemoryDownloadStorage.read": "async def(self, transfer: 'TransferSnapshot', offset: 'int', size: 'int') -> 'StoredBytes'",
     "MemoryDownloadStorage.recover": "async def(self, transfer: 'TransferSnapshot', size: 'int | None', log: 'FinalisationLog') -> 'Recovery'",
     "MemoryDownloadStorage.undo_finalise": "async def(self, transfer: 'TransferSnapshot', log: 'FinalisationLog') -> 'bool'",
     "PartialWriter": "class PartialWriter(Protocol) init(*args, **kwargs)",
@@ -412,6 +412,7 @@
     "PartialWriter.flush": "async def(self) -> 'None'",
     "PartialWriter.write": "async def(self, data: 'bytes') -> 'None'",
     "Recovery": "class Recovery(object) init(kind: 'RecoveryKind', local_path: 'Path | None' = None, message: 'str' = '') -> None",
-    "RecoveryKind": "enum(NOTHING, FINALISE, COMPLETE, FAILED)"
+    "RecoveryKind": "enum(NOTHING, FINALISE, COMPLETE, FAILED)",
+    "StoredBytes": "class StoredBytes(object) init(data: 'bytes', version: 'object' = None) -> None"
   }
 }

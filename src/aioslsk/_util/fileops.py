@@ -44,6 +44,10 @@ def long_path(path: Path) -> str:
     return '\\\\?\\' + absolute
 
 
+def _stamp(info: os.stat_result) -> list[int]:
+    return [info.st_size, info.st_mtime_ns, info.st_ino]
+
+
 class FileOps:
     """The blocking calls, as methods that can be replaced
 
@@ -76,13 +80,16 @@ class FileOps:
         """Open a file that is there, for appending. It is not a link"""
         return os.open(long_path(path), os.O_WRONLY | os.O_APPEND | _OPEN_FLAGS)
 
-    def read_at(self, path: Path, offset: int, size: int) -> bytes:
+    def read_at(self, path: Path, offset: int, size: int) -> tuple[bytes, list[int]]:
         """Read from a file that is not kept open. Fewer bytes than ``size``
         when the file ends
+
+        :return: the bytes, and the :meth:`stamp` of the file that they are of
         """
         with open(long_path(path), 'rb') as file:
+            info = os.fstat(file.fileno())
             file.seek(offset)
-            return file.read(size)
+            return file.read(size), _stamp(info)
 
     def write(self, fd: int, data: bytes | memoryview) -> int:
         return os.write(fd, data)
@@ -155,7 +162,7 @@ class FileOps:
         except FileNotFoundError:
             return None
 
-        return [info.st_size, info.st_mtime_ns, info.st_ino]
+        return _stamp(info)
 
     def identity(self, path: Path) -> list[int] | None:
         """Which file a name is: the device and the number on it. ``None``

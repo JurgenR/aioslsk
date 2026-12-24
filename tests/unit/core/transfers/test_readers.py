@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+import os
 from pathlib import Path
 import threading
 from typing import Any
@@ -16,7 +17,7 @@ from aioslsk._api.readers import DownloadReader
 from aioslsk._core.storage.memory import MemoryDownloadStorage
 from aioslsk._core.transfers.readers import READ_LIMIT, WORTH_WAITING, WORTH_WAKING
 from aioslsk._core.transfers.record import TransferRecord
-from aioslsk._model.enums import TransferFailure, TransferState
+from aioslsk._model.enums import OnExists, TransferFailure, TransferState
 from aioslsk._model.errors import (
     ClientStoppedError,
     DownloadRestartedError,
@@ -25,7 +26,7 @@ from aioslsk._model.errors import (
     TransferFailedError,
     TransferRemovedError,
 )
-from aioslsk._model.storage import PartialWriter
+from aioslsk._model.storage import PartialWriter, StoredBytes
 from aioslsk._model.transfers import FailureInfo
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.tasks import TaskScope
@@ -126,6 +127,12 @@ async def waits(rig: Rig, task: asyncio.Task[Any]) -> None:
     await eventually(lambda: len(rig.transfers.readers) or task.done())
     await let_the_loop_run(50)
     assert not task.done()
+
+
+def forget_what_is_known(record: TransferRecord) -> None:
+    """As after a start of the client"""
+    record.activity.bytes_transferred = 0
+    record.activity.counted = False
 
 
 async def rest(reader: DownloadReader) -> bytes:
@@ -474,7 +481,7 @@ class TestStartedOver:
         reached, release = asyncio.Event(), asyncio.Event()
         read = rig.storage.read  # type: ignore[attr-defined]
 
-        async def held(*args: Any) -> bytes:
+        async def held(*args: Any) -> StoredBytes:
             data = await read(*args)
             reached.set()
             await release.wait()
@@ -630,7 +637,7 @@ class TestFinished:
         read_at = files.ops.read_at
         order: list[str] = []
 
-        def slow(path: Path, offset: int, size: int) -> bytes:
+        def slow(path: Path, offset: int, size: int) -> Any:
             reading.set()
             assert release.wait(10)
             data = read_at(path, offset, size)
@@ -722,7 +729,7 @@ class TestAfterAStart:
         await first.receive(DATA[:1000])
         await first.end(S.PAUSED)
         second = Download(files, first.record)
-        first.record.activity.bytes_transferred = 0
+        forget_what_is_known(first.record)
         before = second.reader()
         assert before.available == 0
 
@@ -737,7 +744,7 @@ class TestAfterAStart:
         await download.begin()
         await download.receive(DATA[:1000])
         await download.end(S.PAUSED)
-        download.record.activity.bytes_transferred = 0
+        forget_what_is_known(download.record)
         reader = download.reader()
         await reader.read()
         download.move(S.QUEUED)
@@ -747,3 +754,188 @@ class TestAfterAStart:
 
         assert await rest(reader) == DATA[1000:]
         await download.end(S.PAUSED)
+
+    async def test_who_leaves_while_the_storage_is_asked(
+        self, files: Rig, scope: TaskScope, monkeypatch: pytest.MonkeyPatch
+    ):
+        download, _, reached, release = await self.asked(files, monkeypatch)
+        reader = download.reader()
+        task = scope.spawn(reader.read(), name='reader')
+        await until_reached(reached, task)
+
+        task.cancel()
+        await asyncio.wait([task])
+        release.set()
+
+        # The answer is not lost with who asked for it
+        await eventually(lambda: download.reader().available == 1000)
+        assert await reader.read() == DATA[:1000]
+
+    @pytest.mark.parametrize('received', [0, 10])
+    async def test_a_restart_while_the_storage_is_asked(
+        self, files: Rig, start: Any, monkeypatch: pytest.MonkeyPatch, received: int
+    ):
+        """The answer is about data that is not there any more"""
+        download, answers, reached, release = await self.asked(files, monkeypatch, S.FAILED)
+        reader = download.reader()
+        task = start(reader.read())
+        await until_reached(reached, task)
+        await files.transfers.controller.restart(download.record)
+        await download.begin()
+        await download.receive(DATA[:received])
+        await download.end(S.PAUSED)
+
+        release.set()
+        await eventually(lambda: answers == [1000])
+        await let_the_loop_run()
+
+        assert reader.available == download.record.activity.bytes_transferred == received
+        if received:
+            assert await task == DATA[:10]
+        else:
+            await waits(files, task)
+            await files.transfers.stop()
+            assert isinstance(await task, ClientStoppedError)
+
+    async def test_a_restart_that_received_nothing_yet(self, files: Rig, start: Any, monkeypatch: pytest.MonkeyPatch):
+        download, answers, reached, release = await self.asked(files, monkeypatch, S.FAILED)
+        task = start(download.reader().read())
+        await until_reached(reached, task)
+        await files.transfers.controller.restart(download.record)
+
+        release.set()
+        await eventually(lambda: answers == [1000])
+        await let_the_loop_run()
+
+        assert download.record.data.partial_size is None
+        assert download.reader().available == 0
+        await files.transfers.stop()
+        assert isinstance(await task, ClientStoppedError)
+
+    async def asked(
+        self, files: Rig, monkeypatch: pytest.MonkeyPatch, state: TransferState = S.PAUSED
+    ) -> tuple[Download, list[int], asyncio.Event, asyncio.Event]:
+        """A download with 1000 bytes on disk that nobody knows of, and a
+        storage that has looked and does not answer before ``release``
+        """
+        download = Download(files, await files.transfers.download('alice', REMOTE))
+        await download.begin()
+        await download.receive(DATA[:1000])
+        await download.end(state, FailureInfo(TransferFailure.FILE_NOT_SHARED) if state is S.FAILED else None)
+        forget_what_is_known(download.record)
+        reached, release = asyncio.Event(), asyncio.Event()
+        answers: list[int] = []
+        held = files.storage.held  # type: ignore[attr-defined]
+
+        async def slow(snapshot: Any) -> int:
+            size: int = await held(snapshot)
+            reached.set()
+            await release.wait()
+            answers.append(size)
+            return size
+
+        monkeypatch.setattr(files.storage, 'held', slow)
+        return download, answers, reached, release
+
+
+class TestAnotherFile:
+    """The finished file is replaced while it is read"""
+
+    @staticmethod
+    async def finished(rig: Rig, username: str, data: bytes) -> Download:
+        download = Download(rig, await rig.transfers.download(username, REMOTE))
+        await download.begin()
+        await download.receive(data)
+        await download.finish()
+        return download
+
+    async def test_another_download_overwrites_it(self, files: Rig):
+        config = replace(files.config.download, on_exists=OnExists.OVERWRITE)
+        files.config = replace(files.config, download=config)
+        alice = await self.finished(files, 'alice', DATA)
+        one, two, unused = alice.reader(), alice.reader(), alice.reader()
+        assert await one.read(1000) == await two.read(1000) == DATA[:1000]
+
+        bob = await self.finished(files, 'bob', DATA[::-1])
+
+        assert bob.record.data.local_path == alice.record.data.local_path
+        for reader in (one, two):
+            with pytest.raises(DownloadRestartedError):
+                await reader.read(1000)
+
+        assert await rest(unused) == await rest(bob.reader()) == DATA[::-1]
+
+    async def test_it_is_overwritten_before_the_first_read_of_it(self, files: Rig):
+        """The reader was given bytes of the partial file only"""
+        config = replace(files.config.download, on_exists=OnExists.OVERWRITE)
+        files.config = replace(files.config, download=config)
+        alice = Download(files, await files.transfers.download('alice', REMOTE))
+        await alice.begin()
+        await alice.receive(DATA)
+        reader = alice.reader()
+        await reader.read(1000)
+        await alice.finish()
+
+        await self.finished(files, 'bob', DATA[::-1])
+
+        with pytest.raises(DownloadRestartedError):
+            await reader.read(1000)
+
+    async def test_it_is_overwritten_before_it_is_complete(self, files: Rig, monkeypatch: pytest.MonkeyPatch):
+        """After it got the name and before that was looked at again"""
+        alice = Download(files, await files.transfers.download('alice', REMOTE))
+        await alice.begin()
+        await alice.receive(DATA)
+        reader = alice.reader()
+        await reader.read(1000)
+
+        def overwritten(name: str) -> None:
+            if name == 'after_link':
+                other = files.root / 'other'
+                other.write_bytes(DATA[::-1])
+                other.replace(files.target)
+
+        monkeypatch.setattr(files.ops, 'checkpoint', overwritten)
+        await alice.finish()
+
+        with pytest.raises(DownloadRestartedError):
+            await reader.read(1000)
+
+    @pytest.mark.parametrize('how', ['replaced', 'written to'])
+    async def test_somebody_else_changes_it(self, files: Rig, how: str):
+        download = await self.finished(files, 'alice', DATA)
+        reader = download.reader()
+        await reader.read(1000)
+
+        if how == 'replaced':
+            other = files.root / 'other'
+            other.write_bytes(DATA[::-1])
+            other.replace(files.target)
+        else:
+            files.target.write_bytes(DATA[::-1])
+            # The clock of a file system can be too coarse to tell the two writes apart
+            later = files.target.stat().st_mtime_ns + 10**9
+            os.utime(files.target, ns=(later, later))
+
+        with pytest.raises(DownloadRestartedError):
+            await reader.read(1000)
+
+        assert await rest(download.reader()) == DATA[::-1]
+
+    @pytest.mark.parametrize('platform', ['linux', 'win32'])
+    @pytest.mark.parametrize('across', [False, True])
+    async def test_the_move_itself_is_no_change(self, files: Rig, platform: str, across: bool):
+        """Also not to another disk, where the file is a copy"""
+        files.storage._finaliser._platform = platform  # type: ignore[attr-defined]
+        if across:
+            files.ops.device = lambda path: 1 if '.incomplete' in str(path) else 2  # type: ignore[method-assign]
+
+        download = Download(files, await files.transfers.download('alice', REMOTE))
+        await download.begin()
+        await download.receive(DATA)
+        reader = download.reader()
+        first = await reader.read(1000)
+
+        await download.finish()
+
+        assert first + await rest(reader) == DATA

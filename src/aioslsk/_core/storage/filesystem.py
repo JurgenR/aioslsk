@@ -25,7 +25,7 @@ from typing import Callable, TypeVar, TypeVarTuple
 from ..._model.config import INCOMPLETE_DIRECTORY, DownloadConfig
 from ..._model.enums import OnExists, TransferState
 from ..._model.paths import sanitize_path_component, split_remote_path
-from ..._model.storage import FinalisationLog, PartialWriter, Recovery
+from ..._model.storage import FinalisationLog, PartialWriter, Recovery, StoredBytes
 from ..._model.transfers import TransferSnapshot
 from ..._model.types import TransferId
 from ..._util.config_view import ConfigView
@@ -386,7 +386,7 @@ class FileSystemDownloadStorage:
         path = transfer.incomplete_path
         return 0 if path is None else await self._io(self._ops.stat_size, path) or 0
 
-    async def read(self, transfer: TransferSnapshot, offset: int, size: int) -> bytes:
+    async def read(self, transfer: TransferSnapshot, offset: int, size: int) -> StoredBytes:
         path = transfer.local_path if transfer.state is TransferState.COMPLETE else transfer.incomplete_path
         if path is None:
             raise FileNotFoundError(errno.ENOENT, f"there is no file of transfer {transfer.id}")
@@ -395,7 +395,8 @@ class FileSystemDownloadStorage:
             if self._read_executor is None:
                 self._read_executor = ThreadPoolExecutor(READ_THREADS, thread_name_prefix='aioslsk-read')
 
-            return await run_uninterruptible(self._read_executor, self._ops.read_at, path, offset, size)
+            data, stamp = await run_uninterruptible(self._read_executor, self._ops.read_at, path, offset, size)
+            return StoredBytes(data, stamp)
 
     # Finishing
 

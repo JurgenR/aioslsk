@@ -129,6 +129,23 @@ class TestFolder:
         destination = rig.transfers.service.snapshot(queued[0]).destination
         assert destination == rig.root / 'downloads' / 'new' / 'Album' / '0.flac'
 
+    async def test_a_folder_that_was_downloaded_before_keeps_its_name(self, rig: Rig):
+        """The next time there is another folder that would like to have it"""
+        await rig.transfers.download_files('alice', ['Music\\Album\\Disc:1\\a.flac'], 1, lambda records: None)
+        await rig.transfers.download_files('bob', ['Music\\Album\\Disc?1\\a.flac'], 1, lambda records: None)
+        queued: list[TransferRecord] = []
+
+        await rig.transfers.download_files(
+            'alice',
+            [f'Music\\Album\\{path}.flac' for path in ('Disc:1\\a', 'Disc:1\\b', 'Disc_1\\a')],
+            1,
+            queued.extend,
+        )
+
+        places = [rig.transfers.service.snapshot(record).destination for record in queued]
+        album = rig.root / 'downloads' / 'Album'
+        assert places == [album / 'Disc_1' / 'a.flac', album / 'Disc_1' / 'b.flac', album / 'Disc_1 (1)' / 'a.flac']
+
     async def test_a_download_that_exists_stays_as_it_is(self, rig: Rig):
         existing = await rig.transfers.download('alice', self.paths(1)[0], filename='mine')
         queued: list[TransferRecord] = []

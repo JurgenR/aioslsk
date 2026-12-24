@@ -121,6 +121,10 @@ class TransferActivity:
     queue: QueueInfo | None = None
     generation: int = 0
     """Goes up when what was received so far is given up, or is replaced"""
+    counted: bool = False
+    """What was received is known, and not only assumed to be nothing"""
+    version: object = None
+    """Of the finished file, as the storage tells it"""
 
 
 @dataclass(slots=True, eq=False)
@@ -284,6 +288,7 @@ def _start_over(record: TransferRecord) -> None:
 
     record.activity.bytes_transferred = 0
     record.activity.generation += 1
+    record.activity.version = None
 
 
 def snapshot_of(record: TransferRecord, destination: Path | None = None) -> TransferSnapshot:

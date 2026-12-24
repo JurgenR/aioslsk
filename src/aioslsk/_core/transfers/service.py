@@ -221,6 +221,16 @@ class TransferService:
         records = (self._entries.get(transfer_id) for transfer_id in tuple(self._by_user.get(username, ())))
         return [record for record in records if record is not None]
 
+    def planned_directories(self, username: str) -> list[tuple[str, str | None, str | None]]:
+        """Where the downloads of a user go: the remote path, the directory
+        that was chosen for it and the one of the layout
+        """
+        return [
+            (data.remote_path, data.directory_override, data.layout_dir)
+            for data in (record.data for record in self._entries.values())
+            if data.username == username and data.direction is TransferDirection.DOWNLOAD
+        ]
+
     def lock(self, record: TransferRecord) -> asyncio.Lock:
         """The lock of a transfer: whoever changes its file, or the state that
         decides what happens to its file, holds it. The first to take it wins
@@ -558,13 +568,31 @@ class TransferService:
         record.data.incomplete_path = incomplete_path
         record.data.partial_size = size
         record.activity.bytes_transferred = received
+        record.activity.counted = True
         self._on_changed(record, False)
 
     def data_replaced(self, record: TransferRecord) -> None:
-        """The file is not the one that was being received"""
+        """The file is not the one that was being received, or was finished"""
         self._require_owned(record)
         record.activity.generation += 1
         self._on_changed(record, False)
+
+    def see_version(self, record: TransferRecord, version: object) -> bool:
+        """Compare the finished file that was read with the one that was put
+        there, or that was read before
+
+        :return: ``False`` when it is another one, which is the one of the
+            transfer from here on
+        """
+        if version is None:
+            return True
+
+        known, record.activity.version = record.activity.version, version
+        if known is None or known == version:
+            return True
+
+        self.data_replaced(record)
+        return False
 
     def set_upload(self, record: TransferRecord, local_path: Path, size: int) -> None:
         """Set the shared file that an upload is of, as it is now. Stored with

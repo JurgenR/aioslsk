@@ -9,7 +9,7 @@ the lock of the transfer, so whoever comes first wins
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -169,7 +169,8 @@ class Transfers:
         """
         self.check_directory(directory)
         base = None if directory is None else self.planner.override(directory)
-        planned = await run_uninterruptible(None, self._plan_folders, remote_paths, depth, base)
+        existing = self.service.planned_directories(username)
+        planned = await run_uninterruptible(None, self._plan_folders, remote_paths, depth, base, existing)
         for start in range(0, len(remote_paths), QUEUE_BATCH):
             batch = remote_paths[start : start + QUEUE_BATCH]
             plans = [planned[_directory_of(path)] for path in batch]
@@ -177,8 +178,21 @@ class Transfers:
             # leaves waits for this batch to know them
             await run_to_completion(self._queue(username, batch, plans, queued))
 
-    def _plan_folders(self, remote_paths: Sequence[str], depth: int, base: str | None) -> dict[str, PlannedDestination]:
-        return self.planner.plan_below(dict.fromkeys(map(_directory_of, remote_paths)), depth, base)
+    def _plan_folders(
+        self,
+        remote_paths: Sequence[str],
+        depth: int,
+        base: str | None,
+        existing: Iterable[tuple[str, str | None, str | None]],
+    ) -> dict[str, PlannedDestination]:
+        # Most files are in a folder with others
+        places = dict.fromkeys((_directory_of(path), override, layout) for path, override, layout in existing)
+        return self.planner.plan_below(
+            dict.fromkeys(map(_directory_of, remote_paths)),
+            depth,
+            base,
+            [(directory, PlannedDestination(layout or '', override)) for directory, override, layout in places],
+        )
 
     async def _queue(
         self,

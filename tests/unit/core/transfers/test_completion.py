@@ -150,7 +150,13 @@ class TestRecoveryStates:
 
     def reserved(self, record: TransferRecord) -> str:
         return FinalisationRecord(
-            Strategy.RENAME, str(record.data.incomplete_path), None, str(self.target), len(DATA), Phase.TARGET_RESERVED
+            Strategy.RENAME,
+            str(record.data.incomplete_path),
+            None,
+            str(self.target),
+            len(DATA),
+            Phase.TARGET_RESERVED,
+            source_time=self.target.stat().st_mtime_ns,
         ).dumps()
 
     async def prepared(self, s: Setup, state: TransferState) -> TransferRecord:
@@ -230,6 +236,7 @@ class TestRecoveryStates:
             len(DATA),
             Phase.MOVED,
             source_identity=[incomplete.stat().st_dev, incomplete.stat().st_ino],
+            source_time=incomplete.stat().st_mtime_ns,
         ).dumps()
 
         await s.finisher.recover()

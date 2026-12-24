@@ -14,8 +14,8 @@ only told that there is more
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine
-from contextlib import suppress
+from collections.abc import Callable, Coroutine, Generator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 import errno
 from typing import Any, Protocol, TypeVar
@@ -34,15 +34,18 @@ from ..._util.clock import Clock
 from .record import ACTIVE, TransferRecord
 from .service import TransferService
 
-__all__ = ['DownloadData', 'Readers']
+__all__ = ['CHUNK_SIZE', 'DownloadData', 'Readers']
 
 T = TypeVar('T')
 
+CHUNK_SIZE: int = 64 * 1024
+"""Bytes that one read gives when nothing else is asked"""
 READ_LIMIT: int = 1024 * 1024
 """Bytes that one read gives at most"""
-WORTH_WAKING: int = 64 * 1024
+WORTH_WAKING: int = CHUNK_SIZE
 """Bytes that a reader of a download that comes in waits for, but not longer
-than the following: a peer sends small pieces
+than the following: a peer sends small pieces. A larger read does not wait for
+more than this
 """
 WORTH_WAITING: float = 0.1
 """Seconds"""
@@ -106,16 +109,44 @@ class Readers:
             if not only_progress or record.available >= waiter.until:
                 _wake(waiter)
 
-    def add(self, record: TransferRecord, until: int) -> _Waiter:
+    @contextmanager
+    def waiter(self, record: TransferRecord, until: int = 0) -> Generator[asyncio.Future[None], None, None]:
+        """What is done once something of the transfer changed, from now on
+
+        :param until: more bytes are a change only when there are this many
+        """
         waiter = _Waiter(until)
         self._waiting.setdefault(record.id, set()).add(waiter)
-        return waiter
+        try:
+            yield waiter.woken
 
-    def discard(self, record: TransferRecord, waiter: _Waiter) -> None:
-        waiters = self._waiting[record.id]
-        waiters.discard(waiter)
-        if not waiters:
-            del self._waiting[record.id]
+        finally:
+            waiters = self._waiting[record.id]
+            waiters.discard(waiter)
+            if not waiters:
+                del self._waiting[record.id]
+
+    async def count(self, record: TransferRecord) -> None:
+        """Ask the storage how much it has, when that is not known: after a
+        start of the client it is not, until the download goes on
+        """
+        if _is_unknown(record):
+            # Also when who asks leaves, so the next one knows it
+            await self.owner.owned('held', self._count(record))
+
+    async def _count(self, record: TransferRecord) -> None:
+        generation, partial_size = record.activity.generation, record.data.partial_size
+        held = await self.storage.held(self.service.snapshot(record))
+        if (
+            partial_size is None
+            or record.removed
+            or record.activity.generation != generation
+            or record.data.partial_size != partial_size
+            or not _is_unknown(record)
+        ):
+            return  # that was of data that is not there any more, or it is known by now
+
+        self.service.set_partial(record, record.data.incomplete_path, partial_size, min(held, partial_size))
 
 
 class DownloadData:
@@ -129,7 +160,6 @@ class DownloadData:
         self._readers: Readers = readers
         self._record: TransferRecord = record
         self._generation: int | None = None
-        self._looked: bool = False
 
     @property
     def size(self) -> int | None:
@@ -139,39 +169,15 @@ class DownloadData:
     def available(self) -> int:
         return self._record.available
 
-    async def look(self) -> bool:
-        """Ask the storage how much it has, when that is not known: after a
-        start of the client it is not, until the download goes on
-
-        :return: whether that told something
-        """
-        record = self._record
-        partial_size = record.data.partial_size
-        if (
-            self._looked
-            or partial_size is None
-            or partial_size != record.data.size
-            or record.available
-            or record.state in ACTIVE
-            or record.state is TransferState.COMPLETE
-        ):
-            return False
-
-        self._looked = True
-        held = await self._run('held', self._readers.storage.held(self._snapshot()))
+    async def look(self) -> None:
+        """Make sure that it is known how much there is"""
+        await self._readers.count(self._record)
         self._check()
-        if record.data.partial_size == partial_size and not record.available and record.state not in ACTIVE:
-            self._readers.service.set_partial(
-                record, record.data.incomplete_path, partial_size, min(held, partial_size)
-            )
-
-        return record.available > 0
 
     async def wait_size(self) -> int:
         """The size of the file, once the peer told it"""
         while True:
-            waiter = self._readers.add(self._record, 0)
-            try:
+            with self._readers.waiter(self._record) as changed:
                 self._check()
                 size = self._record.data.size
                 if size is not None:
@@ -179,10 +185,7 @@ class DownloadData:
                     return size
 
                 self._check_more_comes()
-                await waiter.woken
-
-            finally:
-                self._readers.discard(self._record, waiter)
+                await changed
 
     async def read(self, offset: int, size: int) -> bytes:
         """The bytes from ``offset`` on, at most ``size``. Waits until there is
@@ -195,8 +198,8 @@ class DownloadData:
             # is not missed. At the end of the file it is the last byte that is
             # waited for
             total = self._record.data.size
-            waiter = self._readers.add(self._record, offset + 1 if total is None else min(offset + 1, total))
-            try:
+            until = offset + 1 if total is None else min(offset + 1, total)
+            with self._readers.waiter(self._record, until) as changed:
                 self._check()
                 data = await self._try(offset, min(size, READ_LIMIT))
                 if data is not None:
@@ -204,21 +207,16 @@ class DownloadData:
                     self._generation = self._record.activity.generation
                     return data
 
-                if waiter.woken.done():
+                if changed.done():
                     continue
 
                 self._check_more_comes()
-                await waiter.woken
-
-            finally:
-                self._readers.discard(self._record, waiter)
+                await changed
 
     async def _try(self, offset: int, size: int) -> bytes | None:
         """What can be read now, ``None`` when that is nothing"""
-        record = self._record
-        if not record.available:
-            await self.look()
-
+        record, service = self._record, self._readers.service
+        await self._readers.count(record)
         total = record.data.size
         if total is not None and record.available >= total <= offset:
             return b''
@@ -231,9 +229,9 @@ class DownloadData:
             return None
 
         generation = record.activity.generation
-        snapshot = self._snapshot()
+        snapshot = service.snapshot(record)
         try:
-            data = await self._run(
+            stored = await self._readers.owner.owned(
                 'read', self._readers.storage.read(snapshot, offset, min(size, record.available - offset))
             )
 
@@ -246,10 +244,14 @@ class DownloadData:
         if record.activity.generation != generation:
             return None  # it can be of either
 
-        if not data and self._is_final(snapshot):
-            raise OSError(errno.EIO, f"the file of transfer {record.id} is shorter than what was received")
+        if self._is_final(snapshot):
+            if not service.see_version(record, stored.version):
+                return None  # another file took its place, which can be read from its start
 
-        return data or None
+            if not stored.data:
+                raise OSError(errno.EIO, f"the file of transfer {record.id} is shorter than what was received")
+
+        return stored.data or None
 
     async def _gather(self, offset: int, size: int) -> None:
         """Wait a moment for more than a few bytes while these come in"""
@@ -258,14 +260,9 @@ class DownloadData:
         if record.state is not TransferState.TRANSFERRING or record.available >= enough:
             return
 
-        waiter = self._readers.add(record, enough)
-        try:
-            with suppress(TimeoutError):
-                async with self._readers.clock.timeout(WORTH_WAITING):
-                    await waiter.woken
-
-        finally:
-            self._readers.discard(record, waiter)
+        with self._readers.waiter(record, enough) as changed, suppress(TimeoutError):
+            async with self._readers.clock.timeout(WORTH_WAITING):
+                await changed
 
     def _is_final(self, snapshot: TransferSnapshot) -> bool:
         """The download was complete when it was read and nothing happened to
@@ -274,12 +271,6 @@ class DownloadData:
         return snapshot.state is self._record.state is TransferState.COMPLETE and (
             snapshot.local_path == self._record.data.local_path
         )
-
-    def _snapshot(self) -> TransferSnapshot:
-        return self._readers.service.snapshot(self._record)
-
-    async def _run(self, name: str, operation: Coroutine[Any, Any, T]) -> T:
-        return await self._readers.owner.owned(name, operation)
 
     def _check(self) -> None:
         record = self._record
@@ -306,6 +297,18 @@ class DownloadData:
 
         if record.state is TransferState.COMPLETE and record.data.size is None:
             raise OSError(errno.EINVAL, f"the size of transfer {record.id} is not known")
+
+
+def _is_unknown(record: TransferRecord) -> bool:
+    """There is partial data and nobody has asked how much"""
+    data = record.data
+    return (
+        not record.activity.counted
+        and data.partial_size is not None
+        and data.partial_size == data.size
+        and data.state not in ACTIVE
+        and data.state is not TransferState.COMPLETE
+    )
 
 
 def _wake(waiter: _Waiter) -> None:

@@ -26,6 +26,7 @@ __all__ = [
     'PartialWriter',
     'Recovery',
     'RecoveryKind',
+    'StoredBytes',
 ]
 
 
@@ -52,6 +53,19 @@ class Recovery:
     local_path: Path | None = None
     """Where the file is, for ``COMPLETE``"""
     message: str = ''
+
+
+@dataclass(frozen=True, slots=True)
+class StoredBytes:
+    """What was read of a download
+
+    :param version: of a finished download, which file it was read from. Equal
+        for as long as it is the same file and nobody wrote to it, ``None``
+        when the storage cannot tell or when that never changes
+    """
+
+    data: bytes
+    version: object = None
 
 
 class PartialWriter(Protocol):
@@ -90,9 +104,12 @@ class FinalisationLog(Protocol):
     async def store(self, data: str | None) -> None:
         """Store ``data``, it is on disk when this returns"""
 
-    async def commit(self, local_path: Path | None) -> None:
+    async def commit(self, local_path: Path | None, version: object = None) -> None:
         """Make the transfer complete with ``local_path`` and drop what was
         stored, it is on disk when this returns
+
+        :param version: of the file that was put there, as
+            :meth:`DownloadStorage.read` gives it
 
         A storage calls this once, at the moment the file is where it belongs
         and before it removes what the download leaves behind
@@ -121,7 +138,7 @@ class DownloadStorage(Protocol):
         there are none
         """
 
-    async def read(self, transfer: TransferSnapshot, offset: int, size: int) -> bytes:
+    async def read(self, transfer: TransferSnapshot, offset: int, size: int) -> StoredBytes:
         """Read data of a download, which can be received or finalised at the
         same time
 

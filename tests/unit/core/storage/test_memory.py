@@ -72,8 +72,8 @@ class TestRead:
         data = await storage.read(snapshot(), 1, 3)
         await writer.write(b'world')  # what was given does not hold on to the buffer
 
-        assert data == b'ell'
-        assert await storage.read(snapshot(), 8, 100) == b'ld'
+        assert data.data == b'ell'
+        assert (await storage.read(snapshot(), 8, 100)).data == b'ld'
 
     async def test_nothing_there(self):
         storage = MemoryDownloadStorage()

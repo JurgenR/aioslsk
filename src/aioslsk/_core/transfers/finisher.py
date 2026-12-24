@@ -82,7 +82,7 @@ class _Log:
     async def store(self, data: str | None) -> None:
         await self._service.store_finalisation(self._entry, data)
 
-    async def commit(self, local_path: Path | None) -> None:
+    async def commit(self, local_path: Path | None, version: object = None) -> None:
         try:
             await self._decisions.commit_locked(self._entry, local_path, recovering=self._recovering)
 
@@ -92,6 +92,7 @@ class _Log:
             raise OSError(errno.EIO, f"the completion could not be stored : {exc}") from exc
 
         self.committed = True
+        self._entry.activity.version = version
         if self._replacing:
             self._service.data_replaced(self._entry)
 

@@ -193,8 +193,9 @@ class TransferAbortedError(TransferError):
 
 class DownloadRestartedError(TransferError):
     """The download began again: with ``restart()``, because the size of the
-    file of the user changed, or because what was received is gone. What was
-    read before that can be wrong
+    file of the user changed, or because what was received is gone. Or the
+    finished file is another one now, or was written to. What was read before
+    that can be wrong
     """
 
     def __init__(self, transfer_id: TransferId) -> None:

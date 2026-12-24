@@ -378,6 +378,75 @@ class TestFolderDownloads:
     def test_two_folders_stay_two(self, root: Path, names: list[str], expected: list[str]):
         assert self.folders(root, *names) == expected
 
+    def again(self, root: Path, first: list[str], second: list[str], base: str | None = None) -> list[str]:
+        """The local folders of a second download, after the first"""
+        p = planner(root)
+        existing = list(p.plan_below([f'Music\\Album\\{name}' for name in first], 1, base).items())
+        directories = [f'Music\\Album\\{name}' for name in second]
+        plans = p.plan_below(directories, 1, base, existing)
+        whole = [plans[directory].directory_override or plans[directory].layout_dir for directory in directories]
+        return [place.replace('\\', '/').rpartition('Album/')[2] for place in whole]
+
+    @pytest.mark.parametrize('base', [None, 'new', '/somewhere'])
+    @pytest.mark.parametrize(
+        ('first', 'second', 'expected'),
+        [
+            (['Disc:1'], ['Disc:1', 'Disc_1'], ['Disc_1', 'Disc_1 (1)']),
+            (['Disc:1'], ['Disc_1'], ['Disc_1 (1)']),
+            (['Disc?1', 'Disc:1'], ['Disc:1', 'Disc?1', 'Disc*1'], ['Disc_1 (1)', 'Disc_1', 'Disc_1 (2)']),
+            (['CD1'], ['cd1', 'CD1'], ['cd1 (1)', 'CD1']),
+            (['AC:DC\\Live'], ['AC_DC\\Live', 'AC:DC\\Demo'], ['AC_DC (1)/Live', 'AC_DC/Demo']),
+            (['a', 'b'], ['b', 'a'], ['b', 'a']),
+        ],
+    )
+    def test_a_folder_keeps_its_name(
+        self, root: Path, first: list[str], second: list[str], expected: list[str], base: str | None
+    ):
+        if base == '/somewhere':
+            base = str(root / 'somewhere')
+
+        assert self.again(root, first, second, base) == expected
+
+    def test_a_subfolder_that_is_asked_for_alone_is_somewhere_else(self, root: Path):
+        p = planner(root)
+        existing = list(p.plan_below(['Music\\Album\\CD:1'], 1).items())
+
+        plan = p.plan_below(['Music\\Album\\CD_1'], 2, None, existing)['Music\\Album\\CD_1']
+
+        assert plan == PlannedDestination('CD_1')
+
+    def test_two_folders_with_one_name_that_are_asked_for_apart(self, root: Path):
+        p = planner(root)
+        existing = list(p.plan_below(['Rock\\Live'], 1).items())
+
+        assert p.plan_below(['Jazz\\Live'], 1, None, existing)['Jazz\\Live'] == PlannedDestination('Live (1)')
+        assert p.plan_below(['Jazz\\Live'], 1, 'jazz', existing)['Jazz\\Live'] == PlannedDestination('', 'jazz/Live')
+
+    def test_a_place_that_somebody_chose_says_nothing(self, root: Path):
+        existing = [('Music\\Album\\CD:1', PlannedDestination('Album/CD_1', 'mine'))]
+
+        plan = planner(root).plan_below(['Music\\Album\\CD:1'], 1, None, existing)
+
+        assert plan['Music\\Album\\CD:1'] == PlannedDestination('Album/CD_1')
+
+    @given(
+        names=st.lists(st.text('aA:?. _()1\u00e9', min_size=1, max_size=6), unique=True, min_size=1),
+        data=st.data(),
+    )
+    def test_no_two_get_the_same_one_after_the_other(self, tmp_path_factory, names: list[str], data: st.DataObject):
+        """However the folders are divided over the downloads"""
+        p = planner(tmp_path_factory.getbasetemp())
+        existing: list[tuple[str, PlannedDestination]] = []
+        places: dict[str, str] = {}
+        for _ in range(3):
+            some = data.draw(st.lists(st.sampled_from(names), unique=True))
+            plans = p.plan_below([f'Music\\{name}' for name in some], 1, None, existing)
+            existing.extend(plans.items())
+            for directory, plan in plans.items():
+                assert places.setdefault(directory, plan.layout_dir) == plan.layout_dir
+
+        assert len({place.casefold() for place in places.values()}) == len(places)
+
     def test_long_names_that_are_cut(self, root: Path):
         first, second = self.folders(root, 'x' * 300 + 'a', 'x' * 300 + 'b')
 

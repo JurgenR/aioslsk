@@ -12,7 +12,7 @@ import errno
 from pathlib import Path
 
 from ..._model.enums import OnExists
-from ..._model.storage import FinalisationLog, PartialWriter, Recovery, RecoveryKind
+from ..._model.storage import FinalisationLog, PartialWriter, Recovery, RecoveryKind, StoredBytes
 from ..._model.transfers import TransferSnapshot
 from ..._model.types import TransferId
 
@@ -71,12 +71,12 @@ class MemoryDownloadStorage:
     async def held(self, transfer: TransferSnapshot) -> int:
         return len(self._data.get(transfer.id, b''))
 
-    async def read(self, transfer: TransferSnapshot, offset: int, size: int) -> bytes:
+    async def read(self, transfer: TransferSnapshot, offset: int, size: int) -> StoredBytes:
         data = self._data.get(transfer.id)
         if data is None:
             raise FileNotFoundError(errno.ENOENT, f"the data of transfer {transfer.id} is not in memory any more")
 
-        return bytes(memoryview(data)[offset : offset + size])
+        return StoredBytes(bytes(memoryview(data)[offset : offset + size]))
 
     async def finalise(
         self,
