@@ -31,7 +31,7 @@ from ..._util.tasks import run_to_completion, run_uninterruptible
 from ..._util.fileops import FileOps
 from .finaliser import Finaliser, FinalisationRecord, existing_file
 
-__all__ = ['FileSystemDownloadStorage']
+__all__ = ['FileSystemDownloadStorage', 'partial_name']
 
 logger = logging.getLogger(__name__)
 
@@ -237,14 +237,8 @@ class FileSystemDownloadStorage:
             return transfer.destination.parent / INCOMPLETE_DIRECTORY
 
     def _name(self, transfer: TransferSnapshot) -> str:
-        prefix = f"{self._install_id}-{transfer.id}-"
-        parts = split_remote_path(transfer.remote_path)
-        name = sanitize_path_component(
-            parts[-1] if parts else '',
-            portable=self._config().portable_filenames,
-            reserve=len(prefix.encode('utf-8')),
-        )
-        return prefix + name
+        portable = self._config().portable_filenames
+        return partial_name(self._install_id, transfer.id, transfer.remote_path, portable=portable)
 
     # Partial data
 
@@ -564,6 +558,15 @@ class FileSystemDownloadStorage:
         except OSError as exc:
             # The next start tries again
             logger.warning("cannot remove %s : %s", entry.path, exc)
+
+
+def partial_name(install_id: str, transfer_id: int, remote_path: str, *, portable: bool) -> str:
+    """The name of the partial file of a download"""
+    prefix = f"{install_id}-{transfer_id}-"
+    parts = split_remote_path(remote_path)
+    return prefix + sanitize_path_component(
+        parts[-1] if parts else '', portable=portable, reserve=len(prefix.encode('utf-8'))
+    )
 
 
 def _record_or_none(data: str) -> FinalisationRecord | None:

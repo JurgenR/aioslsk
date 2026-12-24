@@ -260,17 +260,7 @@ class _Walker:
             folders.append(_Folder(parts, remote, path, real, linked, folder.around | {identity}))
             return
 
-        local_folder = os.sep.join(folder.parts)
-        result.files.append(
-            ScannedFile(
-                folder.remote,
-                name,
-                info.st_size,
-                info.st_mtime_ns,
-                local_folder=None if local_folder.replace(os.sep, SEPARATOR) == folder.remote else local_folder,
-                local_name=None if entry.name == name else entry.name,
-            )
-        )
+        result.files.append(scanned_file(folder.parts, folder.remote, entry.name, info))
 
     def _shared_itself(self, real: Path) -> str | None:
         """Why something that a link leads to is not shared, because it is in
@@ -285,6 +275,25 @@ class _Walker:
                 return f"it is in {self._other_roots[identity]}, which is shared itself"
 
         return None
+
+
+def scanned_file(parts: Collection[str], folder: str, name: str, info: os.stat_result) -> ScannedFile:
+    """A file as the index has it
+
+    :param parts: the names of the folders on disk between the share and it
+    :param folder: the same as others see it
+    :param name: the name on disk
+    """
+    local_folder = os.sep.join(parts)
+    remote = remote_name(name)
+    return ScannedFile(
+        folder,
+        remote,
+        info.st_size,
+        info.st_mtime_ns,
+        local_folder=None if local_folder.replace(os.sep, SEPARATOR) == folder else local_folder,
+        local_name=None if name == remote else name,
+    )
 
 
 def name_key(name: str) -> str:

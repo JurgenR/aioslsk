@@ -19,7 +19,7 @@ SETTINGS: str = 'settings.'
 CONFIG: str = 'config.'
 
 INTERNAL: str = "for the library itself"
-NO_CACHE: str = "the client saves by itself, in the database in data_dir"
+NO_CACHE: str = "the client saves by itself, in the database in data_dir. migrate.import_v1_data() takes over the files"
 RAW_MESSAGE: str = "observe the class of the message"
 IN_CONFIG: str = "a part of the configuration"
 

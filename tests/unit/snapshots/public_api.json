@@ -390,7 +390,9 @@
     "sanitize_path_component": "def(name: 'str', *, portable: 'bool' = True, max_bytes: 'int' = 255, reserve: 'int' = 0) -> 'str'"
   },
   "aioslsk.migrate": {
-    "config_from_v1": "def(settings: 'Mapping[str, Any]', *, data_dir: 'StrPath | None' = None) -> 'tuple[Config, tuple[str, ...]]'"
+    "ImportReport": "class ImportReport(object) init(shares: 'int', files: 'int', attributes: 'int', transfers: 'int', resumed: 'int', skipped: 'tuple[str, ...]') -> None",
+    "config_from_v1": "def(settings: 'Mapping[str, Any]', *, data_dir: 'StrPath | None' = None) -> 'tuple[Config, tuple[str, ...]]'",
+    "import_v1_data": "def(config: 'Config', *, shares_cache: 'StrPath | None' = None, transfers_cache: 'StrPath | None' = None, force: 'bool' = False) -> 'ImportReport'"
   },
   "aioslsk.protocol": {
     "DecompressedTooLargeError": "class DecompressedTooLargeError(LimitExceededError) init(limit: 'int') -> 'None'",

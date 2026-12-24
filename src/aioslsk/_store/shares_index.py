@@ -626,6 +626,10 @@ class SharesIndex:
 
         return generation
 
+    async def extractor_version(self) -> str | None:
+        """Which version read the attributes, see :meth:`use_extractor`"""
+        return await self._read(lambda connection: _get_meta(connection, META_EXTRACTOR))
+
     async def use_extractor(self, version: str) -> bool:
         """Say which version reads the attributes. When it is another than the
         last one, all attributes are forgotten. To be called before a scan
@@ -635,7 +639,7 @@ class SharesIndex:
 
         :return: whether it is another version
         """
-        if await self._read(lambda connection: _get_meta(connection, META_EXTRACTOR)) == version:
+        if await self.extractor_version() == version:
             return False
 
         for share in await self.shares():
