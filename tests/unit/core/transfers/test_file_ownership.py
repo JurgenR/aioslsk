@@ -6,7 +6,7 @@ the first, which can still throw it away. So the second does not complete with
 it, whatever the way in which the file got there
 """
 
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 import errno
 
 import pytest
@@ -179,3 +179,129 @@ def test_the_first_begins_while_the_second_searches(two: Two, monkeypatch: pytes
 
     assert searches == 2
     assert two.second.data.local_path == two.downloads / 'track (1).flac'
+
+
+class During:
+    """Does something right after a call of the storage in a thread, while the
+    second transfer looks for its file
+    """
+
+    def __init__(self, two: Two, monkeypatch: pytest.MonkeyPatch, call: str, do: Callable[[], Awaitable[None]]) -> None:
+        self.done = 0
+        self._io, self._call, self._do = two.machine.storage._io, call, do
+        monkeypatch.setattr(two.machine.storage, '_io', self.io)
+
+    async def io(self, fn, *args):  # type: ignore[no-untyped-def]
+        result = await self._io(fn, *args)
+        if fn.__name__ == self._call and not self.done:
+            self.done += 1
+            await self._do()
+
+        return result
+
+
+@pytest.mark.parametrize('operation', ['restart', 'abort', 'remove'])
+def test_the_first_is_thrown_away_after_the_search(two: Two, operation: str, monkeypatch: pytest.MonkeyPatch):
+    """The file that was found is gone when the second would complete with it"""
+    two.cut_short()
+    during = During(two, monkeypatch, '_find_existing', lambda: getattr(two.machine.controller, operation)(two.first))
+
+    two.offer(two.second)
+    two.machine.run(two.machine._settle())
+
+    assert during.done == 1
+    assert two.second.state is S.COMPLETE
+    path = two.second.data.local_path
+    assert path is not None and path.read_bytes() == CONTENT[SECOND]
+    assert two.files() == {path.name: CONTENT[SECOND]}
+    two.check()
+
+
+@pytest.mark.parametrize('operation', ['restart', 'abort', 'remove'])
+def test_the_first_comes_and_goes_during_the_search(two: Two, operation: str, monkeypatch: pytest.MonkeyPatch):
+    """Nothing tells of it before the search and nothing after it"""
+    machine = two.machine
+    storage = machine.storage
+    first = two.first
+    search = storage._find_existing
+    told = storage.unsettled
+    seen: list[object] = []
+
+    async def begin() -> None:
+        machine.ops.fail('fsync_dir', BROKEN)
+        await machine._offer(first, None)
+        assert first.data.finalisation is not None and len(told()) == 1
+
+    async def io(fn, *args):  # type: ignore[no-untyped-def]
+        if fn is not find or args[0].id == first.id or seen:
+            return await original(fn, *args)
+
+        seen.append(None)
+        # The peer of the second goes on with its own ticket, and looks at
+        # what ended
+        ticket = machine.tickets
+        ended, machine.controller.ended = machine.controller.ended, []
+        await begin()
+        found = await original(fn, *args)
+        seen.append(found)
+        await getattr(machine.controller, operation)(first)
+        assert told() == []
+        machine.controller.ended = ended
+        machine.tickets = ticket
+        return found
+
+    def find(*args):  # type: ignore[no-untyped-def]
+        return search(*args)
+
+    original = storage._io
+    monkeypatch.setattr(storage, '_find_existing', find)
+    monkeypatch.setattr(storage, '_io', io)
+
+    two.offer(two.second)
+    machine.run(machine._settle())
+
+    assert len(seen) == 2 and seen[1] is not None, "the search has to find the file of the first"
+    assert two.second.state is S.COMPLETE
+    path = two.second.data.local_path
+    assert path is not None and path.read_bytes() == CONTENT[SECOND]
+    assert two.files() == {path.name: CONTENT[SECOND]}
+    two.check()
+
+
+@pytest.mark.parametrize('operation', ['restart', 'abort', 'remove'])
+def test_the_first_is_thrown_away_before_the_second_completes(
+    two: Two, operation: str, monkeypatch: pytest.MonkeyPatch
+):
+    """The file that the second completes with is not the one of the first"""
+    two.cut_short()
+    kept = two.downloads / 'track (4).flac'
+    kept.write_bytes(CONTENT[SECOND])
+    two.machine.finished[kept] = CONTENT[SECOND]
+    during = During(two, monkeypatch, '_is_there', lambda: getattr(two.machine.controller, operation)(two.first))
+
+    two.offer(two.second)
+    two.machine.run(two.machine._settle())
+
+    assert during.done == 1
+    assert (two.second.state, two.second.data.local_path) == (S.COMPLETE, kept)
+    assert two.files() == {'track (4).flac': CONTENT[SECOND]}
+    two.check()
+
+
+def test_a_file_that_is_deleted_after_the_search(two: Two, monkeypatch: pytest.MonkeyPatch):
+    """By somebody else, so it is received like any other"""
+    other = two.downloads / 'track.flac'
+    other.parent.mkdir(exist_ok=True)
+    other.write_bytes(CONTENT[SECOND])
+
+    async def delete() -> None:
+        other.unlink()
+
+    during = During(two, monkeypatch, '_find_existing', delete)
+
+    two.offer(two.second)
+
+    assert during.done == 1
+    assert (two.second.state, two.second.data.local_path) == (S.COMPLETE, other)
+    assert two.files() == {'track.flac': CONTENT[SECOND]}
+    two.check()

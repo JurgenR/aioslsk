@@ -1083,7 +1083,7 @@ class TestTransfers:
         download = replace(world.config.transfers.download, **changes)
         world.config = replace(world.config, transfers=replace(world.config.transfers, download=download))
 
-    @pytest.mark.parametrize('changed', ['directory', 'name', 'none'])
+    @pytest.mark.parametrize('changed', ['directory', 'name', 'nowhere', 'none'])
     @pytest.mark.parametrize('shares_only', [False, True])
     def test_other_settings_after_a_crash(self, changed: str, shares_only: bool, world: World):
         """The part is where the import that crashed has put it"""
@@ -1096,6 +1096,8 @@ class TestTransfers:
             self.change(world, incomplete_directory=world.root / 'elsewhere')
         elif changed == 'name':
             self.change(world, portable_filenames=not world.config.transfers.download.portable_filenames)
+        elif changed == 'nowhere':
+            self.change(world, directory=None)
 
         report = world.shares(force=True) if shares_only else world.transfers(transfer, force=True)
 
@@ -1103,6 +1105,54 @@ class TestTransfers:
         assert (row.incomplete_path, row.partial_size) == (str(partial), 10)
         assert partial.read_bytes() == b'12345'
         assert (report.resumed, report.skipped) == (1, ())
+
+    @pytest.mark.parametrize('there', [False, True])
+    @pytest.mark.parametrize('noted', [False, True])
+    def test_no_directory_after_a_crash(self, there: bool, noted: bool, world: World):
+        """What cannot be moved now waits for an import that can move it, and
+        the others are taken over
+        """
+        old = world.downloads / 'song.mp3'
+        old.write_bytes(b'12345')
+        transfer = Transfer('alice', REMOTE, 'QUEUED', filesize=10, local_path=old)
+
+        async def no_note(self: Database, key: str, value: str | None) -> None:
+            raise Crash
+
+        if noted:
+            self.stopped(world, transfer, 'replace', moved=False)
+        else:
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(Database, 'set_note', no_note)
+                with pytest.raises(Crash):
+                    world.transfers(transfer)
+
+        if not there:
+            old.unlink()
+
+        with_directory = world.config
+        self.change(world, directory=None, incomplete_directory=None)
+        other = Transfer('bob', 'other', 'QUEUED', filesize=10)
+        report = world.transfers(transfer, other, force=True)
+
+        rows = {row.username: row for row in world.rows()}
+        assert rows.keys() == {'alice', 'bob'}
+        assert (report.transfers, report.resumed, len(report.skipped)) == (1, 0, 1)
+        if there:
+            assert (rows['alice'].incomplete_path, rows['alice'].partial_size) == (str(old), 10)
+            assert 'no directory for unfinished downloads' in report.skipped[0]
+        else:
+            assert (rows['alice'].incomplete_path, rows['alice'].partial_size) == (None, None)
+            assert 'it starts again' in report.skipped[0] and 'is gone' in report.skipped[0]
+
+        world.config = with_directory
+        report = world.transfers(transfer, other, force=True)
+
+        assert report.resumed == there
+        if there:
+            [partial] = (world.downloads / '.incomplete').iterdir()
+            assert partial.read_bytes() == b'12345'
+            assert {row.incomplete_path for row in world.rows()} == {str(partial), None}
 
     @pytest.mark.parametrize('moved', [False, True])
     def test_another_directory_after_a_crash_while_copying(self, moved: bool, world: World):

@@ -8,7 +8,7 @@ license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 keywords = ["soulseek", "p2p", "async"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 3 - Alpha",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",

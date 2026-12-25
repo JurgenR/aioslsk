@@ -288,9 +288,6 @@ class _Import:
         if self._is_shared(source):
             await self._start_again(row, _shared(source))
 
-        elif is_there and self._partial_path(row) is None:
-            return there
-
         else:
             await run_to_completion(self._move_partial(row, source))
 
@@ -401,13 +398,22 @@ class _Import:
     async def _move_partial(self, row: StoredTransfer, source: Path) -> None:
         """Move the part and store its new place, which nobody may interrupt.
         What is going to happen is noted before, see :meth:`_settle_move`
+
+        Without a directory to move it to the row keeps it where it is, so an
+        import that is done again with one still moves it
         """
         target = self._partial_path(row)
-        assert target is not None
         try:
             size = self._ops.file_size(source)
             if size is None:
                 await self._start_again(row, f"{source} is gone")
+                return
+
+            if target is None:
+                self._skipped.append(
+                    f"download of {row.remote_path!r} : there is no directory for unfinished downloads, {source} "
+                    "stays there until the import is done again with one"
+                )
                 return
 
             move = _Move(row.id, str(source), str(target), size)

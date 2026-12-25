@@ -487,6 +487,61 @@ class TestSlowPeer:
             assert done == [size == 100]
             await conn.close()
 
+    @pytest.mark.parametrize('ends', ['sent', 'not valid', 'cancelled', 'failed', 'closed'])
+    async def test_what_comes_while_it_is_obfuscated_goes_after_it(
+        self, clock: ManualClock, monkeypatch: pytest.MonkeyPatch, ends: str
+    ):
+        """And it is sent also when the large one is not"""
+        encode, busy, go_on = obfuscation.encode, threading.Event(), threading.Event()
+
+        def slow(data: bytes) -> bytes:
+            if data is self.DATA:
+                busy.set()
+                assert go_on.wait(10)
+                if ends == 'failed':
+                    raise MemoryError
+
+            return encode(data)
+
+        monkeypatch.setattr(obfuscation, 'encode', slow)
+        small = [PeerPlaceInQueueRequest.Request(name) for name in ('one', 'two', 'three')]
+        async with socket_pair() as (a, b):
+            conn, peer = connection(a, clock, obfuscated=True), connection(b, clock, obfuscated=True)
+            sending = asyncio.ensure_future(conn.send_serialized(self.DATA, valid=lambda: ends != 'not valid'))
+            await eventually(busy.is_set)
+            conn.send_nowait(small[0])
+            other = asyncio.ensure_future(conn.send(small[1]))
+            await let_the_loop_run()
+            assert conn.buffered > 0 and conn._writer.transport.get_write_buffer_size() == 0
+            assert not other.done()
+            if ends == 'cancelled':
+                sending.cancel()
+            elif ends == 'closed':
+                conn.abort()
+
+            go_on.set()
+            if ends == 'closed':
+                for task in (sending, other):
+                    with pytest.raises(ConnectionLost):
+                        await task
+
+                assert await peer.receive() is None
+                assert conn.buffered == 0
+
+            else:
+                received = [await peer.receive()] if ends == 'sent' else []
+                assert [message.serialize() for message in received if message] == [self.DATA] * len(received)
+                conn.send_nowait(small[2])
+                assert [await peer.receive() for _ in small] == small
+                outcome, _ = await asyncio.gather(sending, other, return_exceptions=True)
+                if ends in ('sent', 'not valid'):
+                    assert outcome is (ends == 'sent')
+                else:
+                    assert isinstance(outcome, asyncio.CancelledError if ends == 'cancelled' else MemoryError)
+
+            await conn.close()
+            await peer.close()
+
     async def test_it_is_given_up_when_nothing_is_taken(self, clock: ManualClock):
         async with socket_pair() as (a, _):
             conn = connection(a, clock, read_timeout=60)

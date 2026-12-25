@@ -150,6 +150,8 @@ class MessageConnection:
         self._written: int = 0
         self._unsent: int = 0
         """Bytes of the large message that the transport does not have yet"""
+        self._preparing: bool = False
+        """The large message has its turn, and nothing of it is written yet"""
         self._held: list[bytes] = []
         """What was written while a large message is sent, it goes after it"""
         self._large: asyncio.Lock = asyncio.Lock()
@@ -278,20 +280,17 @@ class MessageConnection:
         """
         async with self._large:
             self._require_open()
-            if self.obfuscated:
-                if len(data) > OBFUSCATED_AT_ONCE:
-                    data = await run_uninterruptible(None, obfuscation.encode, data)
-                    self._require_open()
-                else:
-                    data = obfuscation.encode(data)
-
-            if not valid():
-                return False
-
-            self._unsent = len(data)
-            self._written += len(data)
-            self._touch()
+            self._preparing = True
             try:
+                if self.obfuscated:
+                    data = await self._obfuscate(data)
+
+                if not valid():
+                    return False
+
+                self._unsent = len(data)
+                self._written += len(data)
+                self._touch()
                 for start in range(0, len(data), PIECE_SIZE):
                     piece = data[start : start + PIECE_SIZE]
                     self._put(piece)
@@ -299,6 +298,7 @@ class MessageConnection:
                     await self._drain(self._read_timeout)
 
             finally:
+                self._preparing = False
                 if self._unsent:
                     # Nothing can come after half a message
                     self._unsent = 0
@@ -313,6 +313,12 @@ class MessageConnection:
 
             self._touch()
             return True
+
+    async def _obfuscate(self, data: bytes) -> bytes:
+        if len(data) > OBFUSCATED_AT_ONCE:
+            return await run_uninterruptible(None, obfuscation.encode, data)
+
+        return obfuscation.encode(data)
 
     async def _drain(self, timeout: float) -> None:
         """Wait until the buffer is as good as empty, for as long as the peer
@@ -368,7 +374,7 @@ class MessageConnection:
 
     def _write(self, data: bytes) -> None:
         self._require_open()
-        if self._unsent or self._held:
+        if self._preparing or self._unsent or self._held:
             self._held.append(data)
 
         else:
