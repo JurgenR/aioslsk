@@ -17,6 +17,7 @@ Coming from version 1? :doc:`./MIGRATING` has what changed and what to do about 
    ./USAGE
    ./SETTINGS
    ./MIGRATING
+   ./CHANGES
    ./API
    ./MESSAGES
    ./SOULSEEK

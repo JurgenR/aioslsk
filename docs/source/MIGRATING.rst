@@ -3,7 +3,8 @@ Migrating from version 1
 ========================
 
 Version 2 is a new implementation with another API, code for version 1 does not run on it. This
-page has what changed, what to do and what replaces every name
+page has what changed, what to do and what replaces every name. To stay with version 1, depend on
+``aioslsk<2``
 
 .. contents::
    :local:
@@ -247,7 +248,8 @@ The report tells what was left out. To know:
 
 * **An import that was stopped** is done again with ``--force``, or ``force=True``. It goes on with
   what is missing, also when the settings for downloads were changed meanwhile. Do this before the
-  client is started, a download that was being moved may start from 0 otherwise
+  client is started, a download that was being moved may start from 0 otherwise. Without a directory
+  for downloads in the settings a part that was not moved yet stays where it is, the report tells so
 * **A part of a shared directory that cannot be read** is told in the report. The client looks at that
   directory again when it starts, whatever ``scan_on_start`` says
 * ``--force`` is also needed when there is something in ``data_dir`` already. What is there stays as

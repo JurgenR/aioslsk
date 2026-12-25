@@ -459,13 +459,12 @@ class FileSystemDownloadStorage:
     async def adopt_existing(self, transfer: TransferSnapshot, size: int, target: Path, log: FinalisationLog) -> bool:
         # Taken before the commit, which drops what is stored
         record = None if log.data is None else _record_or_none(log.data)
-        others: list[str] = []
+        others = self._unsettled_others(transfer)
         try:
             while True:
                 found = await self._io(self._find_existing, transfer, record, others, self._free_to_use(target), size)
-                # Asked after the search: whoever has put a file there has
-                # told so before
-                unsettled = [data for transfer_id, data in self.unsettled() if transfer_id != transfer.id]
+                # Whoever has put a file there has told so before
+                unsettled = self._unsettled_others(transfer)
                 if found is None or unsettled == others:
                     break
 
@@ -479,8 +478,10 @@ class FileSystemDownloadStorage:
         if found is None:
             return False
 
-        await run_to_completion(self._adopt(transfer, record, *found, log))
-        return True
+        return await run_to_completion(self._adopt(transfer, record, *found, log))
+
+    def _unsettled_others(self, transfer: TransferSnapshot) -> list[str]:
+        return [data for transfer_id, data in self.unsettled() if transfer_id != transfer.id]
 
     async def _adopt(
         self,
@@ -489,10 +490,28 @@ class FileSystemDownloadStorage:
         found: Path,
         version: list[int],
         log: FinalisationLog,
-    ) -> None:
+    ) -> bool:
+        """
+        :return: whether the file was still there. One that a download began
+            and threw away during the search is gone, and nothing tells of it
+            any more. One that is there now is nobody's who can remove it: a
+            download is settled only after its file was removed
+        """
         async with self._turns.take(transfer.id):
+            if not await self._io(self._is_there, found, version):
+                return False
+
             await log.commit(found, version)
             await self._io(self._remove_unused, transfer, record)
+            return True
+
+    def _is_there(self, path: Path, version: list[int]) -> bool:
+        try:
+            return self._ops.stamp(path) == version
+
+        except OSError:
+            logger.warning("cannot look at %s", path, exc_info=True)
+            return False
 
     def _find_existing(
         self,
