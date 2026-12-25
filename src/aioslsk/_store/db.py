@@ -277,6 +277,28 @@ class Database:
         except sqlite3.Error as exc:
             raise store_error(exc) from exc
 
+    async def note(self, key: str) -> str | None:
+        """What :meth:`set_note` stored"""
+
+        def read(connection: sqlite3.Connection) -> str | None:
+            row = connection.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+            return None if row is None else str(row[0])
+
+        return await self.write(read)
+
+    async def set_note(self, key: str, value: str | None) -> None:
+        """Remember something that is not a row of a table, ``None`` forgets
+        it. It is on disk when this returns
+        """
+
+        def write(connection: sqlite3.Connection) -> None:
+            if value is None:
+                connection.execute("DELETE FROM meta WHERE key = ?", (key,))
+            else:
+                connection.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
+
+        await self.write(write, durable=True)
+
     async def read_search(self, fn: Callable[[sqlite3.Connection], T]) -> T:
         """Run ``fn`` on the connection of the search reader"""
         return await self._read(self._search, fn)

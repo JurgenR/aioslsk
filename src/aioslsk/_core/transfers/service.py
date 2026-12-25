@@ -197,6 +197,10 @@ class TransferService:
         hold a reason to follow the user, and the ones that a change of the
         status of the user is about
         """
+        self._finalising: set[TransferId] = set()
+        """The transfers that had something stored to finish them, not all of
+        them have it still
+        """
         self._creating: dict[TransferKey, asyncio.Future[TransferRecord]] = {}
         self._on_changed: Callable[[TransferRecord, bool], None] = lambda record, only_progress: None
 
@@ -220,6 +224,18 @@ class TransferService:
         """The transfers with a user that are not over"""
         records = (self._entries.get(transfer_id) for transfer_id in tuple(self._by_user.get(username, ())))
         return [record for record in records if record is not None]
+
+    def unsettled(self) -> list[tuple[TransferId, str]]:
+        """What a storage keeps of the finalisations that are not settled"""
+        found: list[tuple[TransferId, str]] = []
+        for transfer_id in sorted(self._finalising):
+            record = self._entries.get(transfer_id)
+            if record is None or record.data.finalisation is None:
+                self._finalising.discard(transfer_id)
+            else:
+                found.append((transfer_id, record.data.finalisation))
+
+        return found
 
     def planned_directories(self, username: str) -> list[tuple[str, str | None, str | None]]:
         """Where the downloads of a user go: the remote path, the directory
@@ -270,6 +286,8 @@ class TransferService:
         for row in rows:
             record = from_stored(row)
             self._register(record)
+            if row.finalisation is not None:
+                self._finalising.add(record.id)
 
             if record.state in ACTIVE:
                 self.move(record, TransferState.QUEUED, publish=False)
@@ -674,6 +692,9 @@ class TransferService:
         """
         self._require_owned(record)
         record.data.finalisation = data
+        if data is not None:
+            self._finalising.add(record.id)
+
         await self._store.write_through(to_stored(record.data))
 
     async def complete_download(

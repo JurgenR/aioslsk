@@ -23,6 +23,7 @@ from ..._model.errors import StoreError, UnsafeDownloadPathError
 from ..._model.storage import DownloadStorage, RecoveryKind
 from ..._model.transfers import FailureInfo
 from ..._util.config_view import ConfigView
+from ..storage.filesystem import FileSystemDownloadStorage
 from .destination import DestinationPlanner
 from .record import TransferRecord
 from .service import StaleTransferError, TransferService
@@ -117,6 +118,8 @@ class StorageFinisher:
         self._storage: DownloadStorage = storage
         self._planner: DestinationPlanner = planner
         self._config: ConfigView[DownloadConfig] = config
+        if isinstance(storage, FileSystemDownloadStorage):
+            storage.unsettled = service.unsettled
 
     # Completing
 

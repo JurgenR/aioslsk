@@ -5,12 +5,15 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
+import errno
+import os
 from pathlib import Path
 
 import pytest
 import pytest_asyncio
 
 from aioslsk import ShareStatus
+from aioslsk._core.shares import walk
 from aioslsk._model.config import SharedDirectoryConfig, SharesConfig
 from aioslsk._model.enums import TransferState
 from aioslsk._store.shares_index import SharesIndex
@@ -156,3 +159,33 @@ async def test_a_share_that_was_not_finished_is_scanned(world: World, monkeypatc
 
     await eventually(lambda: carol.shares.stats().files == 2)
     assert carol.shares.directories[0].alias == '@@abcde'
+
+
+async def test_a_share_with_a_folder_that_could_not_be_read(world: World, monkeypatch: pytest.MonkeyPatch):
+    """The client finds what is in it, also when it does not scan at the start"""
+    music = world.root / 'music'
+    for name in ('a', 'b'):
+        (music / name).mkdir(parents=True)
+        (music / name / name).write_bytes(b'x')
+
+    shares = SharesConfig((SharedDirectoryConfig(music),), scan_on_start=False)
+    config = replace(world.config('carol'), shares=shares)
+    cache = write_shares(world.root / 'shares_index', SharedDirectory(music, 'abcde', {'a/a': [], 'b/b': []}))
+    read = walk._read
+
+    def denied(path: Path) -> list[os.DirEntry[str]]:
+        if path.name == 'b':
+            raise PermissionError(errno.EACCES, 'denied')
+
+        return read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(walk, '_read', denied)
+        report = await asyncio.to_thread(import_v1_data, config, shares_cache=cache)
+
+    assert report.files == 1
+    carol = StrictClient(config)
+    world.clients.append(carol)
+    await carol.start()
+
+    await eventually(lambda: carol.shares.stats().files == 2)

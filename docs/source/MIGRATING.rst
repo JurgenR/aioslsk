@@ -22,7 +22,9 @@ What changed and why
 * The settings are the only source for friends, blocked users, interests, the wishlist, shared
   directories and rooms to join. The methods that change those change the settings
 * Transfers and the index of the shared files are in one SQLite database, in ``data_dir``. There are
-  no caches to choose, and nothing is lost when the program crashes
+  no caches to choose. A download that is complete is stored as complete before you are told, and
+  after a crash a download goes on with the bytes that reached the disk. A change of the last
+  moment before a crash, such as a pause, can be lost
 * A transfer is a handle with methods: ``await transfer.pause()``. What it is now is a value that
   does not change, ``transfer.snapshot()``. There are 7 states in place of 11
 * Unfinished downloads are in a directory of their own, and a file can be read while it is downloaded
@@ -220,10 +222,18 @@ What is imported:
 * The files of the shared directories that are in the settings, with their audio attributes. A file
   that changed since version 1 looked at it is read again at the next scan
 * The names that others see. Version 1 used names like ``@@abcde``, and others have files with that
-  name in their queue. A directory keeps that name unless it has an ``alias`` in the settings, so give
-  it an ``alias`` to choose another
-* All transfers with their state. Unfinished downloads go on with what they have, and uploads that
-  waited still wait
+  name in their queue. A directory keeps that name when it has no ``alias`` in the settings and no
+  other directory has the name. A directory that is in another shared directory is seen as a part of
+  that one, unless it has an ``alias``. The report names every directory that gets another name, with
+  the ``alias`` that keeps the old one
+* All transfers with their state. Uploads that waited still wait. Of the downloads:
+
+  * one that is complete stays complete, its file stays where it is
+  * an unfinished one goes on with the part that it has, which is moved. ``resumed`` in the report
+    counts these
+  * an unfinished one without a part that can be used starts from 0. That is so when the part is
+    gone, does not fit the size of the file, or belongs to more than one download. The report tells
+    which, and the part is left where it is
 
 What is not:
 
@@ -236,8 +246,10 @@ What is not:
 The report tells what was left out. To know:
 
 * **An import that was stopped** is done again with ``--force``, or ``force=True``. It goes on with
-  what is missing. Do this before the client is started, a download that was being moved may start
-  from 0 otherwise
+  what is missing, also when the settings for downloads were changed meanwhile. Do this before the
+  client is started, a download that was being moved may start from 0 otherwise
+* **A part of a shared directory that cannot be read** is told in the report. The client looks at that
+  directory again when it starts, whatever ``scan_on_start`` says
 * ``--force`` is also needed when there is something in ``data_dir`` already. What is there stays as
   it is
 * The import needs about 1 KB of memory for every shared file
