@@ -27,7 +27,13 @@ from pathlib import Path
 import threading
 from typing import Any, TypeVar
 
-from ..._model.config import ExcludeRules, SharedDirectoryConfig
+from ..._model.config import (
+    DownloadConfig,
+    ExcludeRules,
+    SharedDirectoryConfig,
+    SharesConfig,
+    incomplete_directory,
+)
 from ..._model.enums import ShareStatus
 from ..._model.events import Event, ScanFinished, ScanProgressed, ScanStarted
 from ..._model.hooks import AttributeExtractor
@@ -41,7 +47,7 @@ from .layout import SEPARATOR, local_path, remote_name
 from .metadata import encode_attributes
 from .walk import WalkedFolder, is_unmounted, mount_of, name_key, walk
 
-__all__ = ['STORE_FILES', 'ScanTarget', 'Scanner']
+__all__ = ['STORE_FILES', 'ScanTarget', 'Scanner', 'scan_target']
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +137,36 @@ class ScanTarget:
             install_id=self.install_id,
             follow=follow,
         )
+
+
+def scan_target(
+    share_id: int,
+    directory: SharedDirectoryConfig,
+    paths: Iterable[Path],
+    config: SharesConfig,
+    downloads: DownloadConfig,
+    index: SharesIndex,
+) -> ScanTarget:
+    """How a shared directory is scanned with a configuration
+
+    :param paths: all shared directories
+    """
+    path = Path(directory.path)
+    # A link can lead to any of the others
+    others = frozenset(
+        other for other in paths if other != path and (config.follow_symlinks or other.is_relative_to(path))
+    )
+    return ScanTarget(
+        share_id,
+        path,
+        tuple(Path(excluded) for excluded in directory.exclude),
+        config.exclude,
+        config.follow_symlinks,
+        others,
+        incomplete_directory(downloads),
+        index.data_directory,
+        index.install_id,
+    )
 
 
 @dataclass(slots=True)

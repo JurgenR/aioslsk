@@ -335,6 +335,14 @@ class SharesIndex:
 
         await self._write(store)
 
+    async def forget_rules(self, share_id: int) -> None:
+        """A share was not scanned with any rules yet, its files are known"""
+
+        def store(connection: sqlite3.Connection) -> None:
+            connection.execute("UPDATE shares SET scanned_with = NULL WHERE id = ?", (share_id,))
+
+        await self._write(store)
+
     async def mount(self, share_id: int) -> str | None:
         """Where the disk was mounted that the files of a share were found on"""
 
@@ -365,14 +373,15 @@ class SharesIndex:
 
         await self._write(store)
 
-    async def add_share(self, path: str) -> int:
+    async def add_share(self, path: str, rules: str | None = None) -> int:
         """Add a share, or find the one that exists with this path
 
+        :param rules: what a new one is said to be scanned with
         :return: its id, which is never given to another share
         """
 
         def add(connection: sqlite3.Connection) -> int:
-            connection.execute("INSERT OR IGNORE INTO shares (path) VALUES (?)", (path,))
+            connection.execute("INSERT OR IGNORE INTO shares (path, scanned_with) VALUES (?, ?)", (path, rules))
             return int(connection.execute("SELECT id FROM shares WHERE path = ?", (path,)).fetchone()[0])
 
         return await self._write(add)
@@ -633,6 +642,10 @@ class SharesIndex:
 
         return generation
 
+    async def extractor_version(self) -> str | None:
+        """Which version read the attributes, see :meth:`use_extractor`"""
+        return await self._read(lambda connection: _get_meta(connection, META_EXTRACTOR))
+
     async def use_extractor(self, version: str) -> bool:
         """Say which version reads the attributes. When it is another than the
         last one, all attributes are forgotten. To be called before a scan
@@ -642,7 +655,7 @@ class SharesIndex:
 
         :return: whether it is another version
         """
-        if await self._read(lambda connection: _get_meta(connection, META_EXTRACTOR)) == version:
+        if await self.extractor_version() == version:
             return False
 
         for share in await self.shares():
