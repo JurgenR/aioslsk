@@ -5,7 +5,6 @@
 
 import os
 import sys
-sys.path.insert(0, os.path.abspath('../../src/aioslsk'))
 sys.path.insert(0, os.path.abspath('../../src/'))
 sys.path.insert(0, os.path.abspath('_exts/'))
 
@@ -22,9 +21,9 @@ author = 'Jurgen'
 extensions = [
     'sphinx_rtd_theme',
     'sphinx.ext.autodoc',
-    'sphinxcontrib.autodoc_pydantic',
     'sphinx.ext.intersphinx',
-    'message_generator'
+    'message_generator',
+    'reference',
 ]
 
 templates_path = ['_templates']
@@ -47,13 +46,11 @@ autodoc_default_options = {
     'undoc-members': True
 }
 autodoc_mock_imports = [
-    'aiofiles',
     'async_upnp_client',
     'mutagen'
 ]
 
-autodoc_pydantic_model_show_json = False
-autodoc_pydantic_settings_show_json = False
-
-# Intersphinx mapping
-intersphinx_mapping = {'python': ('https://docs.python.org/3.12', None)}
+# Intersphinx mapping, a build that has to work without a network sets DOCS_OFFLINE
+intersphinx_mapping = {}
+if 'DOCS_OFFLINE' not in os.environ:
+    intersphinx_mapping['python'] = ('https://docs.python.org/3.12', None)

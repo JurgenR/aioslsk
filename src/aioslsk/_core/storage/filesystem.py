@@ -9,7 +9,7 @@ path until the download is whole: then :mod:`.finaliser` puts it there
 
 from __future__ import annotations
 
-from collections.abc import Collection, Set
+from collections.abc import Collection, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
 import errno
 import logging
@@ -29,7 +29,7 @@ from ..._util.config_view import ConfigView
 from ..._util.turns import Turns
 from ..._util.tasks import run_to_completion, run_uninterruptible
 from ..._util.fileops import FileOps
-from .finaliser import Finaliser, FinalisationRecord, existing_file
+from .finaliser import Finaliser, FinalisationRecord, Phase, existing_file
 
 __all__ = ['FileSystemDownloadStorage', 'partial_name']
 
@@ -170,6 +170,11 @@ class FileSystemDownloadStorage:
         self._config: ConfigView[DownloadConfig] = config
         self._install_id: str = install_id
         self._ops: FileOps = ops if ops is not None else FileOps()
+        self.unsettled: Callable[[], Sequence[tuple[TransferId, str]]] = tuple
+        """Set by the transfers: what this storage has stored of the
+        finalisations that are not settled, with the transfer of each. Their
+        files can still be thrown away
+        """
         self._executor: ThreadPoolExecutor | None = None
         self._read_executor: ThreadPoolExecutor | None = None
         self._writers: dict[int, _Writer] = {}
@@ -454,8 +459,17 @@ class FileSystemDownloadStorage:
     async def adopt_existing(self, transfer: TransferSnapshot, size: int, target: Path, log: FinalisationLog) -> bool:
         # Taken before the commit, which drops what is stored
         record = None if log.data is None else _record_or_none(log.data)
+        others: list[str] = []
         try:
-            found = await self._io(self._find_existing, transfer, record, self._free_to_use(target), size)
+            while True:
+                found = await self._io(self._find_existing, transfer, record, others, self._free_to_use(target), size)
+                # Asked after the search: whoever has put a file there has
+                # told so before
+                unsettled = [data for transfer_id, data in self.unsettled() if transfer_id != transfer.id]
+                if found is None or unsettled == others:
+                    break
+
+                others = unsettled
 
         except OSError:
             # Not a reason to do without the file: it is received like any other
@@ -481,16 +495,29 @@ class FileSystemDownloadStorage:
             await self._io(self._remove_unused, transfer, record)
 
     def _find_existing(
-        self, transfer: TransferSnapshot, record: FinalisationRecord | None, target: Path, size: int
+        self,
+        transfer: TransferSnapshot,
+        record: FinalisationRecord | None,
+        others: Collection[str],
+        target: Path,
+        size: int,
     ) -> tuple[Path, list[int]] | None:
         """A file that stays when what the download has is removed, and its
         version
+
+        :param others: what is stored for other downloads that are not
+            settled. The file that one of them may have put in its place is
+            removed when that download is thrown away
         """
         paths = [transfer.incomplete_path]
         own: list[list[int] | None] = []
         if record is not None:
             paths.append(Path(record.staging) if record.staging is not None else None)
             own.append(record.target_identity)
+
+        for other in filter(None, map(_record_or_none, others)):
+            if other.phase in (Phase.TARGET_RESERVED, Phase.MOVED) and other.target is not None:
+                paths.append(Path(other.target))
 
         own.extend(self._ops.identity(path) for path in paths if path is not None)
         found = existing_file(self._ops, target, size, [identity for identity in own if identity is not None])

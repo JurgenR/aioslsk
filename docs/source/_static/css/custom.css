@@ -1,3 +1,14 @@
 .wy-table-responsive table td {
     white-space: normal;
 }
+
+/* Long names of code may break anywhere */
+.wy-table-responsive table.names {
+    table-layout: fixed;
+    width: 100%;
+}
+
+.wy-table-responsive table.names td code {
+    overflow-wrap: anywhere;
+    white-space: normal;
+}

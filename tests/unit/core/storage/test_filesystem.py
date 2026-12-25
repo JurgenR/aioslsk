@@ -17,6 +17,7 @@ from aioslsk._core.transfers.record import snapshot_of
 from aioslsk._core.storage.filesystem import FileSystemDownloadStorage
 from aioslsk._core.storage.finaliser import FinalisationRecord, Phase, Strategy
 from aioslsk._model.config import DownloadConfig
+from aioslsk._model.types import TransferId
 from aioslsk._util.config_view import ConfigView
 from tests.unit.core.transfers.helpers import FakeLog, FaultyOps, make_record
 from tests.waiting import let_the_loop_run
@@ -821,6 +822,22 @@ class TestAdoptExisting:
 
         assert sorted(path.name for path in folder.iterdir()) == ['.incomplete', 'track.flac']
         assert list((folder / '.incomplete').iterdir()) == []
+
+    @pytest.mark.parametrize(('owner', 'phase', 'found'), [
+        (1, Phase.TARGET_RESERVED, 'track.flac'),
+        (2, Phase.TARGET_RESERVED, None),
+        (2, Phase.MOVED, None),
+        (2, Phase.STAGED, 'track.flac'),
+    ])
+    async def test_a_file_that_a_download_is_not_done_with(
+        self, s: Setup, owner: int, phase: Phase, found: str | None
+    ):
+        """It is the file of that one, which can still throw it away"""
+        target = s.root / 'downloads' / 'track.flac'
+        data = FinalisationRecord(Strategy.LINK, 'x', None, str(target), 5, phase).dumps()
+        s.storage.unsettled = lambda: [(TransferId(owner), data), (TransferId(9), 'of another version')]
+
+        assert await self.find(s, {'track.flac': 5}) == found
 
 
 class TestAFileWithTwoNames:

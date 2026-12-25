@@ -9,12 +9,10 @@ To use:
 2. Run ``uv run python -m tools.debug.debug_mode``
 """
 
-from aioslsk.settings import Settings
-from aioslsk.client import SoulSeekClient
-from aioslsk import commands as cmds
-from aioslsk.transfer.cache import TransferShelveCache
-from aioslsk.shares.cache import SharesShelveCache
+from aioslsk import Client, Config
+from aioslsk.protocol import messages as m
 import asyncio
+import dataclasses
 import os
 import json
 import logging
@@ -123,12 +121,12 @@ if __name__ == '__main__':
     import argparse
 
     parser = argparse.ArgumentParser()
-    parser.add_argument('--cache-dir', help="Optional transfer/shares cache directory")
+    parser.add_argument('--data-dir', help="Optional directory where the client keeps its database")
     parser.add_argument('--settings', help="Optional path to a settings.json file", default=DEFAULT_SETTINGS_FILE)
     parser.add_argument(
         '--log-config-preset',
         help="Use one of the provided logging files from the config/ directory",
-        choices=('log_full', 'log_filter_search'),
+        choices=('log_full',),
         default='log_full',
     )
     parser.add_argument(
@@ -165,17 +163,14 @@ if __name__ == '__main__':
     with open(args.settings, 'r') as fh:
         settings_dct = json.load(fh)
 
-    settings: Settings = Settings(**settings_dct)
-    client = SoulSeekClient(
-        settings,
-        transfer_cache=TransferShelveCache(args.cache_dir) if args.cache_dir else None,
-        shares_cache=SharesShelveCache(args.cache_dir) if args.cache_dir else None,
-    )
+    config = Config.from_dict(settings_dct)
+    if args.data_dir:
+        config = dataclasses.replace(config, data_dir=args.data_dir)
 
+    client = Client(config)
     loop.run_until_complete(client.start())
-    loop.run_until_complete(client.login())
 
-    repl_locals = {'asyncio': asyncio, 'client': client, 'cmds': cmds}
+    repl_locals = {'asyncio': asyncio, 'client': client, 'm': m}
     for key in {'__name__', '__package__', '__loader__', '__spec__', '__builtins__', '__file__'}:
         repl_locals[key] = locals()[key]
 
@@ -206,4 +201,5 @@ if __name__ == '__main__':
                 repl_future_interrupted = True
             continue
         else:
+            loop.run_until_complete(client.stop())
             break

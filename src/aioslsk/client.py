@@ -659,7 +659,7 @@ class Client:
     :param download_storage: where the bytes of downloads go, the default
         keeps files. The client does not close a storage that it was given
     :param attribute_extractor: reads the attributes of the shared audio files,
-        the default is :func:`.hooks.mutagen_extractor`
+        the default is :func:`.mutagen_extractor`
     """
 
     _strict: ClassVar[bool] = False

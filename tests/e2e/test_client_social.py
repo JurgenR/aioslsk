@@ -496,6 +496,29 @@ class TestRooms:
         await alice.client.rooms.remove_member('secret', 'bob')
         await eventually(lambda: bob.client.rooms.get('secret') is None or not bob.client.rooms.get('secret').joined)
 
+    async def test_giving_up_what_we_are_in_a_private_room(self, start, mock_server):
+        server, _ = mock_server
+        alice = await start('alice')
+        bob = await start('bob')
+        await alice.client.rooms.join('secret', private=True)
+        await bob.client.rooms.set_private_room_invites(True)
+        await alice.client.rooms.add_member('secret', 'bob')
+        await bob.saw(RoomMembershipChanged)
+        await bob.client.rooms.join('secret')
+
+        await alice.client.rooms.add_operator('secret', 'bob')
+        await eventually(lambda: bob.client.rooms.get('secret').role is RoomRole.OPERATOR)
+        await alice.client.rooms.remove_operator('secret', 'bob')
+        await eventually(lambda: bob.client.rooms.get('secret').role is RoomRole.MEMBER)
+        assert alice.client.rooms.get('secret').operators == frozenset()  # type: ignore[union-attr]
+
+        await bob.client.rooms.drop_membership('secret')
+        await eventually(lambda: not bob.client.rooms.joined)
+        await eventually(lambda: 'bob' not in alice.client.rooms.get('secret').private_members)
+
+        await alice.client.rooms.drop_ownership('secret')
+        await eventually(lambda: server.find_room_by_name('secret').owner is None)
+
     async def test_a_stranger_cannot_join_a_private_room(self, start):
         alice = await start('alice')
         bob = await start('bob')
@@ -601,6 +624,9 @@ class TestInterests:
         await eventually(lambda: server.find_user_by_name('alice').interests == set())
 
         assert alice.client.config.interests == InterestsConfig(frozenset(), frozenset({'polka'}))
+
+        await alice.client.interests.remove_hated('polka')
+        await eventually(lambda: server.find_user_by_name('alice').hated_interests == set())
 
     async def test_the_interests_of_the_settings_are_told_at_the_start(self, start, mock_server):
         server, _ = mock_server

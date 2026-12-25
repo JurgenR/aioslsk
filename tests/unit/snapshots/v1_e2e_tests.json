@@ -1,0 +1,70 @@
+{
+  "test_e2e_client.py": [
+    "test_start_login_stop_contextManager",
+    "test_start_login_stop_explicit",
+    "test_start_stop_explicit"
+  ],
+  "test_e2e_distributed.py": [
+    "test_child_disconnect",
+    "test_level1_user",
+    "test_level2_sendSearchRequest",
+    "test_level2_user",
+    "test_parent_disconnect"
+  ],
+  "test_e2e_network.py": [
+    "test_create_peer_connection_direct",
+    "test_create_peer_connection_indirect"
+  ],
+  "test_e2e_peer.py": [
+    "test_get_directory",
+    "test_get_directory_respectsShareMode",
+    "test_get_shares",
+    "test_get_shares_withNonUTF8Filename",
+    "test_get_user_info"
+  ],
+  "test_e2e_search.py": [
+    "test_search_wishlist_with_custom_timeout",
+    "test_search_wishlist_with_server_timeout",
+    "test_search_wishlist_without_timeout",
+    "test_search_with_timeout",
+    "test_search_without_timeout"
+  ],
+  "test_e2e_server.py": [
+    "test_add_remove_hated_interest",
+    "test_add_remove_interest",
+    "test_get_global_recommendations",
+    "test_get_item_recommendations",
+    "test_get_item_similar_users",
+    "test_get_recommendations",
+    "test_get_similar_users",
+    "test_get_user_interests",
+    "test_join_private_room",
+    "test_join_public_room",
+    "test_private_room_drop_membership",
+    "test_private_room_drop_ownership",
+    "test_private_room_grant_membership",
+    "test_private_room_grant_operator",
+    "test_private_room_revoke_membership",
+    "test_private_room_revoke_operator",
+    "test_set_get_user_status",
+    "test_set_room_ticker"
+  ],
+  "test_e2e_transfer.py": [
+    "test_transfer_abortDownload",
+    "test_transfer_abortUpload",
+    "test_transfer_blockDuringDownload",
+    "test_transfer_blockedUser",
+    "test_transfer_events",
+    "test_transfer_happyFlow",
+    "test_transfer_pauseAndResumeDownload",
+    "test_transfer_pauseAndResumeUpload",
+    "test_transfer_queueAbortedDownload",
+    "test_transfer_queueAbortedUpload",
+    "test_transfer_queueCompleteDownload",
+    "test_transfer_removeDownload",
+    "test_transfer_requeueWhenUserComesOnline",
+    "test_transfer_retryAfterDisconnect",
+    "test_transfer_unblockDownloadingUser",
+    "test_transfer_unshareReshareFile"
+  ]
+}

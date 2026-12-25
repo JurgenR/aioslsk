@@ -1,4 +1,0 @@
-﻿aioslsk
-=======
-
-.. automodule:: aioslsk

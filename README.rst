@@ -8,6 +8,9 @@ Supported Python versions are currently 3.11 - 3.15
 
 You can find the full documentation `here <http://aioslsk.readthedocs.io/>`_
 
+Version 2 has another API than version 1. What changed, and how to convert the settings and the data,
+is in `Migrating from version 1 <https://aioslsk.readthedocs.io/en/latest/MIGRATING.html>`_
+
 Installation
 ============
 
@@ -22,19 +25,25 @@ Quick Start
 Starting the client, sending a private message and downloading a file:
 
 .. code-block:: python
+    :name: quick-start
 
     import asyncio
     from aioslsk import Client, Config, Credentials
+    from aioslsk.config import DownloadConfig, TransferConfig
 
     async def main():
-        config = Config(Credentials('my_user', 'Secret123'))
+        config = Config(
+            Credentials('my_user', 'Secret123'),
+            data_dir='/data/aioslsk',
+            transfers=TransferConfig(DownloadConfig(directory='/data/downloads')),
+        )
 
         # Starting connects to the server and logs in, leaving the block stops
         async with Client(config) as client:
             await client.chat.send('my_friend', 'Hi!')
 
             transfer = await client.transfers.download(
-                'my_friend', '@@music\\Artist\\Album\\01 - Track.flac')
+                'my_friend', 'Music\\Artist\\01 - Track.flac')
             snapshot = await transfer.wait()
             print(snapshot.state, snapshot.local_path)
 
@@ -65,11 +74,12 @@ are installed with:
 A tool is available to start the client for debugging purposes (try out commands to the server, ...):
 
 1. Create a ``settings.json`` file containing valid credentials in the ``tools/debug/`` directory (or
-   pass a path using ``--settings``). To generate a simple settings file:
+   pass a path using ``--settings``). It has what ``Config.to_dict()`` returns, what is not in it has
+   its default:
 
-   .. code-block:: shell
+   .. code-block:: json
 
-       uv run python -m aioslsk.settings generate -u "Hello" -p "World" > tools/debug/settings.json
+       {"credentials": {"username": "Hello", "password": "World"}}
 
 2. To start the REPL run:
 
@@ -80,16 +90,17 @@ A tool is available to start the client for debugging purposes (try out commands
        # Reads from specific file
        uv run python -m tools.debug.debug_mode --settings ~/custom_settings.json
 
-3. Run an example command (the ``aioslsk.commands`` module is aliased to the ``cmds`` variable):
+3. Use the client, which is in the ``client`` variable. ``m`` has the messages of the protocol:
 
-   .. code-block:: python
+   ::
 
-        await client(cmds.GetPeerAddressCommand('some user'), response=True)
+       await client.users.get_address('some user')
+       await client.raw.send_server(m.SetStatus.Request(status=2))
 
 4. To close the REPL execute ``exit()`` or press ``Ctrl+Z``
 
-Optionally the script takes a ``--cache-dir`` that will read/write the transfer and shares cache
-from the given directory
+Optionally the script takes a ``--data-dir``, where the client keeps its database. Without it, and
+without a ``data_dir`` in the settings, nothing is kept
 
 
 Linting and type checking
@@ -161,12 +172,8 @@ Dependencies
 The package uses several dependencies:
 
 * mutagen_ : library used for extracting audio metadata
-* aiofiles_ : asyncio library for filesystem management
 * async-upnp-client_ : library for managing UPnP configuration
-* pydantic-settings_ : library for managing settings
 
 .. _uv: https://docs.astral.sh/uv/
 .. _mutagen: https://github.com/quodlibet/mutagen
-.. _aiofiles: https://github.com/Tinche/aiofiles
 .. _async-upnp-client: https://github.com/StevenLooman/async_upnp_client
-.. _pydantic-settings: https://docs.pydantic.dev/latest/concepts/pydantic_settings/

@@ -6,15 +6,20 @@
 Welcome to aioslsk's documentation!
 ===================================
 
+aioslsk is a Python library for the SoulSeek protocol, built on asyncio
+
+Coming from version 1? :doc:`./MIGRATING` has what changed and what to do about it
+
 .. toctree::
    :maxdepth: 1
    :caption: Contents:
 
    ./USAGE
    ./SETTINGS
+   ./MIGRATING
+   ./API
    ./MESSAGES
    ./SOULSEEK
-   ./API
 
 
 Indices and tables

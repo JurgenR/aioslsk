@@ -462,3 +462,19 @@ class TestErrors:
 
         assert isinstance(raised.value.__cause__, sqlite3.DatabaseError)
         assert not database.is_open
+
+
+async def test_a_note(tmp_path: Path):
+    database = Database(ConfigView.fixed(tmp_path))
+    await database.open()
+    assert await database.note('here') is None
+    await database.set_note('here', 'first')
+    await database.set_note('here', 'second')
+    await database.close()
+
+    database = Database(ConfigView.fixed(tmp_path))
+    await database.open()
+    assert await database.note('here') == 'second'
+    await database.set_note('here', None)
+    assert await database.note('here') is None
+    await database.close()
