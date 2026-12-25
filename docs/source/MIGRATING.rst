@@ -3,7 +3,8 @@ Migrating from version 1
 ========================
 
 Version 2 is a new implementation with another API, code for version 1 does not run on it. This
-page has what changed, what to do and what replaces every name
+page has what changed, what to do and what replaces every name. To stay with version 1, depend on
+``aioslsk<2``
 
 .. contents::
    :local:

@@ -16,7 +16,10 @@ Installation
 
 .. code-block:: shell
 
-    pip install aioslsk
+    pip install 'aioslsk>=2.0.0a1'
+
+Version 2 is not finished yet, this installs what there is to try. ``pip install aioslsk`` installs
+version 1
 
 
 Quick Start

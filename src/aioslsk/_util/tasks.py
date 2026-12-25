@@ -10,6 +10,7 @@
   is done
 * :func:`run_to_completion`: the same for one short coroutine that makes
   something that would be lost if it was interrupted
+* :func:`give_way`: for a thread that is busy with Python code
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import contextvars
 from concurrent.futures import Executor
 import io
 import logging
+import time
 from typing import Any, TypeVar, TypeVarTuple
 
 from . import thread_work
@@ -29,6 +31,9 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar('T')
 Ts = TypeVarTuple('Ts')
+
+GIVE_WAY: float = 50e-6
+"""Seconds that a busy thread sleeps to let the event loop go first"""
 
 dispatch_active: contextvars.ContextVar[bool] = contextvars.ContextVar('aioslsk_dispatch_active', default=False)
 """Set by the router while a handler runs
@@ -44,6 +49,17 @@ class ScopeClosedError(RuntimeError):
     This is a bug in the caller: whatever spawns tasks has to be stopped
     before its scope closes
     """
+
+
+def give_way() -> None:
+    """Let the event loop run, for a thread that is busy with Python code
+
+    The loop gives up the interpreter with every write to a socket. When a
+    thread has it then, the loop waits 5 ms to get it back, and with many
+    connections that adds up. So a thread that takes long calls this now and
+    then. SQLite, zlib and the disk do not need it, they let go themselves
+    """
+    time.sleep(GIVE_WAY)
 
 
 async def run_uninterruptible(executor: Executor | None, fn: Callable[[*Ts], T], *args: *Ts) -> T:

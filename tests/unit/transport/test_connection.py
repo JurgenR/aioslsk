@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 import struct
+import threading
 import zlib
 
 import pytest
@@ -459,6 +460,31 @@ class TestSlowPeer:
             await sending
             data = obfuscation.decode(bytes(received)) if obfuscated else bytes(received)
             assert data == self.DATA
+            await conn.close()
+
+    @pytest.mark.parametrize('size', [100, 1_000_000])
+    async def test_a_large_one_is_obfuscated_in_a_thread(
+        self, clock: ManualClock, monkeypatch: pytest.MonkeyPatch, size: int
+    ):
+        """And whether it may still be sent is asked after that"""
+        encode = obfuscation.encode
+        done: list[bool] = []
+
+        def noted(data: bytes) -> bytes:
+            done.append(threading.current_thread() is threading.main_thread())
+            return encode(data)
+
+        def valid() -> bool:
+            assert len(done) == 1
+            return False
+
+        async with socket_pair() as (a, _):
+            conn = connection(a, clock, obfuscated=True)
+            monkeypatch.setattr(obfuscation, 'encode', noted)
+
+            assert not await conn.send_serialized(b'x' * size, valid=valid)
+
+            assert done == [size == 100]
             await conn.close()
 
     async def test_it_is_given_up_when_nothing_is_taken(self, clock: ManualClock):

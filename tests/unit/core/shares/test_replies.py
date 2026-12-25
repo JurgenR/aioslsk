@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import replace
+import gc
 
 from hypothesis import example, given, strategies as st
 import pytest
@@ -156,6 +157,21 @@ class TestEncoding:
         ]
 
         assert replies._listed(paths, listed) == b''.join(map(replies._directory, paths, directories))
+
+    def test_the_directories_are_nothing_for_the_garbage_collector(self):
+        """It holds up the event loop for as long as it looks at them"""
+        directories = replies._with_parents({1: 'Müsic\\', 2: 'b\\'}, [(1, ['', 'a\\b', 'c']), (2, ['d'])])
+
+        assert directories == {'Müsic': 1, 'Müsic\\a': 0, 'Müsic\\a\\b': 1, 'Müsic\\c': 1, 'b': 0, 'b\\d': 2}
+        assert not any(gc.is_tracked(item) for pair in directories.items() for item in pair)
+
+    def test_the_event_loop_gets_a_turn_while_they_are_listed(self, monkeypatch: pytest.MonkeyPatch):
+        turns: list[None] = []
+        monkeypatch.setattr(replies, 'give_way', lambda: turns.append(None))
+
+        replies._with_parents({1: 'Music\\'}, [(1, [str(number) for number in range(1000)])])
+
+        assert len(turns) == 1000 // replies.FOLDERS_AT_ONCE
 
 
 class TestDirectories:

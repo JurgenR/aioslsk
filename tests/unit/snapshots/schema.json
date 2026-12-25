@@ -1,0 +1,11 @@
+[
+  [
+    "CREATE INDEX files_unread ON files (folder_id, name) WHERE attributes IS NULL",
+    "CREATE INDEX transfers_peer ON transfers (username, remote_path, direction)",
+    "CREATE TABLE files ( id INTEGER PRIMARY KEY AUTOINCREMENT, folder_id INTEGER NOT NULL REFERENCES folders (id), name TEXT NOT NULL, local_name TEXT, size INTEGER NOT NULL, modified INTEGER NOT NULL, attributes BLOB, UNIQUE (folder_id, name) )",
+    "CREATE TABLE folders ( id INTEGER PRIMARY KEY, share_id INTEGER NOT NULL REFERENCES shares (id), remote_path TEXT NOT NULL, local_path TEXT, UNIQUE (share_id, remote_path) )",
+    "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
+    "CREATE TABLE shares ( id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE, generation INTEGER NOT NULL DEFAULT 1, default_name TEXT, scanned_at REAL, scanned_with TEXT, mount TEXT, folders INTEGER NOT NULL DEFAULT 0, files INTEGER NOT NULL DEFAULT 0, size INTEGER NOT NULL DEFAULT 0 )",
+    "CREATE TABLE transfers ( id INTEGER PRIMARY KEY AUTOINCREMENT, direction TEXT NOT NULL, username TEXT NOT NULL, remote_path TEXT NOT NULL, state TEXT NOT NULL, size INTEGER, failure TEXT, failure_remote_reason TEXT, failure_message TEXT, retry_attempts INTEGER NOT NULL DEFAULT 0, retry_next_at REAL, retry_last_failure TEXT, created_at REAL NOT NULL, started_at REAL, finished_at REAL, directory_override TEXT, filename_override TEXT, layout_dir TEXT, incomplete_path TEXT, partial_size INTEGER, finalisation TEXT, local_path TEXT )"
+  ]
+]

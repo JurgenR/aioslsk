@@ -4,10 +4,6 @@
 applied. A migration runs in a transaction together with the change of the
 version, so a database is always at a complete version. Migrations are only
 ever added at the end: one that was released is never edited
-
-Nothing of version 2 of the library was released yet, so until then the first
-migration is edited instead. A database that was made before such a change has
-to be deleted
 """
 
 from __future__ import annotations

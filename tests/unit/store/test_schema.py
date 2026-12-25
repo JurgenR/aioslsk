@@ -1,6 +1,15 @@
-"""The schema and the migrations"""
+"""The schema and the migrations
+
+``schema.json`` in the snapshots has what each released migration makes. When a
+migration is added, add what it makes::
+
+    UPDATE_SNAPSHOT=1 uv run pytest tests/unit/store/test_schema.py
+"""
 
 import inspect
+import json
+import os
+from pathlib import Path
 import sqlite3
 
 import pytest
@@ -8,6 +17,9 @@ import pytest
 from aioslsk._model.errors import StoreVersionError
 from aioslsk._store import schema
 from aioslsk._store.schema import INSTALL_ID_LENGTH, MIGRATIONS, migrate, schema_version
+
+
+SNAPSHOT = Path(__file__).parents[1] / 'snapshots' / 'schema.json'
 
 
 @pytest.fixture
@@ -24,6 +36,31 @@ def tables(connection: sqlite3.Connection) -> set[str]:
 
 def columns(connection: sqlite3.Connection, table: str) -> list[str]:
     return [row[1] for row in connection.execute(f"PRAGMA table_info({table})")]
+
+
+def made(connection: sqlite3.Connection) -> list[str]:
+    """What there is in the database, without how the SQL is laid out"""
+    rows = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type, name"
+    ).fetchall()
+    return [' '.join(sql.split()) for (sql,) in rows]
+
+
+def test_a_released_migration_is_not_edited():
+    """Somebody has a database that was made with it, which stays as it is"""
+    versions = []
+    for number in range(1, len(MIGRATIONS) + 1):
+        connection = sqlite3.connect(':memory:', isolation_level=None)
+        migrate(connection, MIGRATIONS[:number])
+        versions.append(made(connection))
+        connection.close()
+
+    released = json.loads(SNAPSHOT.read_text()) if SNAPSHOT.exists() else []
+    if os.environ.get('UPDATE_SNAPSHOT'):
+        # Only adds: what is there was released
+        SNAPSHOT.write_text(json.dumps([*released, *versions[len(released) :]], indent=2) + '\n')
+
+    assert versions == json.loads(SNAPSHOT.read_text()), "a released migration is never edited, add a new one"
 
 
 class TestFirstVersion:

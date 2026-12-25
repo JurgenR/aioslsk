@@ -15,7 +15,7 @@ import struct
 import zlib
 
 from ..._store.shares_index import ListedFile, SharesIndex, StoredFile
-from ..._util.tasks import run_uninterruptible
+from ..._util.tasks import give_way, run_uninterruptible
 from ...protocol import messages as m
 from ...protocol.primitives import MessageDataclass
 from ..remote_files import extension_of
@@ -36,6 +36,8 @@ __all__ = [
 Folder = tuple[int, str]
 """The id of a share and a folder in it"""
 
+FOLDERS_AT_ONCE: int = 200
+"""Folders after which the event loop gets a turn"""
 FOLDERS_PER_READ: int = 200
 """Folders that are read in one go, other readers wait for that"""
 MAX_UINT32: int = 2**32 - 1
@@ -43,7 +45,7 @@ MAX_CACHED: int = 64 * 1024 * 1024
 """Bytes of replies that are kept"""
 MAX_REPLY_AGE: float = 600
 """Seconds that a reply can be used after something changed that may wait"""
-NO_FOLDER: Folder = (0, '')
+NO_SHARE: int = 0
 """Of a folder that only has other folders. No share has this id"""
 
 _UINT32 = struct.Struct('<I')
@@ -183,9 +185,9 @@ async def encode_shares_reply(
         share
     """
     payload = _Payload()
-    await _add_directories(index, payload, await _directories(index, prefixes, visible))
+    await _add_directories(index, payload, prefixes, await _directories(index, prefixes, visible))
     payload.add(_NOTHING)  # a field that nobody knows the meaning of
-    await _add_directories(index, payload, await _directories(index, prefixes, locked))
+    await _add_directories(index, payload, prefixes, await _directories(index, prefixes, locked))
     # It can be tens of MB, which takes too long for the event loop
     return await run_uninterruptible(None, payload.message, m.PeerSharesReply.Request)
 
@@ -233,24 +235,28 @@ class _Payload:
         return b''.join([_UINT32.pack(sum(map(len, contents))), *contents])
 
 
-async def _directories(index: SharesIndex, prefixes: Mapping[int, str], shares: Collection[int]) -> dict[str, Folder]:
+async def _directories(index: SharesIndex, prefixes: Mapping[int, str], shares: Collection[int]) -> dict[str, int]:
     """The paths of all directories, also the ones that only have others in
-    them, and the folders that they are
+    them, and the ids of the shares that they are in
     """
     folders = [(share_id, await index.folders(share_id)) for share_id in sorted(shares)]
     return await run_uninterruptible(None, _with_parents, prefixes, folders)
 
 
-def _with_parents(prefixes: Mapping[int, str], folders: list[tuple[int, list[str]]]) -> dict[str, Folder]:
+def _with_parents(prefixes: Mapping[int, str], folders: list[tuple[int, list[str]]]) -> dict[str, int]:
     """What :func:`_directories` gives, a directory after the one that it is in
 
     It does not sort: that holds up the event loop from any thread, for as
-    long as it takes
+    long as it takes. So does the garbage collector when it has many objects to
+    look at, which it does not do for texts and numbers
     """
-    directories: dict[str, Folder] = {}
+    directories: dict[str, int] = {}
     for share_id, names in folders:
         root = prefixes[share_id].removesuffix(SEPARATOR)
-        for name in names:
+        for number, name in enumerate(names, 1):
+            if number % FOLDERS_AT_ONCE == 0:
+                give_way()
+
             path = f'{root}{SEPARATOR}{name}' if name else root
             missing: list[str] = []
             end = path.rfind(SEPARATOR)
@@ -259,14 +265,21 @@ def _with_parents(prefixes: Mapping[int, str], folders: list[tuple[int, list[str
                 end = path.rfind(SEPARATOR, 0, end)
 
             for parent in reversed(missing):
-                directories[parent] = NO_FOLDER
+                directories[parent] = NO_SHARE
 
-            directories[path] = (share_id, name)
+            directories[path] = share_id
 
     return directories
 
 
-async def _add_directories(index: SharesIndex, payload: _Payload, directories: dict[str, Folder]) -> None:
+def _folder(path: str, share_id: int, prefixes: Mapping[int, str]) -> Folder:
+    """The folder of a directory that :func:`_with_parents` gave"""
+    return share_id, '' if share_id == NO_SHARE else path[len(prefixes[share_id]) :]
+
+
+async def _add_directories(
+    index: SharesIndex, payload: _Payload, prefixes: Mapping[int, str], directories: dict[str, int]
+) -> None:
     # How many there are comes first, so a directory that is gone when its turn
     # comes is there without files
     payload.add(_UINT32.pack(len(directories)))
@@ -277,7 +290,7 @@ async def _add_directories(index: SharesIndex, payload: _Payload, directories: d
         def add(files: Iterable[ListedFile], batch: list[str] = batch) -> None:
             payload.add(_listed(batch, files))
 
-        await index.encode_folders([directories[path] for path in batch], add)
+        await index.encode_folders([_folder(path, directories[path], prefixes) for path in batch], add)
 
 
 def _listed(paths: Sequence[str], files: Iterable[ListedFile]) -> bytes:

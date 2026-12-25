@@ -19,6 +19,7 @@ from ..protocol.codec import Channel
 from ..protocol.errors import ElementCountError, IncompleteFrameError, LimitExceededError, ProtocolError
 from ..protocol.primitives import MessageDataclass
 from .._util.clock import Clock, SystemClock, TimerHandle
+from .._util.tasks import run_uninterruptible
 from .bodies import BodySink
 from .budget import ByteBudget
 from .constants import (
@@ -45,6 +46,8 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
+OBFUSCATED_AT_ONCE: int = 256 * 1024
+"""Bytes that are obfuscated in about a millisecond, more is done in a thread"""
 TICKET_FORMAT: struct.Struct = struct.Struct('<I')
 OFFSET_FORMAT: struct.Struct = struct.Struct('<Q')
 
@@ -275,11 +278,15 @@ class MessageConnection:
         """
         async with self._large:
             self._require_open()
+            if self.obfuscated:
+                if len(data) > OBFUSCATED_AT_ONCE:
+                    data = await run_uninterruptible(None, obfuscation.encode, data)
+                    self._require_open()
+                else:
+                    data = obfuscation.encode(data)
+
             if not valid():
                 return False
-
-            if self.obfuscated:
-                data = obfuscation.encode(data)
 
             self._unsent = len(data)
             self._written += len(data)
