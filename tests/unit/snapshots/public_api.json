@@ -259,6 +259,7 @@
     "NetworkConfig": "class NetworkConfig(object) init(server_host: 'str' = 'server.slsknet.org', server_port: 'int' = 2416, listening_port: 'int | None' = 60000, obfuscated_port: 'int | None' = 60001, listen_error_mode: 'ListenErrorMode' = <ListenErrorMode.CLEAR: 'clear'>, upnp: 'bool' = True, connect_mode: 'PeerConnectMode' = <PeerConnectMode.RACE: 'race'>, obfuscate: 'bool' = False, limits: 'LimitsConfig' = <factory>, reconnect: 'Reconnect' = <factory>) -> None",
     "OnExists": "enum(RENAME, OVERWRITE)",
     "PeerConnectMode": "enum(FALLBACK, RACE)",
+    "RESTART_SETTINGS": "('credentials', 'network.listening_port', 'network.obfuscated_port', 'data_dir')",
     "Reconnect": "class Reconnect(object) init(enabled: 'bool' = True, initial_delay: 'float' = 10.0, max_delay: 'float' = 600.0) -> None",
     "RetryPolicy": "class RetryPolicy(object) init(max_failures_without_progress: 'int | None' = None, initial_backoff: 'timedelta' = datetime.timedelta(seconds=10), max_backoff: 'timedelta' = datetime.timedelta(seconds=600)) -> None",
     "RoomsConfig": "class RoomsConfig(object) init(auto_join: 'tuple[str, ...]' = (), rejoin_on_reconnect: 'bool' = True) -> None",

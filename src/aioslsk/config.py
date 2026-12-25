@@ -1,6 +1,7 @@
 """Public re-exports for ``aioslsk.config``"""
 
 from ._model.config import (
+    RESTART_SETTINGS,
     Config,
     Credentials,
     DownloadConfig,
@@ -22,6 +23,7 @@ from ._model.config import (
 from ._model.enums import BlockFlag, ListenErrorMode, OnExists, PeerConnectMode, ShareAccess
 
 __all__ = [
+    'RESTART_SETTINGS',
     'BlockFlag',
     'Config',
     'Credentials',

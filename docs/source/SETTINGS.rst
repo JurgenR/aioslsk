@@ -32,7 +32,8 @@ account is required:
 
 The values are checked when they are made, a wrong one raises :class:`ValueError`. They cannot be
 changed: :meth:`.Client.update_config` replaces the configuration of a client. Another account, other
-listening ports and another ``data_dir`` need a restart of the client, everything else is used at once
+listening ports and another ``data_dir`` need a restart of the client, everything else is used at once.
+``aioslsk.config.RESTART_SETTINGS`` has the names of the settings that need it
 
 
 Keeping the settings in a file
