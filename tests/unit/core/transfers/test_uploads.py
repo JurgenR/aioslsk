@@ -666,6 +666,30 @@ class TestAsking:
 
         assert await s.take() == DATA
 
+    async def test_asking_before_we_know_that_the_connection_is_gone(self, s: Setup):
+        s.share()
+        record = await s.upload()
+        end = await s.connected()
+
+        # The user closed it and asks again, and the question comes first
+        assert s.ask() is UploadAnswer.BUSY
+        end.writer.close()
+
+        assert await s.take(2) == DATA
+        await eventually(lambda: record.state is S.COMPLETE)
+
+    async def test_an_older_question_does_not_end_the_delay_of_a_later_failure(self, s: Setup):
+        s.share()
+        record = await s.upload()
+        end = await s.connected()
+        s.ask()
+        end.writer.close()
+        end = await s.connected(2)
+
+        end.writer.close()
+
+        await s.waits(record)
+
 
 class TestLimits:
     async def test_files(self, s: Setup):
