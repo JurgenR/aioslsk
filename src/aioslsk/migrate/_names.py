@@ -22,6 +22,7 @@ INTERNAL: str = "for the library itself"
 NO_CACHE: str = "the client saves by itself, in the database in data_dir. migrate.import_v1_data() takes over the files"
 RAW_MESSAGE: str = "observe the class of the message"
 IN_CONFIG: str = "a part of the configuration"
+ONLY_READ: str = "only to look at, the rest is for the library itself"
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,7 +113,16 @@ CLIENT_NAMES: list[Replacement] = [
     _name('client.transfers', 'client.transfers'),
     _name('client.searches', 'client.search'),
     _name('client.network', 'client.raw', note="for messages, the rest is for the library itself"),
-    _name('client.distributed_network', note=INTERNAL, with_members=True),
+    _name('client.distributed_network', 'client.session.distributed', note=ONLY_READ),
+    _name('client.distributed_network.parent', 'client.session.distributed.parent', note="is a username"),
+    _name('client.distributed_network.children', 'client.session.distributed.children', note="are usernames"),
+    *_without(
+        'client.distributed_network',
+        INTERNAL,
+        'distributed_alive_interval distributed_peers get_distributed_peer load_data min_parents_in_cache '
+        'parent_inactivity_timeout parent_min_speed parent_speed_ratio potential_parents register_listeners reset '
+        'send_messages_to_children start stop store_data',
+    ),
     _name('client.peers', note=INTERNAL, with_members=True),
     _name('client.server_manager', note=INTERNAL),
     _name('client.server_manager.connection_state', 'client.state'),
@@ -162,7 +172,7 @@ NETWORK_NAMES: list[Replacement] = [
         for name in ('ExpectedResponse', 'PeerFuture', 'WatchdogContext')
     ),
     _name('peer.PeerManager', note=INTERNAL, with_members=True),
-    _name('distributed.DistributedNetwork', note=INTERNAL),
+    _name('distributed.DistributedNetwork', 'client.session.distributed', note=ONLY_READ),
     _name('server.ServerManager', note=INTERNAL),
     _name('network.connection.ConnectionState', 'ClientState', note="only for the server", with_members=True),
     _name('network.connection.CloseReason', 'StateReason', note="only for the server", with_members=True),

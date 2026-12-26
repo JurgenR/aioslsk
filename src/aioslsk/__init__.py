@@ -19,6 +19,7 @@ from ._api.transfers import Transfers
 from ._api.users import Users
 from ._api.watch import Watch
 from ._model.config import Config, Credentials
+from ._model.distributed import DistributedSnapshot
 from ._model.enums import (
     AttemptStep,
     BlockFlag,
@@ -72,6 +73,7 @@ __all__ = [
     'Config',
     'Credentials',
     'DirectoryListing',
+    'DistributedSnapshot',
     'DownloadReader',
     'FailureInfo',
     'Interests',

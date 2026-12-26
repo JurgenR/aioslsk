@@ -727,6 +727,9 @@ Our own account
    # The settings have the new password after this, save them
    await client.session.change_password('Secret456')
 
+   network = client.session.distributed
+   print("searches come from", network.parent, "and go to", network.children)
+
 
 Others see the description and the picture of :class:`~aioslsk.config.UserInfoConfig`
 

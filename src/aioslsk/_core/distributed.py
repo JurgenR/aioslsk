@@ -21,6 +21,7 @@ import enum
 import logging
 from typing import Protocol
 
+from .._model.distributed import DistributedSnapshot
 from .._model.errors import PeerError
 from .._transport.connection import MessageConnection
 from .._transport.connector import IncomingPeer, PeerConnection
@@ -177,6 +178,16 @@ class Distributed:
             return Position(parent.root, parent.level + 1)
 
         return None if self._name is None else Position(self._name, 0)
+
+    def snapshot(self) -> DistributedSnapshot:
+        """What an application sees, empty before the first session and from the
+        moment that everything is closed
+        """
+        position = self.position
+        if self._closing or position is None:
+            return DistributedSnapshot()
+
+        return DistributedSnapshot(self.parent, self.children, self._max_children, position.root, position.level)
 
     def __len__(self) -> int:
         """Connections and connects in progress, which is empty when idle"""
