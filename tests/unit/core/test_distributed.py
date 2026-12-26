@@ -11,6 +11,7 @@ from aioslsk._core import distributed as module
 from aioslsk._core.distributed import CANDIDATE_TIMEOUT, Distributed, ParentParameters, Position
 from aioslsk._core.search.responder import IncomingSearch, SearchSource
 from aioslsk._core.session import SessionInfo
+from aioslsk._model.distributed import DistributedSnapshot
 from aioslsk._model.errors import PeerError
 from aioslsk._transport.connection import MessageConnection
 from aioslsk._transport.connector import IncomingPeer
@@ -447,6 +448,52 @@ class TestSpeed:
 
         assert h.told() == []
         assert h.distributed.max_children == module.DEFAULT_MAX_CHILDREN
+
+
+class TestSnapshot:
+    """What an application sees"""
+
+    async def test_there_is_no_place_before_the_first_session(self, clock: ManualClock, scope: TaskScope):
+        assert Harness(clock, scope).distributed.snapshot() == DistributedSnapshot(None, (), 0, None, None)
+
+    async def test_without_a_parent_we_are_the_root(self, h: Harness):
+        await h.child()
+
+        expected = DistributedSnapshot(None, ('child',), module.DEFAULT_MAX_CHILDREN, ME, 0)
+        assert h.distributed.snapshot() == expected
+
+    async def test_with_a_parent_we_are_below_it(self, h: Harness):
+        before = h.distributed.snapshot()
+        await h.parent('alice', level=2, root='bob')
+        h.distributed.speed_changed(ME, FAST)
+
+        assert h.distributed.snapshot() == DistributedSnapshot('alice', (), 100, 'bob', 3)
+        assert before == DistributedSnapshot(None, (), module.DEFAULT_MAX_CHILDREN, ME, 0)
+
+    async def test_a_parent_that_is_lost(self, h: Harness):
+        parent = await h.parent()
+        parent.abort()
+        await let_the_loop_run()
+
+        assert h.distributed.snapshot() == DistributedSnapshot(None, (), module.DEFAULT_MAX_CHILDREN, ME, 0)
+
+    async def test_the_place_stays_without_the_server(self, h: Harness):
+        await h.parent()
+        await h.child()
+        before = h.distributed.snapshot()
+
+        h.distributed.session_ended()
+
+        assert h.distributed.snapshot() == before
+        assert (before.parent, before.children) == ('parent', ('child',))
+
+    async def test_nothing_is_left_after_closing(self, h: Harness):
+        await h.parent()
+        await h.child()
+
+        await h.distributed.close()
+
+        assert h.distributed.snapshot() == DistributedSnapshot()
 
 
 class TestSearches:
