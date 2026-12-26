@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Protocol
 
+from .._model.distributed import DistributedSnapshot
 from .._model.enums import UserStatus
 from .run import RunAccess
 
@@ -36,6 +37,10 @@ class SessionListener(Protocol):
     def ports(self) -> tuple[int, int]: ...
 
 
+class SessionDistributed(Protocol):
+    def snapshot(self) -> DistributedSnapshot: ...
+
+
 class SessionRun(Protocol):
     """What the facade needs of a run"""
 
@@ -47,6 +52,8 @@ class SessionRun(Protocol):
     def searches(self) -> SessionSearches: ...
     @property
     def listener(self) -> SessionListener: ...
+    @property
+    def distributed(self) -> SessionDistributed: ...
 
 
 class Session:
@@ -135,3 +142,13 @@ class Session:
         one, 0 for one that is not open
         """
         return self._access.last().listener.ports
+
+    @property
+    def distributed(self) -> DistributedSnapshot:
+        """Our parent, our children and our place in the distributed network
+
+        It does not change, ask again for what it is later. The connections to
+        other users stay when the one to the server is lost, and so does our
+        place. It is empty before the first login and when the client is stopped
+        """
+        return self._access.last().distributed.snapshot()

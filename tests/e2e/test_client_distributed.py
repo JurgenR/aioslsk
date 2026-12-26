@@ -8,6 +8,7 @@ from dataclasses import replace
 
 import pytest
 
+from aioslsk import DistributedSnapshot
 from aioslsk._core.distributed import Distributed, Position
 from aioslsk._transport.types import PeerKind
 from aioslsk.config import Config, NetworkConfig
@@ -67,6 +68,24 @@ class TestDistributed:
         assert network(alice).parent is None
         assert network(alice).children == ('bob',)
         assert network(bob).children == ()
+
+    async def test_what_an_application_sees(self, world: World, mock_server):
+        server, _ = mock_server
+        clients = await start(world, server, 'alice', 'bob', 'carol')
+        alice, bob, carol = clients
+        await join(server, bob, 'bob', 'alice', Position('alice', 1))
+        await join(server, carol, 'carol', 'bob', Position('alice', 2))
+
+        most = SPEED // 5120
+        assert [client.session.distributed for client in clients] == [
+            DistributedSnapshot(None, ('bob',), most, 'alice', 0),
+            DistributedSnapshot('alice', ('carol',), most, 'alice', 1),
+            DistributedSnapshot('bob', (), most, 'alice', 2),
+        ]
+
+        await carol.stop()
+        assert carol.session.distributed == DistributedSnapshot()
+        await eventually(lambda: bob.session.distributed.children == ())
 
     async def test_a_search_reaches_every_level(self, world: World, mock_server):
         server, _ = mock_server

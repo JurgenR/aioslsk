@@ -382,7 +382,7 @@ DONE: Mapping[str, Done] = {
     'auto-join': Done(("('my room',)",)),
     'interests': Done(('my_friend', "('jazz',)")),
     'session': Done(
-        ('my_user', 'privileges left :'), lambda w: client_of(w).config.credentials.password == 'Secret456'
+        ('my_user', 'privileges left :', 'searches come from'), lambda w: client_of(w).config.credentials.password == 'Secret456'
     ),
     'raw': Done(('my_friend Hi!', 'UserStats')),
     'errors': Done(('the user cannot be reached',)),
