@@ -12,6 +12,7 @@ import logging
 from ..._model.enums import RejectReason, TransferDirection
 from ..._transport.connection import MessageConnection
 from ..._transport.router import Router
+from ..._util.text import on_one_line
 from ...protocol import messages as m
 from ..ask import send_if_connected
 from .attempts import REASON_CANCELLED, REASON_QUEUED
@@ -53,7 +54,11 @@ class TransferHandlers:
             # ticket: we offer it when it is its turn
             answer = self._controller.upload_requested(username, message.filename)
             if answer is not UploadAnswer.BUSY:
-                reason = answer.value if isinstance(answer, RejectReason) else REASON_QUEUED
+                reason = REASON_QUEUED
+                if isinstance(answer, RejectReason):
+                    _log_refusal(username, message.filename, answer)
+                    reason = answer.value
+
                 self._controller.refuse(connection, message.ticket, reason)
 
             return
@@ -73,6 +78,7 @@ class TransferHandlers:
 
         answer = self._controller.upload_requested(username, message.filename)
         if isinstance(answer, RejectReason):
+            _log_refusal(username, message.filename, answer)
             send_if_connected(
                 connection,
                 m.PeerTransferQueueFailed.Request(filename=message.filename, reason=answer.value),
@@ -111,6 +117,10 @@ class TransferHandlers:
 
         record = self._service.find(connection.username, filename, TransferDirection.DOWNLOAD)
         if record is None:
-            logger.debug("%s sent news of %s, which is not a download", connection.username, filename)
+            logger.debug("%s sent news of %s, which is not a download", connection.username, on_one_line(filename))
 
         return record
+
+
+def _log_refusal(username: str, remote_path: str, reason: RejectReason) -> None:
+    logger.debug("refusing %s to %s : %s", on_one_line(remote_path), username, reason.value)

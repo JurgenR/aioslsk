@@ -157,7 +157,6 @@ class BackgroundTask:
         before the new one runs its first round
         """
         if not self.is_running():
-            logger.debug("starting task : %s", self.name)
             self._task = self._scope.spawn(self._run(self._stopping), name=self.name)
             self._stopping = None
 
@@ -165,7 +164,6 @@ class BackgroundTask:
         """Cancel the task, returns it so the caller can wait for it"""
         task, self._task = self._task, None
         if task is not None:
-            logger.debug("cancelling task : %s", self.name)
             task.cancel()
             self._stopping = task
         return task

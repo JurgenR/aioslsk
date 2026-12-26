@@ -10,7 +10,6 @@ is no way to know that it is a part of the file as it is now
 
 from __future__ import annotations
 
-import logging
 import os
 from typing import BinaryIO, Protocol
 
@@ -33,8 +32,6 @@ from .service import TransferService
 from .upload_rules import UploadRules
 
 __all__ = ['FileConnector', 'UploadSender']
-
-logger = logging.getLogger(__name__)
 
 OFFER: int = 1
 """``direction`` of a ``PeerTransferRequest``: we send the file"""

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import logging
 
 from .._model.config import Config, InterestsConfig
 from .._model.events import Event, RecommendationsReceived, SimilarUsersReceived, UserInterestsReceived
@@ -21,8 +20,6 @@ from .session import SessionInfo
 __all__ = [
     'Interests',
 ]
-
-logger = logging.getLogger(__name__)
 
 
 def _recommendations(

@@ -12,6 +12,7 @@ from ..._model.hooks import Allow, Reject, UploadPolicy, UploadRequest
 from ..._model.transfers import TransferSnapshot
 from ..._model.users import UserSnapshot
 from ..._util.tasks import run_to_completion, run_uninterruptible
+from ..._util.text import on_one_line
 from ..shares.service import LocatedFile
 from ..shares.source import NotSharedError
 
@@ -94,7 +95,7 @@ class UploadRules:
             answer = self._policy.allow(request, self._describe(username))
 
         except Exception:
-            logger.exception("the upload policy failed for %s, refusing %s", username, remote_path)
+            logger.exception("the upload policy failed for %s, refusing %s", username, on_one_line(remote_path))
             return Reject(RejectReason.FILE_NOT_SHARED)
 
         if isinstance(answer, Allow):
@@ -103,7 +104,7 @@ class UploadRules:
         if isinstance(answer, Reject):
             return answer
 
-        logger.error("the upload policy answered %r for %s, refusing %s", answer, username, remote_path)
+        logger.error("the upload policy answered %r for %s, refusing %s", answer, username, on_one_line(remote_path))
         return Reject(RejectReason.FILE_NOT_SHARED)
 
     def rank(self, upload: TransferSnapshot) -> int:

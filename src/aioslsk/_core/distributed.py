@@ -374,7 +374,7 @@ class Distributed:
             return
 
         if peer.root == self._name or peer.level >= MAX_LEVEL:
-            logger.info("%s cannot be our parent : root=%s, level=%d", peer.username, peer.root, peer.level)
+            logger.debug("%s cannot be our parent : root=%s, level=%d", peer.username, peer.root, peer.level)
             self._drop(peer)
             return
 
@@ -471,6 +471,9 @@ class Distributed:
             return
 
         self._children[connection] = peer
+        if not connections:
+            logger.info("%s is our child : %d of at most %d", username, len(children) + 1, self._max_children)
+
         self._told_children = position
         messages: list[MessageDataclass] = [m.DistributedBranchLevel.Request(position.level)]
         if position.level:
@@ -544,7 +547,7 @@ class Distributed:
             peer.connection.send_nowait(*messages)
 
         except ConnectionOverloaded:
-            logger.info("%s does not read what we send, closing the connection", peer.username)
+            logger.debug("%s does not read what we send, closing the connection", peer.username)
             self._drop(peer, CloseReason.OVERLOADED)
 
         except ConnectionLost:
@@ -583,6 +586,11 @@ class Distributed:
         peer.connection.abort(reason)
         if role is _Role.CHILD:
             self._children.pop(peer.connection, None)
+            children = self.children
+            if peer.username not in children:
+                logger.info(
+                    "%s is not our child any more : %d of at most %d", peer.username, len(children), self._max_children
+                )
 
         if self._parent is peer:
             logger.info("%s is not our parent any more", peer.username)

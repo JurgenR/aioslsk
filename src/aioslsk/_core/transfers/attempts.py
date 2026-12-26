@@ -405,7 +405,7 @@ class AttemptRunner:
 
             attempt = self._attempts.get((connection.username, ticket))
             if attempt is None or attempt.file_connection.done():
-                logger.info(
+                logger.debug(
                     "file connection from %s for ticket %d is not wanted, closing it", connection.username, ticket
                 )
                 return
@@ -434,7 +434,7 @@ class AttemptRunner:
             outcome = AttemptOutcome.cancelled(progressed=attempt.moved > 0)
 
         except Exception as exc:
-            logger.exception("%s of %s with %s failed", record.direction.value, record.remote_path, record.username)
+            logger.exception("%s : the try failed in a way that was not expected", record)
             outcome = AttemptOutcome.failed(TransferFailure.INTERRUPTED, repr(exc), progressed=attempt.moved > 0)
             if self._scope.strict:
                 raise
@@ -511,7 +511,7 @@ class AttemptRunner:
             self._hooks.attempt_finished(attempt, attempt.outcome)
 
         except Exception:
-            logger.exception("the outcome of transfer %d could not be handled", attempt.transfer.id)
+            logger.exception("%s : the outcome could not be handled", attempt.transfer)
             if self._scope.strict:
                 raise
 
@@ -588,7 +588,7 @@ class AttemptRunner:
                 m.PeerTransferReply.Request(ticket=attempt.ticket, allowed=False, reason=reason)
             )
         except (ConnectionLost, PeerError):
-            logger.debug("could not refuse ticket %d of %s", attempt.ticket, attempt.transfer.username)
+            logger.debug("%s : could not refuse ticket %d", attempt.transfer, attempt.ticket)
 
     async def _await_connection(self, attempt: TransferAttempt) -> FileConnection | None:
         if not attempt.file_connection.done():
@@ -670,7 +670,7 @@ class AttemptRunner:
             was there before then, or nothing when the storage could not take
             back what was written
         """
-        refused = await _close(writer)
+        refused = await _close(record, writer)
         if refused is None:
             return None
 
@@ -691,12 +691,12 @@ class AttemptRunner:
             self._service.set_partial(record, record.data.incomplete_path, partial_size, stored)
             return refused
 
-        logger.warning("the partial data of transfer %d cannot be trusted, it starts over", record.id)
+        logger.warning("%s : the partial data cannot be trusted, it starts over", record)
         try:
             await self._service.distrust_partial(record)
 
         except StoreError:
-            logger.exception("could not store that the partial data of transfer %d cannot be trusted", record.id)
+            logger.exception("%s : could not store that the partial data cannot be trusted", record)
 
         return refused
 
@@ -709,18 +709,18 @@ class AttemptRunner:
         writer = await self._storage.open_partial(self._service.snapshot(record), size, resume=resume)
         if writer.offset > size:
             # Longer than the file: whatever it is, it is not the start of it
-            await _close(writer)
+            await _close(record, writer)
             writer = await self._storage.open_partial(self._service.snapshot(record), size, resume=False)
 
         return writer
 
 
-async def _close(writer: PartialWriter) -> OSError | None:
+async def _close(record: TransferRecord, writer: PartialWriter) -> OSError | None:
     try:
         await writer.close()
 
     except OSError as exc:
-        logger.warning("the partial data could not be closed : %s", exc)
+        logger.warning("%s : the partial data could not be closed : %s", record, exc)
         return exc
 
     return None

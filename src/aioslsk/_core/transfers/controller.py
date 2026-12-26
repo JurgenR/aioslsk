@@ -57,6 +57,7 @@ from ..._util.clock import Clock
 from ..._util.config_view import ConfigView
 from ..._util.tickets import TicketGenerator
 from ..._util.tasks import ScopeClosedError, TaskScope
+from ..._util.text import on_one_line
 from ..._util.timers import BackgroundTask, Timer
 from ...protocol import messages as m
 from ..session import SessionInfo
@@ -738,7 +739,8 @@ class TransferController:
             pass
 
         except Exception:
-            logger.exception("the upload of %s to %s could not be queued", request.remote_path, request.username)
+            path = on_one_line(request.remote_path)
+            logger.exception("the upload of %s to %s could not be queued", path, request.username)
             self._refusals.tell(request.username, request.remote_path, RejectReason.CANCELLED)
 
     def place_of_upload(self, username: str, remote_path: str) -> int | None:
@@ -825,7 +827,7 @@ class TransferController:
             self.attempts.abandon(attempt)
 
         except Exception:
-            logger.exception("the upload of %s to %s could not start", record.remote_path, record.username)
+            logger.exception("%s : could not start", record)
             run.attempt = None
             self.attempts.abandon(attempt)
             self._recover_admission(record)
@@ -957,7 +959,7 @@ class TransferController:
                     shared = False
 
                 except OSError as exc:
-                    logger.warning("cannot check the file of upload %s", record.id, exc_info=exc)
+                    logger.warning("%s : cannot check the file", record, exc_info=exc)
 
                 if shared and same:
                     continue
@@ -969,7 +971,7 @@ class TransferController:
                     if shared:
                         # Another file is there. This one may not be shared any
                         # more, and the next try sends the other one
-                        logger.info("the file of upload %s was replaced, interrupting it", record.id)
+                        logger.info("%s : the file was replaced, interrupting it", record)
                         self.attempts.drop_connection(record)
 
                     else:
@@ -1053,7 +1055,7 @@ class TransferController:
         if record.activity.step is AttemptStep.TRANSFERRING:
             self.refuse(connection, ticket, REASON_QUEUED)
         else:
-            logger.debug("ignoring the offer of %s from %s : a try is in progress", record.remote_path, record.username)
+            logger.debug("%s : ignoring an offer, a try is in progress", record)
 
     def _admit(self, record: TransferRecord, ticket: int, size: int | None, connection: MessageConnection) -> None:
         if self._stopped or not self.attempts.has_room(record.username):
@@ -1062,13 +1064,13 @@ class TransferController:
             return
 
         if size is None:
-            logger.warning("%s offers %s without a size", record.username, record.remote_path)
+            logger.debug("%s : refusing an offer without a size", record)
             self.refuse(connection, ticket, REASON_CANCELLED)
             return
 
         attempt = self.attempts.reserve(record, ticket, size, connection)
         if attempt is None:
-            logger.debug("%s offers %s with ticket %d, which is in use", record.username, record.remote_path, ticket)
+            logger.debug("%s : ignoring an offer with ticket %d, which is in use", record, ticket)
             return
 
         run = self._run(record)
@@ -1083,7 +1085,7 @@ class TransferController:
             self.refuse(connection, ticket, REASON_QUEUED)
 
         except Exception:
-            logger.exception("the offer of %s from %s could not be taken", record.remote_path, record.username)
+            logger.exception("%s : the offer could not be taken", record)
             run.attempt = None
             self.attempts.abandon(attempt)
             self._recover_admission(record)
@@ -1100,7 +1102,7 @@ class TransferController:
             self._move(record, TransferState.QUEUED)
 
         except Exception:
-            logger.exception("transfer %d could not be queued again after a failed offer", record.id)
+            logger.exception("%s : could not be queued again after a failed offer", record)
 
     def refuse(self, connection: MessageConnection, ticket: int, reason: str) -> None:
         """Tell the peer that its offer is not taken"""
@@ -1638,7 +1640,7 @@ class TransferController:
                 self._schedule(record)
 
         except StaleTransferError:
-            logger.debug("transfer %d is gone", record.id)
+            logger.debug("%s : was removed meanwhile", record)
 
     # The sweep
 
@@ -1660,7 +1662,7 @@ class TransferController:
             if next_at is not None and next_at.timestamp() > self._clock.time():
                 continue
 
-            logger.warning("transfer %d was waiting and no trigger was set, starting it", record.id)
+            logger.warning("%s : was waiting and no trigger was set, starting it", record)
             self._schedule(record)
 
         if self._unchecked:

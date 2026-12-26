@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable
+import logging
 
 import pytest
 
@@ -360,6 +361,22 @@ class TestChildren:
         both[0].take()
         await h.wire.receive(m.ServerSearchRequest.Response(3, 0x31, 'searcher', 7, 'some song'))
         assert both[0].sent == [SEARCH]
+
+    async def test_a_child_is_logged_once(self, h: Harness, caplog: pytest.LogCaptureFixture):
+        """Also when it has two connections for a while"""
+        h.distributed.speed_changed(ME, 2 * 5 * 1024)
+        caplog.set_level(logging.INFO, logger='aioslsk')
+        caplog.clear()
+        both = [await h.child(), await h.child()]
+        await h.child('other')
+        for peer in both:
+            await h.say(peer, None)
+
+        assert [record.getMessage() for record in caplog.records] == [
+            'child is our child : 1 of at most 2',
+            'other is our child : 2 of at most 2',
+            'child is not our child any more : 1 of at most 2',
+        ]
 
     async def test_the_connections_of_a_child_are_limited(self, h: Harness):
         await h.child()

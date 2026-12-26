@@ -538,7 +538,7 @@ class TestSweep:
         await h.settle()
 
         assert h.peers.asked() == 1
-        assert f"transfer {record.id} was waiting" in caplog.text
+        assert f"{record} : was waiting and no trigger was set" in caplog.text
 
     async def test_it_leaves_alone_what_waits_for_a_delay(self, h: Harness, caplog: pytest.LogCaptureFixture):
         h.users.statuses['alice'] = UserStatus.ONLINE

@@ -19,7 +19,7 @@ import logging
 from pathlib import Path
 from typing import Protocol
 
-from ..._model.enums import AttemptStep, TransferDirection, TransferState
+from ..._model.enums import AttemptStep, TransferDirection, TransferFailure, TransferState
 from ..._model.events import Event, TransferAdded, TransferRemoved, TransferStateChanged
 from ..._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnapshot
 from ..._model.types import TransferId
@@ -27,6 +27,7 @@ from ..._store.transfer_store import MAX_INTEGER, StoredTransfer, TransferStore
 from ..._util.clock import Clock
 from ..._util.clock import epoch_to_datetime
 from ..._util.tasks import ScopeClosedError, TaskScope
+from ..._util.text import on_one_line
 from ..users.follow import FollowReason
 from .record import (
     ACTIVE,
@@ -41,6 +42,11 @@ from .record import (
 __all__ = ['KEEP', 'Follower', 'Keep', 'StaleTransferError', 'TransferService', 'from_stored', 'to_stored']
 
 logger = logging.getLogger(__name__)
+
+LOCAL_FAILURES: frozenset[TransferFailure] = frozenset(
+    {TransferFailure.LOCAL_IO_ERROR, TransferFailure.INSUFFICIENT_SPACE}
+)
+"""What only the user of this computer can do something about"""
 
 TransferKey = tuple[str, str, TransferDirection]
 
@@ -270,7 +276,7 @@ class TransferService:
         except Exception:
             # What a policy or the settings make of it is not worth a failed
             # snapshot: the transfer itself tells it when it is used
-            logger.debug("no destination for transfer %d", record.id, exc_info=True)
+            logger.debug("no destination for %s", record, exc_info=True)
             return None
 
     # Loading and creating
@@ -394,6 +400,7 @@ class TransferService:
             stored = await self._store.insert(to_stored(record.data))
             record.data.id = TransferId(stored.id)
             self._register(record)
+            logger.debug("%s : added", record)
             self._publish(TransferAdded(self.snapshot(record)))
             if created is not None:
                 created(record)
@@ -441,7 +448,7 @@ class TransferService:
             # The index of the store does not forbid it, so a damaged store can
             # hold two. Both stay, as each can have progress and files that
             # nobody may discard for the user
-            logger.warning("transfers %d and %d are for the same file", records[0].id, record.id)
+            logger.warning("transfer %d is for the same file as %s", record.id, records[0])
 
         records.append(record)
         self._sync_following(record)
@@ -538,6 +545,7 @@ class TransferService:
         if step is not KEEP:
             record.activity.step = step
 
+        _log_change(record, previous)
         self._sync_following(record)
         self._on_changed(record, False)
         if publish:
@@ -730,6 +738,7 @@ class TransferService:
         _finished(record, local_path)
         record.activity.version = version
         previous = transition(record, TransferState.COMPLETE, now, recovering=recovering)
+        _log_change(record, previous)
         self._sync_following(record)
         self._on_changed(record, False)
         self._publish(TransferStateChanged(self.snapshot(record), previous))
@@ -778,8 +787,37 @@ class TransferService:
         self._sync_following(record)
         self._on_changed(record, False)
 
+        logger.debug("%s : removed", record)
         self._store.delete(record.id)
         self._publish(TransferRemoved(record.id, self.snapshot(record)))
+
+
+def _log_change(record: TransferRecord, previous: TransferState) -> None:
+    """What became of a transfer is for everybody, how it got there is not"""
+    data = record.data
+    if data.state is TransferState.TRANSFERRING:
+        logger.info("%s : started at byte %d of %d", record, record.activity.bytes_transferred, data.size or 0)
+
+    elif data.state is TransferState.COMPLETE:
+        logger.info("%s : complete, %d bytes", record, data.size or 0)
+
+    elif data.failure is not None and data.state is TransferState.FAILED:
+        failure = data.failure
+        why = failure.message or failure.reason.value
+        if failure.remote_reason is not None and failure.remote_reason not in why:
+            why = f"{why} : {failure.remote_reason}"
+
+        # The disk is ours to look at, what others refuse is not
+        level = logging.WARNING if failure.reason in LOCAL_FAILURES else logging.INFO
+        logger.log(level, "%s : failed : %s", record, on_one_line(why))
+
+    elif data.state is TransferState.QUEUED and previous in ACTIVE:
+        last = data.retry.last_failure
+        why = "it was given back" if last is None else last.value
+        logger.debug("%s : waits again after %d tries : %s", record, data.retry.attempts, why)
+
+    else:
+        logger.debug("%s : %s, was %s", record, data.state.value, previous.value)
 
 
 def _finished(record: TransferRecord, local_path: Path | None) -> None:

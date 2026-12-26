@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timedelta
-import logging
 from typing import Protocol
 
 from ..._model.config import SearchConfig
@@ -33,8 +32,6 @@ from ..remote_files import remote_files
 from .outgoing import OutgoingSearch
 
 __all__ = ['SearchService']
-
-logger = logging.getLogger(__name__)
 
 DEFAULT_WISHLIST_INTERVAL: float = 720
 """Seconds between two rounds when the server gives no usable interval"""

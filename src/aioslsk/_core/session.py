@@ -371,6 +371,7 @@ class Session:
         # send can be answered. Nothing below waits
         self._link.start_reading()
         self._kicked = False
+        logger.info("logged in as %s", info.username)
         self._begin_participation(info)
         self._set_state(ClientState.READY)
         return info
@@ -440,8 +441,10 @@ class Session:
     async def _keep_trying(self) -> None:
         attempt = 0
         while True:
-            await self._clock.sleep(self._delay(self._reconnect(), attempt))
+            delay = self._delay(self._reconnect(), attempt)
             attempt += 1
+            logger.debug("reconnecting in %.1f seconds (attempt %d)", delay, attempt)
+            await self._clock.sleep(delay)
             if self._state is not ClientState.RECONNECTING:
                 return
             if not self._reconnect().enabled:
@@ -482,6 +485,14 @@ class Session:
             return
 
         self._state = state
+        # Nothing brings the client back from there but the application
+        level = logging.WARNING if state is ClientState.DISCONNECTED else logging.INFO
+        if reason is None:
+            logger.log(level, "the client is %s", state.value)
+
+        else:
+            logger.log(level, "the client is %s : %s", state.value, reason.value)
+
         self._publish(ClientStateChanged(previous, state, reason))
 
 

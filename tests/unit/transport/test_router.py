@@ -1,6 +1,7 @@
 """The router"""
 
 import asyncio
+import logging
 
 import pytest
 
@@ -98,6 +99,22 @@ class TestDispatch:
 
     async def test_a_message_nobody_wants_is_dropped_quietly(self, router: Router):
         await router.dispatch(Ping.Response(), FakeConnection())
+
+
+class TestUnowned:
+    async def test_only_what_nobody_takes_is_logged(
+        self, router: Router, requests: RequestRegistry, caplog: pytest.LogCaptureFixture
+    ):
+        caplog.set_level(logging.DEBUG, logger='aioslsk')
+        async with requests.expect(GetUserStatus.Response, key='alice') as expectation:
+            await router.dispatch(status(), FakeConnection())
+            await expectation.wait(1)
+
+        assert caplog.records == []
+
+        await router.dispatch(status(), FakeConnection())
+
+        assert 'nobody takes GetUserStatus.Response' in caplog.text
 
 
 class TestFailures:

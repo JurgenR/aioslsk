@@ -185,7 +185,7 @@ class PeerConnector:
             try:
                 kind = PeerKind(init.typ)
             except ValueError:
-                logger.warning("unknown connection type %r from %s", init.typ, init.username)
+                logger.debug("unknown connection type %r from %s", init.typ, init.username)
                 streams.close()
                 return
 
@@ -193,7 +193,7 @@ class PeerConnector:
             await self._deliver(IncomingPeer(init.username, kind, connection, init.ticket, indirect=False))
 
         elif self._pierce.resolve(init.ticket, streams) == 0:
-            logger.warning("unknown pierce firewall ticket : %d", init.ticket)
+            logger.debug("nobody waits for a connection with ticket %d", init.ticket)
             streams.close()
 
     async def _deliver(self, incoming: IncomingPeer) -> None:
@@ -446,7 +446,7 @@ class PeerConnector:
                 raise
 
         except (PeerError, ValueError) as exc:
-            logger.warning("failed to fulfil the connect request of %s : %s", request.username, exc)
+            logger.debug("failed to fulfil the connect request of %s : %s", request.username, exc)
             self._refuse(request)
             return
 

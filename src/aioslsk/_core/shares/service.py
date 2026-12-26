@@ -24,7 +24,6 @@ import asyncio
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from functools import partial
-import logging
 from pathlib import Path
 from typing import BinaryIO
 
@@ -68,8 +67,6 @@ from .metadata import decode_attributes
 from .source import NotSharedError, open_shared
 
 __all__ = ['LocatedFile', 'Shares', 'VisibleShares']
-
-logger = logging.getLogger(__name__)
 
 CHECK_FILES: int = 2000
 """Files that are compared with new rules in one go"""

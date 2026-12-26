@@ -25,7 +25,6 @@ from dataclasses import asdict, dataclass
 import enum
 import errno
 import json
-import logging
 from pathlib import Path
 import re
 import sys
@@ -45,8 +44,6 @@ __all__ = [
     'numbered',
     'staging_name',
 ]
-
-logger = logging.getLogger(__name__)
 
 T = TypeVar('T')
 Ts = TypeVarTuple('Ts')

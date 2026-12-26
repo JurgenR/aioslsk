@@ -6,14 +6,11 @@ import asyncio
 from collections import Counter
 from collections.abc import Callable, Coroutine, Hashable
 from dataclasses import dataclass
-import logging
 from typing import Any, Generic, TypeVar
 
 from .tasks import TaskScope
 
 __all__ = ['Coalescer']
-
-logger = logging.getLogger(__name__)
 
 K = TypeVar('K', bound=Hashable)
 T = TypeVar('T')

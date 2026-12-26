@@ -26,6 +26,7 @@ from ..._model.enums import (
 from ..._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnapshot
 from ..._model.types import TransferId
 from ..._util.clock import epoch_to_datetime
+from ..._util.text import on_one_line
 
 __all__ = [
     'ACTIVE',
@@ -152,6 +153,12 @@ class TransferRecord:
     def __repr__(self) -> str:
         record = self.data
         return f"<TransferRecord {record.id} {record.direction.value} {record.state.value} {record.username!r}>"
+
+    def __str__(self) -> str:
+        """The transfer in a log, made when the line is written"""
+        record = self.data
+        what = f"{record.direction.value} {record.id} of {on_one_line(record.remote_path)}"
+        return f"{what} {'from' if record.direction is TransferDirection.DOWNLOAD else 'to'} {record.username}"
 
     @property
     def id(self) -> TransferId:

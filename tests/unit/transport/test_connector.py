@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
+import logging
 from typing import Any
 
 import pytest
@@ -691,8 +692,12 @@ class TestConnectToPeer:
             server.close()
             await server.wait_closed()
 
-    async def test_when_we_cannot_connect_the_server_is_told(self, make: Callable[..., Setup]):
+    async def test_when_we_cannot_connect_the_server_is_told(
+        self, make: Callable[..., Setup], caplog: pytest.LogCaptureFixture
+    ):
+        """It happens all the time, nobody has to be warned"""
         setup = make()
+        caplog.set_level(logging.INFO, logger='aioslsk')
 
         setup.connector._on_connect_to_peer(self.request(await unused_port()), None)  # type: ignore[arg-type]
 
@@ -700,6 +705,7 @@ class TestConnectToPeer:
         assert setup.link.sent == [m.CannotConnect.Request(ticket=33, username='bob')]
         assert setup.incoming == []
         await eventually(lambda: len(setup.scope) == 0)
+        assert [record for record in caplog.records if record.name.startswith('aioslsk')] == []
 
     async def test_a_peer_without_ports_cannot_be_connected_to(self, make: Callable[..., Setup]):
         setup = make()

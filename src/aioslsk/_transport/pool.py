@@ -124,7 +124,7 @@ class PeerPool:
 
         open_ones = self.connections(incoming.username)
         if len(open_ones) >= MAX_PEER_CONNECTIONS:
-            logger.warning("%s has %d open connections, closing a new one", incoming.username, len(open_ones))
+            logger.debug("%s has %d open connections, closing a new one", incoming.username, len(open_ones))
             connection.abort(CloseReason.OVERLOADED)
             return
 
@@ -228,6 +228,7 @@ class PeerPool:
         connection.body_sink = partial(self._requests.body_sink, connection)
         self._states[connection] = _State(connection, opened_by_peer)
         self._by_user.setdefault(username, []).append(connection)
+        logger.debug("%r : open, made by %s", connection, "the user" if opened_by_peer else "us")
         return True
 
     async def _read(self, connection: MessageConnection) -> None:
@@ -244,6 +245,8 @@ class PeerPool:
 
     def _forget(self, connection: MessageConnection) -> None:
         self._states.pop(connection, None)
+        reason = connection.close_reason
+        logger.debug("%r : closed : %s", connection, "unknown" if reason is None else reason.value)
         username = connection.username
         if username is None:
             return

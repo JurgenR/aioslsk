@@ -28,6 +28,7 @@ from ..._model.types import TransferId
 from ..._util.config_view import ConfigView
 from ..._util.turns import Turns
 from ..._util.tasks import run_to_completion, run_uninterruptible
+from ..._util.text import on_one_line
 from ..._util.fileops import FileOps
 from .finaliser import Finaliser, FinalisationRecord, Phase, existing_file
 
@@ -102,7 +103,7 @@ class _Writer:
             try:
                 self._storage._ops.close(fd)
             except OSError:
-                logger.warning("could not close %s", self.incomplete_path)
+                logger.warning("could not close %s", self.incomplete_path, exc_info=True)
 
     async def close(self) -> None:
         fd, self._fd = self._fd, None
@@ -140,7 +141,7 @@ class _Writer:
             self._storage._ops.truncate(fd, size)
 
         except OSError:
-            logger.warning("could not cut %s back to %d bytes", self.incomplete_path, size)
+            logger.warning("could not cut %s back to %d bytes", self.incomplete_path, size, exc_info=True)
 
 
 class FileSystemDownloadStorage:
@@ -472,7 +473,8 @@ class FileSystemDownloadStorage:
 
         except OSError:
             # Not a reason to do without the file: it is received like any other
-            logger.warning("cannot look for the file of transfer %d", transfer.id, exc_info=True)
+            path = on_one_line(transfer.remote_path)
+            logger.warning("cannot look for %s of %s in the downloads", path, transfer.username, exc_info=True)
             return False
 
         if found is None:

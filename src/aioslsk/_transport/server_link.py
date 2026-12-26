@@ -133,6 +133,7 @@ class ServerLink:
             raise RuntimeError("already connected")
 
         config = self._config()
+        logger.debug("connecting to the server %s:%d", config.server_host, config.server_port)
         try:
             async with self._clock.timeout(SERVER_CONNECT_TIMEOUT):
                 reader, writer = await asyncio.open_connection(config.server_host, config.server_port)
