@@ -6,7 +6,22 @@ import dataclasses
 import pytest
 
 from aioslsk._api.config_holder import ConfigHolder, restart_required
-from aioslsk._model.config import Config, Credentials, LimitsConfig, NetworkConfig, Reconnect
+from aioslsk._model.config import (
+    RESTART_SETTINGS,
+    Config,
+    Credentials,
+    InterestsConfig,
+    LimitsConfig,
+    NetworkConfig,
+    Reconnect,
+    RoomsConfig,
+    SearchConfig,
+    SharesConfig,
+    TransferConfig,
+    UserInfoConfig,
+    UsersConfig,
+    WishlistEntry,
+)
 from aioslsk._model.events import ConfigChanged, Event
 from tests.waiting import let_the_loop_run
 
@@ -273,6 +288,38 @@ class TestRestartRequired:
         assert restart_required(base, dataclasses.replace(base, credentials=Credentials('bob', 'x')))
         assert restart_required(base, make_config(listening_port=1234))
         assert restart_required(base, make_config(obfuscated_port=1234))
+
+    def test_the_public_names_are_the_settings_that_need_it(self):
+        changed = Config(
+            Credentials('bob', 'x'),
+            NetworkConfig(
+                server_host='elsewhere', listening_port=1, obfuscated_port=2, upnp=False, reconnect=Reconnect(False)
+            ),
+            data_dir='elsewhere',
+            transfers=TransferConfig(upload_slots=9),
+            info=UserInfoConfig('hello'),
+            users=UsersConfig(friends={'ann'}),
+            rooms=RoomsConfig(auto_join={'room'}),
+            interests=InterestsConfig(liked={'jazz'}),
+            shares=SharesConfig(scan_on_start=False),
+            search=SearchConfig(wishlist=(WishlistEntry('song'),)),
+        )
+        base = Config(Credentials('alice', 'x'), shares=SharesConfig(scan_on_start=True))
+        needed = set()
+        for field in dataclasses.fields(Config):
+            value = getattr(changed, field.name)
+            if field.name != 'network':
+                if restart_required(base, dataclasses.replace(base, **{field.name: value})):
+                    needed.add(field.name)
+
+                continue
+
+            for inner in dataclasses.fields(NetworkConfig):
+                network = dataclasses.replace(base.network, **{inner.name: getattr(value, inner.name)})
+                if restart_required(base, dataclasses.replace(base, network=network)):
+                    needed.add(f'network.{inner.name}')
+
+        assert needed == set(RESTART_SETTINGS)
 
     def test_the_rest_applies_at_once(self):
         base = make_config()

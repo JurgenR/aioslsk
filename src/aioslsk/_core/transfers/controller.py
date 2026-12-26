@@ -144,6 +144,8 @@ class _Runtime:
     """The peer dropped its queue for us: a place that comes is of the past
     until we ask again
     """
+    asked: bool = False
+    """The user asked for the upload again during the try"""
 
 
 class TransferUsers(Users, Protocol):
@@ -634,7 +636,12 @@ class TransferController:
         :return: what becomes of it, or why it is refused
         """
         record = self._service.find(username, remote_path, TransferDirection.UPLOAD)
-        if self._stopped or (record is not None and record.state in ACTIVE):
+        if self._stopped:
+            return UploadAnswer.BUSY
+
+        if record is not None and record.state in ACTIVE:
+            # The connection may be gone without us knowing it yet
+            self._run(record).asked = True
             return UploadAnswer.BUSY
 
         if record is not None and record.state in (TransferState.PAUSED, TransferState.ABORTED):
@@ -809,6 +816,7 @@ class TransferController:
         try:
             self.attempts.launch(attempt)
             run.attempt = attempt
+            run.asked = False
             self._move(record, TransferState.CONNECTING, step=AttemptStep.NEGOTIATING)
             return True
 
@@ -1617,7 +1625,13 @@ class TransferController:
                     self._tell_refused(record, reason)
 
             elif record.state in ACTIVE:
-                self._move(record, TransferState.QUEUED, retry=decision.retry)
+                retry = decision.retry
+                if self._run(record).asked:
+                    # As when the user asks while it waits, there is no reason
+                    # to wait for a delay
+                    retry = replace(retry, next_attempt_at=None)
+
+                self._move(record, TransferState.QUEUED, retry=retry)
 
             else:
                 self._service.set_retry(record, decision.retry)

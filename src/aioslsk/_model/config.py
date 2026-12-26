@@ -21,6 +21,7 @@ from .paths import StrPath, to_path
 from .plain import from_plain, to_plain
 
 __all__ = [
+    'RESTART_SETTINGS',
     'Config',
     'Credentials',
     'DownloadConfig',
@@ -57,6 +58,16 @@ DEFAULT_UPLOAD_SLOTS: int = 2
 INCOMPLETE_DIRECTORY: str = '.incomplete'
 DEFAULT_EXCLUDED_NAMES: tuple[str, ...] = ('Thumbs.db', 'desktop.ini')
 LAYOUT_FIELDS: frozenset[str] = frozenset({'username', 'parent', 'path'})
+RESTART_SETTINGS: tuple[str, ...] = (
+    'credentials',
+    'network.listening_port',
+    'network.obfuscated_port',
+    'data_dir',
+)
+"""The settings that only take effect when the client starts again, as the names
+of the fields from :class:`Config` with dots in between. A change of anything
+in a section that is named here needs it
+"""
 
 
 def _check_finite(name: str, value: float) -> None:
