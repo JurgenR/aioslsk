@@ -65,13 +65,13 @@ class SearchOutcome(enum.Enum):
     """What became of a search"""
 
     ANSWERED = 'answered'
-    NOT_SENT = 'found something, but it could not be sent'
-    NOTHING_FOUND = 'nothing found'
+    NOT_SENT = 'not delivered'
+    NOTHING_FOUND = 'without results'
     FAILED = 'failed'
-    FULL = 'dropped, too many are waiting'
-    EXPIRED = 'dropped, it waited too long'
-    DUPLICATE = 'dropped, it came before'
-    INVALID = 'dropped, not a query that we answer'
+    FULL = 'dropped (queue full)'
+    EXPIRED = 'dropped (expired)'
+    DUPLICATE = 'dropped (duplicate)'
+    INVALID = 'dropped (invalid query)'
 
 
 DROPPED: tuple[SearchOutcome, ...] = (SearchOutcome.FULL, SearchOutcome.EXPIRED)
@@ -256,7 +256,7 @@ class SearchResponder:
             found = await self._find(waiting, phrases)
 
         except StoreError as exc:
-            logger.warning("cannot search for %s", search.username, exc_info=exc)
+            logger.warning("failed to process search from %s", search.username, exc_info=exc)
             self._count(search, SearchOutcome.FAILED)
             return None
 
@@ -292,10 +292,10 @@ class SearchResponder:
                     outcome = SearchOutcome.ANSWERED
 
         except (PeerError, ConnectionLost) as exc:
-            logger.debug("%s did not get the results of a search : %s", search.username, exc)
+            logger.debug("failed to deliver search results to %s : %s", search.username, exc)
 
         except StoreError as exc:
-            logger.warning("cannot search for %s", search.username, exc_info=exc)
+            logger.warning("failed to process search from %s", search.username, exc_info=exc)
             outcome = SearchOutcome.FAILED
 
         finally:
@@ -346,5 +346,5 @@ class SearchResponder:
         if self._logged_at is None or now - self._logged_at >= LOG_INTERVAL:
             self._logged_at = now
             counts = ', '.join(f'{count} {outcome.value}' for outcome, count in self._logged.items())
-            logger.info("there are more searches than we can answer : %s", counts)
+            logger.info("incoming searches exceed capacity : %s", counts)
             self._logged.clear()

@@ -478,7 +478,7 @@ class _ClientRun:
 
     def fail(self, exc: BaseException | None) -> None:
         """A task that the client cannot do without failed"""
-        logger.error("stopping the client because of an internal error", exc_info=exc)
+        logger.error("internal error, stopping the client", exc_info=exc)
         try:
             self._supervisor.spawn(self.stop(StateReason.INTERNAL_ERROR), name='stop')
 
@@ -530,7 +530,7 @@ class _ClientRun:
             unfinished += [task.get_name() for task in self.scope.unfinished_owning]
             incomplete = bool(unfinished)
             if incomplete:
-                logger.warning("the client stopped, but not everything is closed yet : %s", ', '.join(unfinished))
+                logger.warning("client stopped with resources still open : %s", ', '.join(unfinished))
             self._holder.release()
             self.session.stopped(StateReason.STOP_INCOMPLETE if incomplete else self._stop_reason)
 
@@ -560,7 +560,7 @@ class _ClientRun:
                     await result
 
             except Exception as exc:
-                logger.debug("closing %s failed : %r", name, exc)
+                logger.debug("failed to close %s : %r", name, exc)
                 failures.append(exc)
 
         step = Once(run, name=f'client/stop/{name}')
@@ -570,7 +570,7 @@ class _ClientRun:
                 await step.run()
 
         except TimeoutError:
-            logger.warning("closing %s is not done after %s seconds, going on without waiting for it", name, deadline)
+            logger.warning("closing %s timed out after %s seconds, continuing", name, deadline)
 
     async def _stop_transfers(self) -> None:
         if self.transfers is not None:
@@ -613,7 +613,7 @@ class _ClientRun:
                 await self.transfer_store.flush()
 
         except Exception as exc:
-            logger.error("the transfer changes were not written, they are lost", exc_info=exc)
+            logger.error("transfer changes could not be written and are lost", exc_info=exc)
             failures.append(exc)
 
         try:
@@ -641,7 +641,7 @@ class _ClientRun:
             await self._bus.close(EVENT_DELIVERY_TIMEOUT)
 
         except Exception:
-            logger.exception("closing the event delivery failed")
+            logger.exception("failed to close event delivery")
 
 
 class Client:

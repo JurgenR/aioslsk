@@ -193,14 +193,14 @@ class PeerConnector:
             await self._deliver(IncomingPeer(init.username, kind, connection, init.ticket, indirect=False))
 
         elif self._pierce.resolve(init.ticket, streams) == 0:
-            logger.debug("nobody waits for a connection with ticket %d", init.ticket)
+            logger.debug("unknown ticket in pierce firewall message : %d", init.ticket)
             streams.close()
 
     async def _deliver(self, incoming: IncomingPeer) -> None:
         acceptor = self._acceptors.get(incoming.kind)
         if acceptor is None:
             logger.warning(
-                "nobody takes %s connections, closing the one from %s", incoming.kind.name, incoming.username
+                "unsupported connection type %s, closing connection from %s", incoming.kind.name, incoming.username
             )
             await incoming.connection.close()
             return
@@ -208,7 +208,7 @@ class PeerConnector:
         try:
             acceptor(incoming)
         except Exception:
-            logger.exception("the acceptor of %s connections failed", incoming.kind.name)
+            logger.exception("failed to accept incoming %s connection", incoming.kind.name)
             await incoming.connection.close()
             if self._scope.strict:
                 raise
@@ -297,7 +297,7 @@ class PeerConnector:
         try:
             return await attempt()
         except (PeerError, ConnectionLost) as exc:
-            logger.debug("connect attempt failed : %r", exc)
+            logger.debug("connection attempt failed : %r", exc)
             return None
 
     async def _direct(self, ticket: int, username: str, kind: PeerKind, address: Endpoint | None) -> PeerConnection:
@@ -415,7 +415,7 @@ class PeerConnector:
 
     def _on_connect_to_peer(self, message: m.ConnectToPeer.Response, connection: MessageConnection) -> None:
         if self._fulfilling >= MAX_CONNECT_REQUESTS:
-            logger.warning("too many connect requests, refusing the one of %s", message.username)
+            logger.warning("too many connect requests, refusing request from %s", message.username)
             self._refuse(message)
             return
 
@@ -446,7 +446,7 @@ class PeerConnector:
                 raise
 
         except (PeerError, ValueError) as exc:
-            logger.debug("failed to fulfil the connect request of %s : %s", request.username, exc)
+            logger.debug("failed to fulfil connect request from %s : %s", request.username, exc)
             self._refuse(request)
             return
 
@@ -457,7 +457,7 @@ class PeerConnector:
         try:
             self._link.send_nowait(m.CannotConnect.Request(ticket=request.ticket, username=request.username))
         except ConnectionLost:
-            logger.debug("cannot tell the server that %s was not reachable", request.username)
+            logger.debug("failed to report %s as unreachable : not connected to the server", request.username)
 
 
 def _abort_all(tasks: list[asyncio.Task[PeerConnection | None]], *, except_for: PeerConnection) -> None:

@@ -400,14 +400,12 @@ class AttemptRunner:
             try:
                 ticket = await connection.read_ticket(TICKET_TIMEOUT)
             except ConnectionLost as exc:
-                logger.debug("no ticket from %s : %s", connection.username, exc)
+                logger.debug("no ticket received from %s : %s", connection.username, exc)
                 return
 
             attempt = self._attempts.get((connection.username, ticket))
             if attempt is None or attempt.file_connection.done():
-                logger.debug(
-                    "file connection from %s for ticket %d is not wanted, closing it", connection.username, ticket
-                )
+                logger.debug("closing unexpected file connection from %s (ticket=%d)", connection.username, ticket)
                 return
 
             attempt.file_connection.set_result(connection)
@@ -434,7 +432,7 @@ class AttemptRunner:
             outcome = AttemptOutcome.cancelled(progressed=attempt.moved > 0)
 
         except Exception as exc:
-            logger.exception("%s : the try failed in a way that was not expected", record)
+            logger.exception("%s : unexpected error during transfer attempt", record)
             outcome = AttemptOutcome.failed(TransferFailure.INTERRUPTED, repr(exc), progressed=attempt.moved > 0)
             if self._scope.strict:
                 raise
@@ -463,7 +461,7 @@ class AttemptRunner:
             raise
 
         except Exception:
-            logger.warning("a file connection could not be closed, aborting it", exc_info=True)
+            logger.warning("failed to close file connection, aborting it", exc_info=True)
             connection.abort()
 
     def _on_task_done(self, attempt: TransferAttempt, task: asyncio.Task[None]) -> None:
@@ -511,7 +509,7 @@ class AttemptRunner:
             self._hooks.attempt_finished(attempt, attempt.outcome)
 
         except Exception:
-            logger.exception("%s : the outcome could not be handled", attempt.transfer)
+            logger.exception("%s : failed to process the outcome of the attempt", attempt.transfer)
             if self._scope.strict:
                 raise
 
@@ -588,7 +586,7 @@ class AttemptRunner:
                 m.PeerTransferReply.Request(ticket=attempt.ticket, allowed=False, reason=reason)
             )
         except (ConnectionLost, PeerError):
-            logger.debug("%s : could not refuse ticket %d", attempt.transfer, attempt.ticket)
+            logger.debug("%s : failed to send refusal (ticket=%d)", attempt.transfer, attempt.ticket)
 
     async def _await_connection(self, attempt: TransferAttempt) -> FileConnection | None:
         if not attempt.file_connection.done():
@@ -691,12 +689,12 @@ class AttemptRunner:
             self._service.set_partial(record, record.data.incomplete_path, partial_size, stored)
             return refused
 
-        logger.warning("%s : the partial data cannot be trusted, it starts over", record)
+        logger.warning("%s : partial data is unreliable, restarting from the beginning", record)
         try:
             await self._service.distrust_partial(record)
 
         except StoreError:
-            logger.exception("%s : could not store that the partial data cannot be trusted", record)
+            logger.exception("%s : failed to store that partial data is unreliable", record)
 
         return refused
 
@@ -720,7 +718,7 @@ async def _close(record: TransferRecord, writer: PartialWriter) -> OSError | Non
         await writer.close()
 
     except OSError as exc:
-        logger.warning("%s : the partial data could not be closed : %s", record, exc)
+        logger.warning("%s : failed to close partial data : %s", record, exc)
         return exc
 
     return None

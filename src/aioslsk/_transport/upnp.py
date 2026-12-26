@@ -102,10 +102,10 @@ class AsyncUpnpClient:
                 entry = await device.async_get_generic_port_mapping_entry(index)
             except UpnpActionResponseError as exc:
                 if not (exc.status == 500 and exc.error_code == SPECIFIED_ARRAY_INDEX_INVALID):
-                    logger.debug("failed to get entry %d on device %r", index, device.name, exc_info=exc)
+                    logger.debug("UPnP: failed to get port mapping %d of device %r", index, device.name, exc_info=exc)
                 break
             except Exception as exc:
-                logger.debug("failed to get entry %d on device %r", index, device.name, exc_info=exc)
+                logger.debug("UPnP: failed to get port mapping %d of device %r", index, device.name, exc_info=exc)
                 break
 
             if entry is None:
@@ -147,7 +147,7 @@ class AsyncUpnpClient:
         if headers['ST'] not in IgdDevice.DEVICE_TYPES:
             return
 
-        logger.debug("found a router with UPnP : %r", headers)
+        logger.debug("UPnP: found gateway device : %r", headers)
         if self._factory is None:
             self._factory = UpnpFactory(AiohttpRequester())
 
@@ -195,7 +195,7 @@ class PortMapper:
             return await self._map_ports()
         except Exception as exc:
             # A network without UPnP is normal, and not worth more than a line
-            logger.warning("UPnP: failed to map the ports : %r", exc)
+            logger.warning("UPnP: failed to map ports : %r", exc)
             return self._check_interval
 
     async def _map_ports(self) -> float:
@@ -204,7 +204,7 @@ class PortMapper:
 
         gateways = await self._client.search_gateways(ip_address, self._search_timeout)
         if not gateways:
-            logger.info("UPnP: no router was found, open the ports %s yourself", ', '.join(map(str, ports)))
+            logger.info("UPnP: no gateway device found, ports %s require manual forwarding", ', '.join(map(str, ports)))
 
         remaining: list[float] = []
 
@@ -223,7 +223,7 @@ class PortMapper:
         # Back before the first lease runs out, and not in a tight loop
         due = [left - UPNP_RENEW_MARGIN for left in remaining]
         next_check = max(min([*due, self._check_interval]), UPNP_MIN_CHECK_INTERVAL)
-        logger.debug("UPnP: looking at the ports again in %d seconds", next_check)
+        logger.debug("UPnP: next port mapping check in %d seconds", next_check)
         return next_check
 
     @staticmethod
@@ -246,7 +246,7 @@ class PortMapper:
     async def _map(self, gateway: UpnpGateway, internal_ip: str, port: int) -> bool:
         try:
             await self._client.add_mapping(gateway, internal_ip, port, self._lease_duration)
-            logger.info("UPnP: port %d is open on the router %s", port, gateway.name)
+            logger.info("UPnP: mapped port %d on device %s", port, gateway.name)
             return True
         except Exception as exc:
             logger.warning("UPnP: failed to map port %s:%d on device %s", internal_ip, port, gateway.name, exc_info=exc)

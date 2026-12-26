@@ -69,11 +69,11 @@ class Chat:
         send_if_connected(
             self._link,
             m.PrivateChatMessageAck.Request(message.chat_id),
-            what=f"the acknowledgement of {message.chat_id}",
+            what=f"acknowledgement of message {message.chat_id}",
         )
 
         if BlockFlag.MESSAGES in self._config().blocked.get(message.username, BlockFlag.NONE):
-            logger.debug("dropped a message of blocked user %s", message.username)
+            logger.debug("ignored private message from blocked user %s", message.username)
             return
 
         self._publish(

@@ -373,9 +373,9 @@ class TestChildren:
             await h.say(peer, None)
 
         assert [record.getMessage() for record in caplog.records] == [
-            'child is our child : 1 of at most 2',
-            'other is our child : 2 of at most 2',
-            'child is not our child any more : 1 of at most 2',
+            'distributed child connected : child (1/2)',
+            'distributed child connected : other (2/2)',
+            'distributed child disconnected : child (1/2)',
         ]
 
     async def test_the_connections_of_a_child_are_limited(self, h: Harness):

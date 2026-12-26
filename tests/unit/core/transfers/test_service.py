@@ -657,7 +657,7 @@ class TestLoad:
         await harness.service.load()
 
         assert len(harness.service) == 2
-        assert 'same file' in caplog.text
+        assert 'duplicate transfer' in caplog.text
 
 
 def stored_data(**changes: Any) -> TransferData:
@@ -854,18 +854,18 @@ class TestLog:
         assert self.said(caplog) == (logging.DEBUG, f'{name} : added')
 
         harness.service.move(record, S.CONNECTING)
-        assert self.said(caplog) == (logging.DEBUG, f'{name} : connecting, was queued')
+        assert self.said(caplog) == (logging.DEBUG, f'{name} : state changed to connecting (was queued)')
 
         harness.service.set_size(record, 900)
         harness.service.move(record, S.TRANSFERRING)
-        assert self.said(caplog) == (logging.INFO, f'{name} : started at byte 0 of 900')
+        assert self.said(caplog) == (logging.INFO, f'{name} : started (offset 0 of 900 bytes)')
 
         retry = RetryInfo(attempts=2, last_failure=TransferFailure.INTERRUPTED)
         harness.service.move(record, S.QUEUED, retry=retry)
-        assert self.said(caplog) == (logging.DEBUG, f'{name} : waits again after 2 tries : interrupted')
+        assert self.said(caplog) == (logging.DEBUG, f'{name} : requeued after 2 attempts : interrupted')
 
         await harness.service.complete_download(record, None)
-        assert self.said(caplog) == (logging.INFO, f'{name} : complete, 900 bytes')
+        assert self.said(caplog) == (logging.INFO, f'{name} : completed (900 bytes)')
 
         harness.service.remove(record)
         assert self.said(caplog) == (logging.DEBUG, f'{name} : removed')

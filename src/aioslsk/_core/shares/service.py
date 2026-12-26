@@ -732,7 +732,7 @@ class Shares:
         message = m.SharedFoldersFiles.Request(counts.folders, counts.files)
         if message != self._announced:
             self._announced = message
-            send_if_connected(self._link, message, what="the number of shared files")
+            send_if_connected(self._link, message, what="shared file count")
 
 
 def _remote_file(prefix: str, file: StoredFile) -> RemoteFile:

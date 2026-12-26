@@ -232,7 +232,7 @@ class Session:
         if self._state is not ClientState.READY:
             return
 
-        send_if_connected(self._link, m.SetStatus.Request(status.value), what="our status")
+        send_if_connected(self._link, m.SetStatus.Request(status.value), what="user status")
         if self._on_status is not None:
             self._on_status(status)
 
@@ -288,7 +288,7 @@ class Session:
         if self._state is not ClientState.READY:
             return
 
-        logger.info("the connection to the server ended : %s", reason.value)
+        logger.info("connection to the server closed : %s", reason.value)
         kicked, self._kicked = self._kicked, False
         if kicked:
             self._lose(ClientState.DISCONNECTED, StateReason.KICKED)
@@ -433,7 +433,7 @@ class Session:
         try:
             await self._keep_trying()
         except Exception as exc:
-            logger.exception("reconnecting failed in a way that cannot be recovered from")
+            logger.exception("unrecoverable error while reconnecting")
             if self._on_failure is not None:
                 self._on_failure(exc)
             raise
@@ -463,7 +463,7 @@ class Session:
                 if exc.reason is CloseReason.EOF:
                     self._lose(ClientState.DISCONNECTED, StateReason.REFUSED)
                     return
-                logger.info("reconnecting failed (attempt %d) : %s", attempt, exc)
+                logger.info("reconnect attempt %d failed : %s", attempt, exc)
             else:
                 self._reconnecting = None
                 return
@@ -488,10 +488,10 @@ class Session:
         # Nothing brings the client back from there but the application
         level = logging.WARNING if state is ClientState.DISCONNECTED else logging.INFO
         if reason is None:
-            logger.log(level, "the client is %s", state.value)
+            logger.log(level, "client state changed to %s", state.value)
 
         else:
-            logger.log(level, "the client is %s : %s", state.value, reason.value)
+            logger.log(level, "client state changed to %s : %s", state.value, reason.value)
 
         self._publish(ClientStateChanged(previous, state, reason))
 

@@ -195,7 +195,7 @@ class Rooms:
             messages.append(m.TogglePrivateRoomInvites.Request(self._invites))
         if self._public_chat is not None:
             messages.append(m.EnablePublicChat.Request() if self._public_chat else m.DisablePublicChat.Request())
-        send_if_connected(self._link, *messages, what="the messages to the rooms")
+        send_if_connected(self._link, *messages, what="room messages")
 
         # What we want to be in stays until it is left or refused: a session
         # that ends before the rooms are joined must not lose them
@@ -227,7 +227,7 @@ class Rooms:
             await self.join(name, private)
 
         except (AioSlskError, ConnectionLost) as exc:
-            logger.warning("could not join room %s : %s", name, exc)
+            logger.warning("failed to join room %s : %s", name, exc)
 
     # Asking
 
@@ -359,7 +359,7 @@ class Rooms:
 
         except (RequestTimeoutError, NotConnectedError) as exc:
             # Not asked again: the next session starts without the room
-            logger.warning("could not leave room %s that was joined late : %s", name, exc)
+            logger.warning("failed to leave room %s after a late join : %s", name, exc)
 
     async def send_message(self, name: str, text: str) -> None:
         """Say something in a room that we are in, returns when the server
@@ -527,7 +527,7 @@ class Rooms:
             self._wanted[room.name] = room.private
 
         elif room.name not in self._leaves:
-            logger.info("leaving room %s, it was joined after we gave up on it", room.name)
+            logger.info("leaving room %s : joined after the request timed out", room.name)
             # In the place of the leave of a caller, so that a join of the room
             # waits for the answer instead of trusting the membership
             self._leaves.start(room.name, lambda: self._leave_unwanted(room.name))
@@ -553,7 +553,7 @@ class Rooms:
 
     def _on_cannot_create(self, message: m.CannotCreateRoom.Response, connection: MessageConnection) -> None:
         # The waiter of join() is woken with it
-        logger.info("the server does not let us join room %s", message.room)
+        logger.info("server refused to join room %s", message.room)
         self._wanted.pop(message.room, None)
 
     def _unfollow_members(self, room: _Room) -> None:

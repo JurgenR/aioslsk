@@ -113,7 +113,7 @@ class PeerInfo:
     def _answer(self, connection: MessageConnection, what: str, make: Callable[[], Awaitable[Reply | None]]) -> None:
         waiting = self._waiting.setdefault(connection, Counter())
         if waiting[what] >= MAX_WAITING[what]:
-            logger.debug("%s asks for the %s again and again, ignoring it", connection.username, what)
+            logger.debug("ignored request from %s for %s : too many pending requests", connection.username, what)
             return
 
         if not self._scope.closing:
@@ -140,10 +140,10 @@ class PeerInfo:
                             return
 
                 except ConnectionLost as exc:
-                    logger.debug("%s did not get the reply about the %s : %s", connection.username, what, exc)
+                    logger.debug("failed to send reply to %s for %s : %s", connection.username, what, exc)
 
                 except StoreError as exc:
-                    logger.warning("cannot tell %s about the %s", connection.username, what, exc_info=exc)
+                    logger.warning("failed to create reply to %s for %s", connection.username, what, exc_info=exc)
 
             finally:
                 turn.release()

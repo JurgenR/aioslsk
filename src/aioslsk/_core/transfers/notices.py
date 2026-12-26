@@ -53,5 +53,5 @@ class RefusalNotices:
                 await self._peers.send(username, *messages)
 
             except (PeerError, ConnectionLost) as exc:
-                logger.debug("%s was not told about %d refused files : %s", username, len(messages), exc)
+                logger.debug("failed to notify %s of %d refused files : %s", username, len(messages), exc)
                 return

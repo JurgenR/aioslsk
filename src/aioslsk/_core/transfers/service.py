@@ -276,7 +276,7 @@ class TransferService:
         except Exception:
             # What a policy or the settings make of it is not worth a failed
             # snapshot: the transfer itself tells it when it is used
-            logger.debug("no destination for %s", record, exc_info=True)
+            logger.debug("failed to determine destination for %s", record, exc_info=True)
             return None
 
     # Loading and creating
@@ -448,7 +448,7 @@ class TransferService:
             # The index of the store does not forbid it, so a damaged store can
             # hold two. Both stay, as each can have progress and files that
             # nobody may discard for the user
-            logger.warning("transfer %d is for the same file as %s", record.id, records[0])
+            logger.warning("duplicate transfer %d for %s", record.id, records[0])
 
         records.append(record)
         self._sync_following(record)
@@ -796,10 +796,10 @@ def _log_change(record: TransferRecord, previous: TransferState) -> None:
     """What became of a transfer is for everybody, how it got there is not"""
     data = record.data
     if data.state is TransferState.TRANSFERRING:
-        logger.info("%s : started at byte %d of %d", record, record.activity.bytes_transferred, data.size or 0)
+        logger.info("%s : started (offset %d of %d bytes)", record, record.activity.bytes_transferred, data.size or 0)
 
     elif data.state is TransferState.COMPLETE:
-        logger.info("%s : complete, %d bytes", record, data.size or 0)
+        logger.info("%s : completed (%d bytes)", record, data.size or 0)
 
     elif data.failure is not None and data.state is TransferState.FAILED:
         failure = data.failure
@@ -813,11 +813,11 @@ def _log_change(record: TransferRecord, previous: TransferState) -> None:
 
     elif data.state is TransferState.QUEUED and previous in ACTIVE:
         last = data.retry.last_failure
-        why = "it was given back" if last is None else last.value
-        logger.debug("%s : waits again after %d tries : %s", record, data.retry.attempts, why)
+        why = "no failure" if last is None else last.value
+        logger.debug("%s : requeued after %d attempts : %s", record, data.retry.attempts, why)
 
     else:
-        logger.debug("%s : %s, was %s", record, data.state.value, previous.value)
+        logger.debug("%s : state changed to %s (was %s)", record, data.state.value, previous.value)
 
 
 def _finished(record: TransferRecord, local_path: Path | None) -> None:

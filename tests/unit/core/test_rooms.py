@@ -1080,7 +1080,7 @@ class TestAutoJoin:
         await w.h.receive(m.CannotCreateRoom.Response('a'))
         await let_the_loop_run()
 
-        assert "could not join room a" in caplog.text
+        assert "failed to join room a" in caplog.text
 
 
 class TestWithoutAConnection:

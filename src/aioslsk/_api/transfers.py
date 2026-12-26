@@ -225,7 +225,7 @@ class Transfers:
             await self._ask(users, username, remote_directory, recursive, timeout, found)
 
         if found.refused:
-            logger.warning("%s sent %d files without a usable name, they are not queued", username, found.refused)
+            logger.warning("skipped %d files from %s : unusable file name", found.refused, username)
 
         queued: builtins.list[Transfer] = []
 

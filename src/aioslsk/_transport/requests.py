@@ -240,7 +240,7 @@ class RequestRegistry:
         if expectation is not None:
             return expectation.begin(connection, size)
 
-        logger.debug("skipping %s of %s, nobody asked for it", msg_type.__qualname__, connection.username)
+        logger.debug("ignored unrequested %s from %s", msg_type.__qualname__, connection.username)
         return Skip()
 
     def _add_body(self, expectation: BodyExpectation) -> None:

@@ -77,7 +77,7 @@ class Router:
 
         woken = self._requests.resolve(message, connection)
         if entry is None and not woken:
-            logger.debug("%r : nobody takes %s", connection, type(message).__qualname__)
+            logger.debug("%r : unhandled message %s", connection, type(message).__qualname__)
 
         if self._observer is not None:
             self._observer(message, connection)

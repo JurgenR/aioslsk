@@ -271,7 +271,7 @@ class ManualClock(Clock):
                 return
 
             if time.monotonic() >= deadline:
-                logger.warning("work in a thread is not done after %s seconds", THREAD_WORK_TIMEOUT)
+                logger.warning("thread work not completed after %s seconds", THREAD_WORK_TIMEOUT)
                 return
 
             await asyncio.sleep(THREAD_WORK_POLL)

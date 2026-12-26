@@ -73,7 +73,7 @@ class TestWatch:
             del watch
             gc.collect()
 
-        assert "dropped without cancel()" in caplog.text
+        assert "discarded without cancel()" in caplog.text
         assert released == []
 
     async def test_a_watch_that_was_cancelled_is_not_logged(self, caplog: pytest.LogCaptureFixture):

@@ -64,7 +64,7 @@ def _peer_address(writer: asyncio.StreamWriter) -> tuple[str, int]:
 
 
 def _drop(owner: object, writer: asyncio.StreamWriter) -> None:
-    logger.warning("%r : closing took too long, dropping %d bytes", owner, writer.transport.get_write_buffer_size())
+    logger.warning("%r : close timed out, discarding %d bytes", owner, writer.transport.get_write_buffer_size())
     writer.transport.abort()
 
 
@@ -226,7 +226,7 @@ class MessageConnection:
                     self._abort(CloseReason.PROTOCOL_ERROR)
                     raise ConnectionLost(CloseReason.PROTOCOL_ERROR, str(exc)) from exc
                 except ProtocolError as exc:
-                    logger.warning("%r : skipping a message that cannot be decoded : %s", self, exc)
+                    logger.warning("%r : failed to decode message : %s", self, exc)
             finally:
                 self._release_frame()
 
@@ -516,7 +516,7 @@ class MessageConnection:
             self._idle = self._clock.call_later(remaining, self._on_idle)
             return
 
-        logger.debug("%r : idle for %s seconds", self, self._read_timeout)
+        logger.debug("%r : idle timeout after %s seconds", self, self._read_timeout)
         self._abort(CloseReason.TIMEOUT)
 
     def _abort(self, reason: CloseReason) -> None:
@@ -683,7 +683,7 @@ class FileConnection:
                     pass
 
         except (TimeoutError, OSError) as exc:
-            logger.debug("%r : not closed by the peer : %r", self, exc)
+            logger.debug("%r : connection was not closed by the peer : %r", self, exc)
 
     def abort(self) -> None:
         """Close the connection without waiting for it to finish"""

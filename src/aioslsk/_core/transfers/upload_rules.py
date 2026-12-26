@@ -95,7 +95,7 @@ class UploadRules:
             answer = self._policy.allow(request, self._describe(username))
 
         except Exception:
-            logger.exception("the upload policy failed for %s, refusing %s", username, on_one_line(remote_path))
+            logger.exception("upload policy failed for %s, refusing upload of %s", username, on_one_line(remote_path))
             return Reject(RejectReason.FILE_NOT_SHARED)
 
         if isinstance(answer, Allow):
@@ -104,7 +104,12 @@ class UploadRules:
         if isinstance(answer, Reject):
             return answer
 
-        logger.error("the upload policy answered %r for %s, refusing %s", answer, username, on_one_line(remote_path))
+        logger.error(
+            "upload policy returned invalid result %r for %s, refusing upload of %s",
+            answer,
+            username,
+            on_one_line(remote_path),
+        )
         return Reject(RejectReason.FILE_NOT_SHARED)
 
     def rank(self, upload: TransferSnapshot) -> int:
@@ -112,7 +117,7 @@ class UploadRules:
             return self._policy.rank(upload, self._describe(upload.username))
 
         except Exception:
-            logger.exception("the upload policy could not rank an upload to %s", upload.username)
+            logger.exception("upload policy failed to rank upload to %s", upload.username)
             return 0
 
 

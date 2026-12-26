@@ -232,7 +232,7 @@ class _Tally:
         told = list(issues)[: MAX_ISSUES - len(self.issues)]
         self.issues.extend(told)
         for issue in told:
-            logger.debug("not shared, %s : %s", on_one_line(str(issue.path)), issue.reason)
+            logger.debug("skipped %s : %s", on_one_line(str(issue.path)), issue.reason)
 
     def result(self) -> ShareScanResult:
         return ShareScanResult(
@@ -415,7 +415,7 @@ class Scanner:
         tallies: list[_Tally] = []
         started = self._clock.monotonic()
         self._told_at = started - PROGRESS_INTERVAL
-        logger.info("scanning %d shared directories", len(wanted))
+        logger.info("share scan started : %d directories", len(wanted))
         self._publish(ScanStarted(tuple(ShareId(share_id) for share_id in wanted)))
         try:
             version = getattr(self._extractor, 'version', None)
@@ -452,7 +452,7 @@ class Scanner:
 
         except Exception as exc:
             self._stop_scanning()
-            logger.warning("the scan of the shares failed", exc_info=exc)
+            logger.warning("share scan failed", exc_info=exc)
             self._publish(ScanFinished(self._result(tallies, started, cancelled=True)))
             request.done.set_exception(exc)
 
@@ -475,8 +475,8 @@ class Scanner:
 
     def _finish(self, request: _Request, result: ScanResult) -> None:
         logger.info(
-            "the scan %s after %.1f seconds : %d files added, %d updated, %d removed, %d unchanged, %d skipped",
-            "was stopped" if result.cancelled else "is done",
+            "share scan %s in %.1f seconds : %d files added, %d updated, %d removed, %d unchanged, %d skipped",
+            "cancelled" if result.cancelled else "completed",
             result.duration.total_seconds(),
             sum(share.added for share in result.shares),
             sum(share.updated for share in result.shares),
@@ -520,12 +520,12 @@ class Scanner:
                 await self._store_share(tally, generation)
 
             except _ChangedError:
-                logger.debug("%s changed during its scan, reading it again", target.path)
+                logger.debug("%s changed during the scan, restarting it", target.path)
                 tally.restart()
                 continue
 
             except _UnavailableError as exc:
-                logger.warning("cannot read the shared directory %s : %s", target.path, exc)
+                logger.warning("shared directory %s is unavailable : %s", target.path, exc)
                 self._errors[share_id] = str(exc)
                 tally.status = ShareStatus.UNAVAILABLE
                 tally.add_issues([ScanIssue(target.path, str(exc))])
@@ -559,7 +559,7 @@ class Scanner:
                 await self._read_new(tally, tally.generation, tally.only)
 
             except _ChangedError:
-                logger.debug("%s changed during its scan, reading it again", tally.target.path)
+                logger.debug("%s changed during the scan, restarting it", tally.target.path)
                 tally.restart()
                 await self._walk_share(tally)
                 continue
@@ -826,7 +826,7 @@ def _extract(
                 attributes = encode_attributes(extractor(path))
 
             except Exception as exc:
-                logger.debug("cannot read the attributes of %s : %r", on_one_line(str(path)), exc)
+                logger.debug("failed to read attributes of %s : %r", on_one_line(str(path)), exc)
                 broken = True
 
             # It can change while it is read

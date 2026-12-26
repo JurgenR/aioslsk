@@ -243,5 +243,5 @@ class SearchService:
                 continue
 
             ticket = self._tickets.next()
-            if send_if_connected(self._link, m.WishlistSearch.Request(ticket, entry.query), what="a wishlist search"):
+            if send_if_connected(self._link, m.WishlistSearch.Request(ticket, entry.query), what="wishlist search"):
                 self._keep(OutgoingSearch(SearchId(ticket), entry.query, SearchKind.WISHLIST, self._now()))

@@ -595,14 +595,14 @@ class TestLog:
         await setup.wait_for_state(S.READY)
         assert {record.levelno for record in caplog.records} == {logging.INFO}
         said = [record.getMessage() for record in caplog.records]
-        assert said.count("the client is ready") == 2
-        assert "the client is reconnecting" in said
+        assert said.count("client state changed to ready") == 2
+        assert "client state changed to reconnecting" in said
 
         await setup.dispatch(m.Kicked.Response())
         setup.link.drop()
 
         assert caplog.records[-1].levelno == logging.WARNING
-        assert caplog.records[-1].getMessage() == "the client is disconnected : kicked"
+        assert caplog.records[-1].getMessage() == "client state changed to disconnected : kicked"
 
 
 class TestMessages:

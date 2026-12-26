@@ -46,7 +46,7 @@ class TransferHandlers:
     def _on_transfer_request(self, message: m.PeerTransferRequest.Request, connection: MessageConnection) -> None:
         username = connection.username
         if username is None:
-            logger.warning("PeerTransferRequest on a connection that has no user")
+            logger.warning("received PeerTransferRequest on a connection without username")
             return
 
         if message.direction != REQUEST_TO_UPLOAD:
@@ -73,7 +73,7 @@ class TransferHandlers:
     def _on_upload_request(self, message: m.PeerTransferQueue.Request, connection: MessageConnection) -> None:
         username = connection.username
         if username is None:
-            logger.warning("PeerTransferQueue on a connection that has no user")
+            logger.warning("received PeerTransferQueue on a connection without username")
             return
 
         answer = self._controller.upload_requested(username, message.filename)
@@ -82,7 +82,7 @@ class TransferHandlers:
             send_if_connected(
                 connection,
                 m.PeerTransferQueueFailed.Request(filename=message.filename, reason=answer.value),
-                what=f"the refusal of a file to {username}",
+                what=f"upload refusal to {username}",
             )
 
     def _on_place_request(self, message: m.PeerPlaceInQueueRequest.Request, connection: MessageConnection) -> None:
@@ -92,7 +92,7 @@ class TransferHandlers:
             send_if_connected(
                 connection,
                 m.PeerPlaceInQueueReply.Request(filename=message.filename, place=place),
-                what=f"the place in the queue to {username}",
+                what=f"queue position to {username}",
             )
 
     def _on_queue_failed(self, message: m.PeerTransferQueueFailed.Request, connection: MessageConnection) -> None:
@@ -112,15 +112,17 @@ class TransferHandlers:
 
     def _download(self, connection: MessageConnection, filename: str) -> TransferRecord | None:
         if connection.username is None:
-            logger.warning("a transfer message on a connection that has no user")
+            logger.warning("received transfer message on a connection without username")
             return None
 
         record = self._service.find(connection.username, filename, TransferDirection.DOWNLOAD)
         if record is None:
-            logger.debug("%s sent news of %s, which is not a download", connection.username, on_one_line(filename))
+            logger.debug(
+                "ignored transfer message from %s for unknown download %s", connection.username, on_one_line(filename)
+            )
 
         return record
 
 
 def _log_refusal(username: str, remote_path: str, reason: RejectReason) -> None:
-    logger.debug("refusing %s to %s : %s", on_one_line(remote_path), username, reason.value)
+    logger.debug("refused upload of %s to %s : %s", on_one_line(remote_path), username, reason.value)

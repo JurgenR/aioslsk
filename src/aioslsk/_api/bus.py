@@ -92,7 +92,7 @@ class _Subscription:
         try:
             return bool(self._where(event))
         except (Exception, asyncio.CancelledError):
-            logger.exception("the filter of %r raised for %r", self, event)
+            logger.exception("filter of %r raised an exception for %r", self, event)
             return False
 
     def _accept(self, event: Event, subject: Hashable | None, coalescing: bool) -> None:
@@ -170,7 +170,7 @@ class _QueuedSubscription(_Subscription):
             self._take()
             self._dropped += 1
             if self._dropped % DROP_WARNING_INTERVAL == 1:
-                logger.warning("%r does not keep up, %d events were dropped so far", self, self._dropped)
+                logger.warning("%r is falling behind : %d events dropped so far", self, self._dropped)
             return True
 
         self._overflowed = True
@@ -245,7 +245,7 @@ class Subscription(_QueuedSubscription):
                     if inspect.isawaitable(result):
                         await result
                 except Exception:
-                    logger.exception("%r raised for %r", self, event)
+                    logger.exception("%r raised an exception for %r", self, event)
         finally:
             self._runner = None
 
@@ -483,7 +483,7 @@ class EventBus:
                 async with self._clock.timeout(timeout):
                     await asyncio.wait(runners)
             except TimeoutError:
-                logger.warning("callbacks were still busy after %s seconds, cancelling them", timeout)
+                logger.warning("event callbacks still running after %s seconds, cancelling them", timeout)
 
         self._scope = None
         await scope.close(CLOSE_GRACE)

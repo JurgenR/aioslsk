@@ -52,22 +52,22 @@ async def test_the_main_events_of_a_session(world: World, caplog: pytest.LogCapt
 
     told = lines(caplog, logging.INFO)
     for line in (
-        "scanning 1 shared directories",
+        "share scan started : 1 directories",
         "logged in as alice",
         "logged in as bob",
-        "the client is ready",
-        f"download 1 of {SONG} from alice : started at byte 0 of {len(DATA)}",
-        f"download 1 of {SONG} from alice : complete, {len(DATA)} bytes",
-        f"upload 1 of {SONG} to bob : complete, {len(DATA)} bytes",
+        "client state changed to ready",
+        f"download 1 of {SONG} from alice : started (offset 0 of {len(DATA)} bytes)",
+        f"download 1 of {SONG} from alice : completed ({len(DATA)} bytes)",
+        f"upload 1 of {SONG} to bob : completed ({len(DATA)} bytes)",
         f"download 2 of {MISSING} from alice : failed : the peer refused : File not shared.",
-        "the client is stopping : requested",
-        "the client is stopped : requested",
+        "client state changed to stopping : requested",
+        "client state changed to stopped : requested",
     ):
         assert line in told
 
-    assert any(line.startswith("the scan is done after") and "1 files added" in line for line in told)
+    assert any(line.startswith("share scan completed in") and "1 files added" in line for line in told)
     everything = lines(caplog, logging.DEBUG)
-    assert f"refusing {MISSING} to bob : File not shared." in everything
+    assert f"refused upload of {MISSING} to bob : File not shared." in everything
     # Nothing went wrong, and what is secret is not in it
     assert lines(caplog, logging.WARNING) == []
     assert not any('secret' in line for line in everything)

@@ -101,7 +101,7 @@ class Interests:
             return
 
         # The next session sends everything again
-        send_if_connected(self._link, *messages, what="the interests")
+        send_if_connected(self._link, *messages, what="interests")
 
     # Asking
 

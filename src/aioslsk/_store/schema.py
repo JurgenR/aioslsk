@@ -175,6 +175,6 @@ def migrate(connection: sqlite3.Connection, migrations: Sequence[Migration] = MI
             connection.execute(f"PRAGMA user_version = {number}")
 
         transaction(connection, step)
-        logger.info("the database is at schema version %d", number)
+        logger.info("database migrated to schema version %d", number)
 
     return len(migrations)

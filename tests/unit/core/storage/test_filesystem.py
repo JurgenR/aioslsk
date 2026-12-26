@@ -450,7 +450,7 @@ class TestCleanup:
         await s.storage.cleanup(set(), [])
 
         assert len(list(s.incomplete.iterdir())) == 1
-        assert "cannot remove" in caplog.text
+        assert "failed to remove" in caplog.text
 
     async def test_the_files_of_another_installation_are_left_alone(self, s: Setup, caplog: pytest.LogCaptureFixture):
         self.make(s.incomplete, 'zzz999-1-a.flac', 'zzz999-2-b.flac', f'{INSTALL}-1-mine.flac')
@@ -459,7 +459,7 @@ class TestCleanup:
             await s.storage.cleanup(set(), [])
 
         assert {p.name for p in s.incomplete.iterdir()} == {'zzz999-1-a.flac', 'zzz999-2-b.flac'}
-        assert "2 files" in caplog.text
+        assert "ignored 2 incomplete files" in caplog.text
 
     async def test_files_that_do_not_look_like_ours_stay(self, s: Setup):
         self.make(s.incomplete, 'notes.txt', f'{INSTALL}-x-a.flac', f'{INSTALL}1-a', f'{INSTALL}-1')

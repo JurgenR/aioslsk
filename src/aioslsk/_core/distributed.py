@@ -263,7 +263,7 @@ class Distributed:
         """The users get the answer and tell :meth:`speed_changed`"""
         known = self.parameters.min_speed is not None and self.parameters.speed_ratio is not None
         if known and self._name is not None:
-            send_if_connected(self._link, m.GetUserStats.Request(self._name), what="the question for our own speed")
+            send_if_connected(self._link, m.GetUserStats.Request(self._name), what="upload speed request")
 
     def speed_changed(self, username: str, speed: int) -> None:
         """The server told the upload speed of a user, in bytes per second. Our
@@ -278,8 +278,8 @@ class Distributed:
         # What a child takes of our speed
         share = (ratio or DEFAULT_SPEED_RATIO) * 1024 / 10
         self._max_children = min(int(speed / share), MAX_CHILDREN) if speed >= slowest else 0
-        logger.debug("our speed is %d bytes/s, we have at most %d children", speed, self._max_children)
-        send_if_connected(self._link, m.AcceptChildren.Request(self._max_children > 0), what="if we take children")
+        logger.debug("upload speed is %d bytes/s, accepting up to %d distributed children", speed, self._max_children)
+        send_if_connected(self._link, m.AcceptChildren.Request(self._max_children > 0), what="accept children flag")
 
     # Looking for a parent
 
@@ -325,7 +325,7 @@ class Distributed:
             connection = await self._connector.connect(username, PeerKind.DISTRIBUTED, address=address)
 
         except PeerError as exc:
-            logger.debug("%s cannot be a parent : %s", username, exc)
+            logger.debug("failed to connect to potential parent %s : %s", username, exc)
             return
 
         assert isinstance(connection, MessageConnection)
@@ -374,12 +374,12 @@ class Distributed:
             return
 
         if peer.root == self._name or peer.level >= MAX_LEVEL:
-            logger.debug("%s cannot be our parent : root=%s, level=%d", peer.username, peer.root, peer.level)
+            logger.debug("rejected distributed parent %s (root=%s, level=%d)", peer.username, peer.root, peer.level)
             self._drop(peer)
             return
 
         if peer.role is _Role.CANDIDATE:
-            logger.info("%s is our parent : root=%s, level=%d", peer.username, peer.root, peer.level)
+            logger.info("distributed parent connected : %s (root=%s, level=%d)", peer.username, peer.root, peer.level)
             peer.role = _Role.PARENT
             self._cancel_timer(peer)
             self._parent = peer
@@ -413,7 +413,7 @@ class Distributed:
             if self._told_looking is not looking:
                 news.append(m.ToggleParentSearch.Request(looking))
 
-            if send_if_connected(self._link, *news, what="our place in the distributed network"):
+            if send_if_connected(self._link, *news, what="branch position"):
                 self._told_server, self._told_looking = position, looking
 
         known, self._told_children = self._told_children, position
@@ -428,7 +428,7 @@ class Distributed:
             self._send_to_children(*updates)
 
     def _on_reset(self, message: m.ResetDistributed.Response, connection: MessageConnection) -> None:
-        logger.info("the server resets our place in the distributed network")
+        logger.info("distributed network reset requested by the server")
         self._stop_looking()
         for peer in list(self._children.values()):
             self._drop(peer)
@@ -450,14 +450,14 @@ class Distributed:
             return
 
         if username in (self._name, self.parent) or username in self._candidates():
-            logger.debug("%s is not a child, it is our parent or can become it", username)
+            logger.debug("rejected distributed child %s : current or potential parent", username)
             connection.abort()
             return
 
         children = self.children
         connections = sum(peer.username == username for peer in self._children.values())
         if connections >= MAX_CONNECTIONS or (not connections and len(children) >= self._max_children):
-            logger.debug("%s cannot be a child, there are %d already", username, len(children))
+            logger.debug("rejected distributed child %s : limit reached (%d connected)", username, len(children))
             connection.abort()
             return
 
@@ -472,7 +472,7 @@ class Distributed:
 
         self._children[connection] = peer
         if not connections:
-            logger.info("%s is our child : %d of at most %d", username, len(children) + 1, self._max_children)
+            logger.info("distributed child connected : %s (%d/%d)", username, len(children) + 1, self._max_children)
 
         self._told_children = position
         messages: list[MessageDataclass] = [m.DistributedBranchLevel.Request(position.level)]
@@ -492,7 +492,7 @@ class Distributed:
             self._send(self._parent, m.DistributedChildDepth.Request(depth))
 
         elif self._online:
-            send_if_connected(self._link, m.ChildDepth.Request(depth), what="the depth of our branch")
+            send_if_connected(self._link, m.ChildDepth.Request(depth), what="branch depth")
 
     # The searches
 
@@ -516,7 +516,7 @@ class Distributed:
 
     def _unpack(self, code: int, username: str, ticket: int, query: str, source: SearchSource) -> None:
         if code != SEARCH_CODE:
-            logger.debug("a packed message with code %d is not a search", code)
+            logger.debug("ignored embedded message with unsupported code %d", code)
             return
 
         self._pass_on(m.DistributedSearchRequest.Request(SEARCH_UNKNOWN, username, ticket, query), source)
@@ -529,7 +529,7 @@ class Distributed:
                 self._send_to_children(message)
 
             else:
-                logger.debug("a search of %s is not passed on, it has %d bytes", message.username, size)
+                logger.debug("search from %s not forwarded : message too large (%d bytes)", message.username, size)
 
         self._responder.handle(IncomingSearch(message.username, message.ticket, message.query, source))
 
@@ -547,7 +547,7 @@ class Distributed:
             peer.connection.send_nowait(*messages)
 
         except ConnectionOverloaded:
-            logger.debug("%s does not read what we send, closing the connection", peer.username)
+            logger.debug("closing distributed connection to %s : send buffer full", peer.username)
             self._drop(peer, CloseReason.OVERLOADED)
 
         except ConnectionLost:
@@ -589,11 +589,11 @@ class Distributed:
             children = self.children
             if peer.username not in children:
                 logger.info(
-                    "%s is not our child any more : %d of at most %d", peer.username, len(children), self._max_children
+                    "distributed child disconnected : %s (%d/%d)", peer.username, len(children), self._max_children
                 )
 
         if self._parent is peer:
-            logger.info("%s is not our parent any more", peer.username)
+            logger.info("distributed parent disconnected : %s", peer.username)
             self._parent = None
             self._tell_position()
 

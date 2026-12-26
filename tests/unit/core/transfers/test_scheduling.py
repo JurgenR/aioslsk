@@ -538,7 +538,7 @@ class TestSweep:
         await h.settle()
 
         assert h.peers.asked() == 1
-        assert f"{record} : was waiting and no trigger was set" in caplog.text
+        assert f"{record} : no trigger scheduled" in caplog.text
 
     async def test_it_leaves_alone_what_waits_for_a_delay(self, h: Harness, caplog: pytest.LogCaptureFixture):
         h.users.statuses['alice'] = UserStatus.ONLINE
@@ -558,7 +558,7 @@ class TestSweep:
 
         await h.clock.advance(SWEEP_INTERVAL * 2)
 
-        assert "was waiting" not in caplog.text
+        assert "no trigger" not in caplog.text
         assert h.peers.sent == []
 
     async def test_it_stops_with_the_session(self, h: Harness):

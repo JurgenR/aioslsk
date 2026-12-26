@@ -339,7 +339,7 @@ class TransferStore:
                 if self._withdraw(change, previous, replaced, merged=merged):
                     raise
 
-                logger.debug("the job for change %d was refused, a job that was running has it", change.seq)
+                logger.debug("write of change %d skipped : already being written", change.seq)
 
     def _withdraw(
         self, change: _Change, previous: _Change | None, replaced: StoredTransfer | _Deleted | None, *, merged: bool
@@ -458,7 +458,7 @@ class TransferStore:
             return
 
         if isinstance(error, _Failed):
-            logger.error("storing transfer changes failed, they are queued again", exc_info=error.cause)
+            logger.error("failed to store transfer changes, retrying", exc_info=error.cause)
             for waiter in error.waiters:
                 if not waiter.done():
                     waiter.set_exception(_translated(error.cause))
@@ -471,7 +471,7 @@ class TransferStore:
 
         # The job did not run: the writer died or was closed. Nothing will
         # write what is queued, so nobody may wait for it
-        logger.error("the transfer changes cannot be written", exc_info=error)
+        logger.error("failed to write transfer changes", exc_info=error)
         self._fail_waiters(error)
         with self._lock:
             self._scheduled = False
@@ -490,7 +490,7 @@ class TransferStore:
             try:
                 self._schedule()
             except RuntimeError:
-                logger.warning("the database is closed, %d transfer changes stay queued", len(self._queue))
+                logger.warning("database is closed, %d transfer changes remain queued", len(self._queue))
 
     def _fail_waiters(self, error: BaseException) -> None:
         with self._lock:
@@ -522,7 +522,7 @@ class TransferStore:
         try:
             self.delete(outcome)
         except RuntimeError:
-            logger.warning("the transfer %d was inserted for a caller that left", outcome)
+            logger.warning("transfer %d was stored after its request was cancelled", outcome)
 
 
 class _NewRows:

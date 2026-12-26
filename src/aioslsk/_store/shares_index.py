@@ -237,7 +237,7 @@ class SharesIndex:
             except sqlite3.OperationalError as exc:
                 # Made by a SQLite that could do more than this one. It is
                 # dropped when the layout is used again
-                logger.debug("the terms in the layout %s stay : %s", layout.name, exc)
+                logger.debug("failed to drop search index with layout %s : %s", layout.name, exc)
 
         create_vocabulary(connection)
         self._postings.create(connection)
@@ -247,7 +247,7 @@ class SharesIndex:
         _delete_meta(connection, META_REMOVED)
         _set_meta(connection, META_POSITION, '0')
         if connection.execute("SELECT 1 FROM files LIMIT 1").fetchone() is not None:
-            logger.info("the search terms are made again, with the layout %s", self._postings.name)
+            logger.info("rebuilding search index (layout %s)", self._postings.name)
             return False
 
         _delete_meta(connection, META_POSITION)
@@ -268,7 +268,7 @@ class SharesIndex:
         self._add_terms(connection, rows)
         if len(rows) < CHUNK_FILES:
             _delete_meta(connection, META_POSITION)
-            logger.info("the search terms are complete")
+            logger.info("search index rebuilt")
             return True
 
         _set_meta(connection, META_POSITION, str(rows[-1][0]))
@@ -961,7 +961,7 @@ def _limited(connection: sqlite3.Connection, steps: int) -> Generator[None]:
         if left >= 0:
             raise
 
-        logger.debug("a search was ended after %d steps", steps)
+        logger.debug("search aborted after %d steps", steps)
 
     finally:
         connection.set_progress_handler(None, 0)

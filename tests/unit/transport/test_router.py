@@ -114,7 +114,7 @@ class TestUnowned:
 
         await router.dispatch(status(), FakeConnection())
 
-        assert 'nobody takes GetUserStatus.Response' in caplog.text
+        assert 'unhandled message GetUserStatus.Response' in caplog.text
 
 
 class TestFailures:

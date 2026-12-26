@@ -494,7 +494,7 @@ class TestTakingIn:
         monkeypatch.setattr(responder, 'MAX_WAITING', 0)
 
         def lines() -> int:
-            return sum('more searches than' in record.message for record in caplog.records)
+            return sum('exceed capacity' in record.message for record in caplog.records)
 
         for ticket in range(5):
             s.search('song', ticket)
