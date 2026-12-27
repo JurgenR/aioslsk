@@ -400,12 +400,12 @@ class AttemptRunner:
             try:
                 ticket = await connection.read_ticket(TICKET_TIMEOUT)
             except ConnectionLost as exc:
-                logger.debug("no ticket received from %s : %s", connection.username, exc)
+                logger.debug("%s no ticket received : %s", connection, exc)
                 return
 
             attempt = self._attempts.get((connection.username, ticket))
             if attempt is None or attempt.file_connection.done():
-                logger.debug("closing unexpected file connection from %s (ticket=%d)", connection.username, ticket)
+                logger.debug("%s unexpected file connection, closing (ticket=%d)", connection, ticket)
                 return
 
             attempt.file_connection.set_result(connection)

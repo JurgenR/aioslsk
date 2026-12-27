@@ -213,7 +213,7 @@ class TestTransferRequest:
     async def test_a_connection_without_a_user_is_ignored(self, s: Setup, caplog: pytest.LogCaptureFixture):
         await s.send(m.PeerTransferRequest.Request(1, TICKET, FILE, 10), PeerConnection(None))
 
-        assert "without username" in caplog.text
+        assert "without a username" in caplog.text
 
 
 class TestNews:

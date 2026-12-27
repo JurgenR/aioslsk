@@ -77,7 +77,7 @@ class Router:
 
         woken = self._requests.resolve(message, connection)
         if entry is None and not woken:
-            logger.debug("%r : unhandled message %s", connection, type(message).__qualname__)
+            logger.debug("%s unhandled message : %s", connection, type(message).__qualname__)
 
         if self._observer is not None:
             self._observer(message, connection)
@@ -99,6 +99,6 @@ class Router:
         except Exception:
             if self.strict:
                 raise
-            logger.exception("handler of %s (%s) failed on %r", type(message).__qualname__, owner, connection)
+            logger.exception("%s handler of %s (%s) failed", connection, type(message).__qualname__, owner)
         finally:
             dispatch_active.reset(token)

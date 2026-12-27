@@ -287,6 +287,8 @@ class Distributed:
         if self._parent is not None or not self._online or self._closing:
             return
 
+        names = ', '.join(entry.username for entry in message.entries[:MAX_TRIES])
+        logger.debug("received %d potential distributed parents : %s", len(message.entries), names)
         candidates, children = self._candidates(), self.children
         for entry in message.entries:
             username = entry.username
@@ -335,8 +337,15 @@ class Distributed:
             return
 
         peer = self._add(username, connection, _Role.CANDIDATE)
-        peer.timer = self._clock.call_later(CANDIDATE_TIMEOUT, self._drop, peer, CloseReason.TIMEOUT)
+        peer.timer = self._clock.call_later(CANDIDATE_TIMEOUT, self._give_up, peer)
         await self._read(peer)
+
+    def _give_up(self, peer: _Peer) -> None:
+        """A user that can be a parent did not tell its place in time"""
+        logger.debug(
+            "rejected distributed parent %s : no branch position after %d seconds", peer.username, CANDIDATE_TIMEOUT
+        )
+        self._drop(peer, CloseReason.TIMEOUT)
 
     def _stop_looking(self) -> None:
         for task in self._tries.values():
@@ -417,6 +426,9 @@ class Distributed:
                 self._told_server, self._told_looking = position, looking
 
         known, self._told_children = self._told_children, position
+        if known != position:
+            logger.info("distributed branch position changed : root=%s, level=%d", position.root, position.level)
+
         updates: list[MessageDataclass] = []
         if known is None or known.level != position.level:
             updates.append(m.DistributedBranchLevel.Request(position.level))
@@ -547,7 +559,7 @@ class Distributed:
             peer.connection.send_nowait(*messages)
 
         except ConnectionOverloaded:
-            logger.debug("closing distributed connection to %s : send buffer full", peer.username)
+            logger.debug("%s send buffer full, closing", peer.connection)
             self._drop(peer, CloseReason.OVERLOADED)
 
         except ConnectionLost:
@@ -565,7 +577,7 @@ class Distributed:
                 await self._router.dispatch(message, connection)
 
         except ConnectionLost as exc:
-            logger.debug("%r : connection lost : %s", connection, exc)
+            logger.debug("%s %s", connection, exc)
 
         finally:
             # Whatever ended it, also a failure of ours: another parent is

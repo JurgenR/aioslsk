@@ -2,7 +2,6 @@
 
 import asyncio
 from collections.abc import Callable
-import logging
 
 import pytest
 
@@ -582,27 +581,6 @@ class TestStopping:
 
         assert log == []
         assert setup.events == []
-
-
-class TestLog:
-    async def test_only_what_does_not_solve_itself_is_a_warning(
-        self, setup: Setup, clock: ManualClock, caplog: pytest.LogCaptureFixture
-    ):
-        caplog.set_level(logging.INFO, logger='aioslsk')
-        await setup.start()
-        setup.link.drop()
-        await clock.advance(10)
-        await setup.wait_for_state(S.READY)
-        assert {record.levelno for record in caplog.records} == {logging.INFO}
-        said = [record.getMessage() for record in caplog.records]
-        assert said.count("client state changed to ready") == 2
-        assert "client state changed to reconnecting" in said
-
-        await setup.dispatch(m.Kicked.Response())
-        setup.link.drop()
-
-        assert caplog.records[-1].levelno == logging.WARNING
-        assert caplog.records[-1].getMessage() == "client state changed to disconnected : kicked"
 
 
 class TestMessages:

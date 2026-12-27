@@ -811,8 +811,19 @@ Level       What it is used for
             what others are refused
 =========== ========================================================================================
 
-A log has the names of users, files and directories, and at ``DEBUG`` also addresses. Look at it
-before you give it to others. Passwords are not in it
+A line about a connection starts with its address, its type and the user at the other end:
+
+.. code-block:: text
+
+   [1.2.3.4:2234|P|alice] connecting
+   [1.2.3.4:2234|P|alice] connected (outgoing)
+   [1.2.3.4:2234|P|alice] disconnected : end of stream
+
+The type is ``S`` for the server, ``P`` for messages of a user, ``F`` for a file and ``D`` for the
+distributed network. The server has no user
+
+A log has the names of users, files and directories, and addresses. Look at it before you give it to
+others. Passwords are not in it
 
 The names of the loggers below ``aioslsk`` and the text of the lines are not part of the public API,
 use the events to react to something. Messages of the protocol are not logged,

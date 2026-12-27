@@ -124,16 +124,12 @@ class PeerPool:
 
         open_ones = self.connections(incoming.username)
         if len(open_ones) >= MAX_PEER_CONNECTIONS:
-            logger.debug(
-                "connection limit reached for %s (%d), closing new connection", incoming.username, len(open_ones)
-            )
+            logger.debug("%s connection limit for this user reached (%d), closing", connection, len(open_ones))
             connection.abort(CloseReason.OVERLOADED)
             return
 
         if len(self._states) >= MAX_POOL_CONNECTIONS:
-            logger.warning(
-                "connection limit reached (%d), closing new connection from %s", len(self._states), incoming.username
-            )
+            logger.warning("%s connection limit reached (%d), closing", connection, len(self._states))
             connection.abort(CloseReason.OVERLOADED)
             return
 
@@ -232,7 +228,6 @@ class PeerPool:
         connection.body_sink = partial(self._requests.body_sink, connection)
         self._states[connection] = _State(connection, opened_by_peer)
         self._by_user.setdefault(username, []).append(connection)
-        logger.debug("%r : connected (%s)", connection, "incoming" if opened_by_peer else "outgoing")
         return True
 
     async def _read(self, connection: MessageConnection) -> None:
@@ -240,7 +235,7 @@ class PeerPool:
             async for message in connection.messages():
                 await self._router.dispatch(message, connection)
         except ConnectionLost as exc:
-            logger.debug("%r : connection lost : %s", connection, exc)
+            logger.debug("%s %s", connection, exc)
         finally:
             await connection.close(
                 CloseReason.REQUESTED if connection.close_reason is None else connection.close_reason
@@ -249,8 +244,6 @@ class PeerPool:
 
     def _forget(self, connection: MessageConnection) -> None:
         self._states.pop(connection, None)
-        reason = connection.close_reason
-        logger.debug("%r : closed : %s", connection, "unknown" if reason is None else reason.value)
         username = connection.username
         if username is None:
             return

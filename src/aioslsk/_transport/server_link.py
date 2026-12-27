@@ -148,6 +148,7 @@ class ServerLink:
             clock=self._clock,
             read_timeout=SERVER_READ_TIMEOUT,
         )
+        logger.debug("%s connected", connection)
         connection.generation = self._requests.begin_session()
         self._connection = connection
         self._reader = None  # the one of the previous connection is not this connection's

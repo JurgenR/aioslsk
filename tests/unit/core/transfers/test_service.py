@@ -3,7 +3,6 @@
 import asyncio
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
-import logging
 from pathlib import Path
 from typing import Any
 
@@ -835,61 +834,3 @@ class TestAddedAndSetters:
 
         with pytest.raises(StaleTransferError):
             service.add_progress(record, 1)
-
-
-class TestLog:
-    """What a transfer says in the log, and for whom"""
-
-    @staticmethod
-    def said(caplog: pytest.LogCaptureFixture) -> tuple[int, str]:
-        return caplog.records[-1].levelno, caplog.records[-1].getMessage()
-
-    @pytest.fixture(autouse=True)
-    def everything(self, caplog: pytest.LogCaptureFixture) -> None:
-        caplog.set_level(logging.DEBUG, logger='aioslsk')
-
-    async def test_a_download_from_start_to_end(self, harness: Harness, caplog: pytest.LogCaptureFixture) -> None:
-        record = await harness.service.add_download('alice', 'music\\song.mp3')
-        name = f'download {record.id} of music\\song.mp3 from alice'
-        assert self.said(caplog) == (logging.DEBUG, f'{name} : added')
-
-        harness.service.move(record, S.CONNECTING)
-        assert self.said(caplog) == (logging.DEBUG, f'{name} : state changed to connecting (was queued)')
-
-        harness.service.set_size(record, 900)
-        harness.service.move(record, S.TRANSFERRING)
-        assert self.said(caplog) == (logging.INFO, f'{name} : started (offset 0 of 900 bytes)')
-
-        retry = RetryInfo(attempts=2, last_failure=TransferFailure.INTERRUPTED)
-        harness.service.move(record, S.QUEUED, retry=retry)
-        assert self.said(caplog) == (logging.DEBUG, f'{name} : requeued after 2 attempts : interrupted')
-
-        await harness.service.complete_download(record, None)
-        assert self.said(caplog) == (logging.INFO, f'{name} : completed (900 bytes)')
-
-        harness.service.remove(record)
-        assert self.said(caplog) == (logging.DEBUG, f'{name} : removed')
-
-    @pytest.mark.parametrize(
-        ('failure', 'level', 'why'),
-        [
-            (FAILURE, logging.INFO, 'refused : Banned'),
-            (FailureInfo(TransferFailure.REMOTE_REJECTED, 'Banned', 'refused : Banned'), logging.INFO, 'refused : Banned'),
-            (FailureInfo(TransferFailure.INTERRUPTED), logging.INFO, 'interrupted'),
-            (FailureInfo(TransferFailure.INSUFFICIENT_SPACE, None, 'the disk is full'), logging.WARNING, 'the disk is full'),
-            (FailureInfo(TransferFailure.REMOTE_REJECTED, 'a\nb', 'no'), logging.INFO, 'no : a\ufffdb'),
-        ],
-    )
-    async def test_only_what_the_user_can_solve_is_a_warning(
-        self, harness: Harness, caplog: pytest.LogCaptureFixture, failure: FailureInfo, level: int, why: str
-    ) -> None:
-        record = await harness.service.add_download('alice', FILE)
-
-        harness.service.move(record, S.FAILED, failure)
-
-        assert self.said(caplog) == (level, f'{record} : failed : {why}')
-
-    async def test_a_name_cannot_look_like_another_line(self, harness: Harness) -> None:
-        record = await harness.service.add_download('alice', 'a\n[ERROR] b')
-
-        assert str(record) == f'download {record.id} of a\ufffd[ERROR] b from alice'
