@@ -6,6 +6,7 @@ from aioslsk.events import (
     RoomTickersEvent,
     RoomTickerAddedEvent,
     RoomTickerRemovedEvent,
+    SessionInitializedEvent,
 )
 from aioslsk.room.model import Room, RoomMessage
 from aioslsk.user.model import UserStatus, TrackingFlag
@@ -13,9 +14,11 @@ from aioslsk.protocol.messages import (
     RoomChatMessage,
     JoinRoom,
     LeaveRoom,
+    Login,
     RoomTickerAdded,
     RoomTickerRemoved,
     RoomTickers,
+    TogglePrivateRoomInvites,
     UserJoinedRoom,
     UserLeftRoom,
 )
@@ -375,3 +378,31 @@ class TestRoomManager:
 
         assert 0 == len(room.users)
         callback.assert_awaited_once_with(RoomLeftEvent(room=room, user=user, raw_message=raw_message))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('auto_join', [True, False])
+    async def test_onSessionInitialized_autoJoinControlsRejoin(
+        self,
+        manager: RoomManager,
+        session: Session,
+        auto_join: bool,
+    ):
+        manager._settings.rooms.auto_join = auto_join
+        manager._settings.rooms.favorites = {'room-a', 'room-b'}
+
+        await manager._on_session_initialized(
+            SessionInitializedEvent(session=session, raw_message=Login.Response(success=True))
+        )
+
+        sent = []
+        for call in manager._network.send_server_messages.await_args_list:
+            sent.extend(call.args)
+
+        join_rooms = {message.room for message in sent if isinstance(message, JoinRoom.Request)}
+        toggles = [message for message in sent if isinstance(message, TogglePrivateRoomInvites.Request)]
+        assert len(toggles) == 1
+        assert toggles[0].enable is True
+        if auto_join:
+            assert join_rooms == {'room-a', 'room-b'}
+        else:
+            assert join_rooms == set()
