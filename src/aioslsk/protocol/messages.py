@@ -142,9 +142,9 @@ class Login(ServerMessage):
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x01)
         username: str = field(metadata={'type': string})
-        password: str = field(metadata={'type': string})
+        password: str = field(repr=False, metadata={'type': string})
         client_version: int = field(metadata={'type': uint32})
-        md5hash: str = field(metadata={'type': string})
+        md5hash: str = field(repr=False, metadata={'type': string})
         minor_version: int = field(metadata={'type': uint32})
 
     @dataclass(order=True, slots=True)
@@ -153,7 +153,7 @@ class Login(ServerMessage):
         success: bool = field(metadata={'type': boolean})
         greeting: Optional[str] = field(default=None, metadata={'type': string, 'if_true': 'success'})
         ip: Optional[str] = field(default=None, metadata={'type': ipaddr, 'if_true': 'success'})
-        md5hash: Optional[str] = field(default=None, metadata={'type': string, 'if_true': 'success'})
+        md5hash: Optional[str] = field(default=None, repr=False, metadata={'type': string, 'if_true': 'success'})
         privileged: Optional[bool] = field(default=None, metadata={'type': boolean, 'if_true': 'success'})
         reason: Optional[str] = field(default=None, metadata={'type': string, 'if_false': 'success'})
 
@@ -1579,7 +1579,7 @@ class NewPassword(ServerMessage):
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x8E)
-        password: str = field(metadata={'type': string})
+        password: str = field(repr=False, metadata={'type': string})
 
 
 class PrivateRoomGrantOperator(ServerMessage):
