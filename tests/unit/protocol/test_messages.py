@@ -91,6 +91,8 @@ from aioslsk.protocol.messages import (
     PeerTransferReply,
     PeerTransferRequest,
     PeerUploadFailed,
+    PeerUploadOffer,
+    PeerUploadPlaceholder,
     PeerUploadQueueNotification,
     PeerUserInfoReply,
     PeerUserInfoRequest,
@@ -2485,6 +2487,19 @@ class TestPeerTransferReply:
         assert PeerTransferReply.Request.deserialize(0, data) == message
 
 
+class TestPeerUploadPlaceholder:
+    def test_PeerUploadPlaceholder_Request_serialize(self):
+        message = PeerUploadPlaceholder.Request(filename="C:\\dir0\\song0.mp3")
+        data = bytes.fromhex('190000002a00000011000000433a5c646972305c736f6e67302e6d7033')
+        assert message.serialize() == data
+
+    def test_PeerUploadPlaceholder_Request_deserialize(self):
+        message = PeerUploadPlaceholder.Request(filename="C:\\dir0\\song0.mp3")
+        data = bytes.fromhex('190000002a00000011000000433a5c646972305c736f6e67302e6d7033')
+        assert PeerUploadPlaceholder.Request.deserialize(0, data) == message
+        assert PeerMessage.deserialize_request(data) == message
+
+
 class TestPeerTransferQueue:
     def test_PeerTransferQueue_Request_serialize(self):
         message = PeerTransferQueue.Request(filename="C:\\dir0\\song0.mp3")
@@ -2558,6 +2573,19 @@ class TestPeerUploadQueueNotification:
 
 
 # Distributed messages
+
+
+class TestPeerUploadOffer:
+    def test_PeerUploadOffer_Request_serialize(self):
+        message = PeerUploadOffer.Request(filename="C:\\dir0\\song0.mp3", filesize=5000000000)
+        data = bytes.fromhex('210000003c00000011000000433a5c646972305c736f6e67302e6d703300f2052a01000000')
+        assert message.serialize() == data
+
+    def test_PeerUploadOffer_Request_deserialize(self):
+        message = PeerUploadOffer.Request(filename="C:\\dir0\\song0.mp3", filesize=5000000000)
+        data = bytes.fromhex('210000003c00000011000000433a5c646972305c736f6e67302e6d703300f2052a01000000')
+        assert PeerUploadOffer.Request.deserialize(0, data) == message
+        assert PeerMessage.deserialize_request(data) == message
 
 
 class TestDistributedPing:
