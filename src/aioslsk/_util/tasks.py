@@ -317,7 +317,7 @@ class TaskScope:
         self._unfinished = list(pending)
         for task in pending:
             logger.error(
-                "task %s of scope %s did not finish within %s seconds, leaving it : %s",
+                "task %s of scope %s did not finish within %s seconds, abandoning it : %s",
                 task.get_name(),
                 self.name,
                 timeout,

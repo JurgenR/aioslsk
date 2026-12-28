@@ -49,7 +49,7 @@ class OpenedList(Protocol):
 def _warn_unclosed(opened: OpenedList) -> None:
     if not opened.closed:
         logger.warning(
-            "the shares of %r were dropped without close(), they stay on disk until the client stops", opened.username
+            "shares of %r were discarded without close(), data remains on disk until the client stops", opened.username
         )
 
 

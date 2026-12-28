@@ -181,7 +181,7 @@ class Database:
 
         self._connection = _connect_reader(path)
         self._open = True
-        logger.info("the database %s is open (sqlite %s)", path, sqlite3.sqlite_version)
+        logger.info("database opened : %s (SQLite %s)", path, sqlite3.sqlite_version)
 
     def _prepare_directory(self, configured: Path | None) -> None:
         if configured is None:
@@ -359,7 +359,7 @@ def _remove_directory(directory: Path) -> None:
     try:
         shutil.rmtree(directory)
     except OSError:
-        logger.warning("could not delete the temporary database in %s", directory, exc_info=True)
+        logger.warning("failed to delete temporary database in %s", directory, exc_info=True)
 
 
 def _retrieved(future: asyncio.Future[Any]) -> None:

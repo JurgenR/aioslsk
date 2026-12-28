@@ -304,7 +304,7 @@ class TestDroppingOldest:
 
         assert received == [0, 7, 8, 9]
         assert subscription.dropped == 6
-        assert 'does not keep up' in caplog.text
+        assert 'is falling behind' in caplog.text
 
 
 class TestStreams:

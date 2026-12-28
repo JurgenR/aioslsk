@@ -40,6 +40,7 @@ class Peer(MessageConnection):
     """A connection to a user: gives what the test says, records what is sent"""
 
     def __init__(self, username: str) -> None:
+        self.host, self.port = '10.0.0.1', 2234
         self.username = username
         self.kind = Channel.DISTRIBUTED
         self.generation = 0

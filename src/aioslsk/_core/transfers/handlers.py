@@ -12,6 +12,7 @@ import logging
 from ..._model.enums import RejectReason, TransferDirection
 from ..._transport.connection import MessageConnection
 from ..._transport.router import Router
+from ..._util.text import on_one_line
 from ...protocol import messages as m
 from ..ask import send_if_connected
 from .attempts import REASON_CANCELLED, REASON_QUEUED
@@ -45,7 +46,7 @@ class TransferHandlers:
     def _on_transfer_request(self, message: m.PeerTransferRequest.Request, connection: MessageConnection) -> None:
         username = connection.username
         if username is None:
-            logger.warning("PeerTransferRequest on a connection that has no user")
+            logger.warning("%s received PeerTransferRequest without a username", connection)
             return
 
         if message.direction != REQUEST_TO_UPLOAD:
@@ -53,7 +54,11 @@ class TransferHandlers:
             # ticket: we offer it when it is its turn
             answer = self._controller.upload_requested(username, message.filename)
             if answer is not UploadAnswer.BUSY:
-                reason = answer.value if isinstance(answer, RejectReason) else REASON_QUEUED
+                reason = REASON_QUEUED
+                if isinstance(answer, RejectReason):
+                    _log_refusal(connection, message.filename, answer)
+                    reason = answer.value
+
                 self._controller.refuse(connection, message.ticket, reason)
 
             return
@@ -68,15 +73,16 @@ class TransferHandlers:
     def _on_upload_request(self, message: m.PeerTransferQueue.Request, connection: MessageConnection) -> None:
         username = connection.username
         if username is None:
-            logger.warning("PeerTransferQueue on a connection that has no user")
+            logger.warning("%s received PeerTransferQueue without a username", connection)
             return
 
         answer = self._controller.upload_requested(username, message.filename)
         if isinstance(answer, RejectReason):
+            _log_refusal(connection, message.filename, answer)
             send_if_connected(
                 connection,
                 m.PeerTransferQueueFailed.Request(filename=message.filename, reason=answer.value),
-                what=f"the refusal of a file to {username}",
+                what=f"upload refusal to {username}",
             )
 
     def _on_place_request(self, message: m.PeerPlaceInQueueRequest.Request, connection: MessageConnection) -> None:
@@ -86,7 +92,7 @@ class TransferHandlers:
             send_if_connected(
                 connection,
                 m.PeerPlaceInQueueReply.Request(filename=message.filename, place=place),
-                what=f"the place in the queue to {username}",
+                what=f"queue position to {username}",
             )
 
     def _on_queue_failed(self, message: m.PeerTransferQueueFailed.Request, connection: MessageConnection) -> None:
@@ -106,11 +112,15 @@ class TransferHandlers:
 
     def _download(self, connection: MessageConnection, filename: str) -> TransferRecord | None:
         if connection.username is None:
-            logger.warning("a transfer message on a connection that has no user")
+            logger.warning("%s received transfer message without a username", connection)
             return None
 
         record = self._service.find(connection.username, filename, TransferDirection.DOWNLOAD)
         if record is None:
-            logger.debug("%s sent news of %s, which is not a download", connection.username, filename)
+            logger.debug("%s ignored transfer message for unknown download %s", connection, on_one_line(filename))
 
         return record
+
+
+def _log_refusal(connection: MessageConnection, remote_path: str, reason: RejectReason) -> None:
+    logger.debug("%s refused upload of %s : %s", connection, on_one_line(remote_path), reason.value)

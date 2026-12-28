@@ -28,7 +28,7 @@ class _State:
 
 def _warn_unclosed(username: str, state: _State) -> None:
     if not state.closed:
-        logger.warning("the watch on %r was dropped without cancel(), the user stays followed", username)
+        logger.warning("watch on %r was discarded without cancel(), the user remains tracked", username)
 
 
 class Watch:

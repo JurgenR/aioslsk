@@ -106,7 +106,7 @@ class UserService:
             except (TimeoutError, ConnectionLost):
                 # The tracker goes on asking, the snapshot is filled when
                 # the answer comes
-                logger.debug("no answer yet for the watch of %s", username)
+                logger.debug("no response yet to tracking of user %s", username)
 
             except BaseException:
                 # The caller never gets a handle to give the reference back
@@ -248,7 +248,7 @@ def to_user_info(username: str, message: m.PeerUserInfoReply.Request) -> UserInf
             permissions = UploadPermission(message.upload_permissions)
 
         except ValueError:
-            logger.debug("unknown upload permission %d of %s", message.upload_permissions, username)
+            logger.debug("unknown upload permission %d for user %s", message.upload_permissions, username)
 
     return UserInfo(
         username,

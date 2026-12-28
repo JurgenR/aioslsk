@@ -65,7 +65,7 @@ class DataDirLock:
         try:
             _unlock(file)
         except OSError:
-            logger.debug("unlocking %s failed", self.directory, exc_info=True)
+            logger.debug("failed to unlock %s", self.directory, exc_info=True)
         finally:
             file.close()
 

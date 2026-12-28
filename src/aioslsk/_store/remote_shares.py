@@ -437,7 +437,7 @@ def _delete(path: Path) -> bool:
         path.unlink(missing_ok=True)
 
     except OSError:
-        logger.warning("could not delete %s, the next start does", path, exc_info=True)
+        logger.warning("failed to delete %s, retrying at next start", path, exc_info=True)
         return False
 
     return True
@@ -451,7 +451,7 @@ def _delete_directory(directory: Path) -> None:
         pass
 
     except OSError:
-        logger.warning("could not delete %s, the next start does", directory, exc_info=True)
+        logger.warning("failed to delete %s, retrying at next start", directory, exc_info=True)
 
 
 def _parts_below(connection: sqlite3.Connection, directory: str) -> list[StoredPart]:

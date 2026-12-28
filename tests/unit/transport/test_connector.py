@@ -371,7 +371,7 @@ class Attempts:
     async def connection(self, stack: AsyncExitStack) -> MessageConnection:
         ours, theirs = await stack.enter_async_context(socket_pair())
         connection = self.setup.connector._make_connection(
-            PeerKind.PEER, 'bob', Streams(ours.reader, ours.writer, False)
+            PeerKind.PEER, 'bob', Streams(ours.reader, ours.writer, False), 'outgoing'
         )
         assert isinstance(connection, MessageConnection)
         self.made.append(connection)

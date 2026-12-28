@@ -37,7 +37,7 @@ from .._util.tickets import TicketGenerator
 from .._util.waiters import Expectation, KeyedWaiters, wait_first
 from ..protocol import messages as m
 from ..protocol.codec import Channel
-from .connection import FileConnection, MessageConnection
+from .connection import FileConnection, MessageConnection, connection_label
 from .constants import (
     MAX_CONNECT_REQUESTS,
     NO_ADDRESS,
@@ -185,22 +185,22 @@ class PeerConnector:
             try:
                 kind = PeerKind(init.typ)
             except ValueError:
-                logger.warning("unknown connection type %r from %s", init.typ, init.username)
+                logger.debug("unknown connection type %r from %s", init.typ, init.username)
                 streams.close()
                 return
 
-            connection = self._make_connection(kind, init.username, streams)
+            connection = self._make_connection(kind, init.username, streams, 'incoming')
             await self._deliver(IncomingPeer(init.username, kind, connection, init.ticket, indirect=False))
 
         elif self._pierce.resolve(init.ticket, streams) == 0:
-            logger.warning("unknown pierce firewall ticket : %d", init.ticket)
+            logger.debug("unknown ticket in pierce firewall message : %d", init.ticket)
             streams.close()
 
     async def _deliver(self, incoming: IncomingPeer) -> None:
         acceptor = self._acceptors.get(incoming.kind)
         if acceptor is None:
             logger.warning(
-                "nobody takes %s connections, closing the one from %s", incoming.kind.name, incoming.username
+                "unsupported connection type %s, closing connection from %s", incoming.kind.name, incoming.username
             )
             await incoming.connection.close()
             return
@@ -208,7 +208,7 @@ class PeerConnector:
         try:
             acceptor(incoming)
         except Exception:
-            logger.exception("the acceptor of %s connections failed", incoming.kind.name)
+            logger.exception("failed to accept incoming %s connection", incoming.kind.name)
             await incoming.connection.close()
             if self._scope.strict:
                 raise
@@ -297,13 +297,13 @@ class PeerConnector:
         try:
             return await attempt()
         except (PeerError, ConnectionLost) as exc:
-            logger.debug("connect attempt failed : %r", exc)
+            logger.debug("connection attempt failed : %r", exc)
             return None
 
     async def _direct(self, ticket: int, username: str, kind: PeerKind, address: Endpoint | None) -> PeerConnection:
         """Connect to the peer and send ``PeerInit``"""
         endpoint = address if address is not None else await self._find(username)
-        streams = await self._open(endpoint)
+        streams = await self._open(endpoint, kind, username)
         try:
             await write_init(
                 streams.writer,
@@ -316,7 +316,7 @@ class PeerConnector:
                 raise PeerError(f"failed to send the init message to {username}") from exc
             raise
 
-        return self._make_connection(kind, username, streams)
+        return self._make_connection(kind, username, streams, 'outgoing')
 
     async def _indirect(self, ticket: int, username: str, kind: PeerKind) -> PeerConnection:
         """Ask the server to make the peer connect to us"""
@@ -327,7 +327,7 @@ class PeerConnector:
                 _close_unclaimed(pierced)
                 raise
 
-        return self._make_connection(kind, username, streams)
+        return self._make_connection(kind, username, streams, 'incoming, indirect')
 
     async def _await_pierce(
         self,
@@ -379,7 +379,8 @@ class PeerConnector:
 
         return Endpoint(reply.ip, endpoint.port, endpoint.obfuscated)
 
-    async def _open(self, endpoint: Endpoint) -> Streams:
+    async def _open(self, endpoint: Endpoint, kind: PeerKind, username: str) -> Streams:
+        logger.debug("%s connecting", connection_label(endpoint.host, endpoint.port, kind, username))
         try:
             async with self._clock.timeout(PEER_CONNECT_TIMEOUT):
                 reader, writer = await asyncio.open_connection(endpoint.host, endpoint.port)
@@ -388,18 +389,22 @@ class PeerConnector:
 
         return Streams(reader, writer, endpoint.obfuscated)
 
-    def _make_connection(self, kind: PeerKind, username: str, streams: Streams) -> PeerConnection:
+    def _make_connection(self, kind: PeerKind, username: str, streams: Streams, how: str) -> PeerConnection:
         """Turn the streams into the connection that the kind needs
 
         Distributed and file connections are obfuscated for the init message
         only
+
+        :param how: who made the connection, for the log
         """
         if kind is PeerKind.FILE:
-            return FileConnection(
+            file_connection = FileConnection(
                 streams.reader, streams.writer, username=username, limits=self._limits, clock=self._clock
             )
+            logger.debug("%s connected (%s)", file_connection, how)
+            return file_connection
 
-        return MessageConnection(
+        connection = MessageConnection(
             streams.reader,
             streams.writer,
             Channel.PEER if kind is PeerKind.PEER else Channel.DISTRIBUTED,
@@ -410,12 +415,14 @@ class PeerConnector:
             read_timeout=PEER_READ_TIMEOUT,
             budget=self._decoder.frames,
         )
+        logger.debug("%s connected (%s%s)", connection, how, ', obfuscated' if connection.obfuscated else '')
+        return connection
 
     # Incoming, asked for by the server
 
     def _on_connect_to_peer(self, message: m.ConnectToPeer.Response, connection: MessageConnection) -> None:
         if self._fulfilling >= MAX_CONNECT_REQUESTS:
-            logger.warning("too many connect requests, refusing the one of %s", message.username)
+            logger.warning("too many connect requests, refusing request from %s", message.username)
             self._refuse(message)
             return
 
@@ -434,7 +441,7 @@ class PeerConnector:
             if endpoint is None:
                 raise PeerError(f"no valid ports for user {request.username}")
 
-            streams = await self._open(Endpoint(request.ip, endpoint.port, endpoint.obfuscated))
+            streams = await self._open(Endpoint(request.ip, endpoint.port, endpoint.obfuscated), kind, request.username)
             try:
                 await write_init(
                     streams.writer, m.PeerPierceFirewall.Request(request.ticket), obfuscated=streams.obfuscated
@@ -446,18 +453,18 @@ class PeerConnector:
                 raise
 
         except (PeerError, ValueError) as exc:
-            logger.warning("failed to fulfil the connect request of %s : %s", request.username, exc)
+            logger.debug("failed to fulfil connect request from %s : %s", request.username, exc)
             self._refuse(request)
             return
 
-        connection = self._make_connection(kind, request.username, streams)
+        connection = self._make_connection(kind, request.username, streams, 'outgoing, indirect')
         await self._deliver(IncomingPeer(request.username, kind, connection, request.ticket, indirect=True))
 
     def _refuse(self, request: m.ConnectToPeer.Response) -> None:
         try:
             self._link.send_nowait(m.CannotConnect.Request(ticket=request.ticket, username=request.username))
         except ConnectionLost:
-            logger.debug("cannot tell the server that %s was not reachable", request.username)
+            logger.debug("failed to report %s as unreachable : not connected to the server", request.username)
 
 
 def _abort_all(tasks: list[asyncio.Task[PeerConnection | None]], *, except_for: PeerConnection) -> None:

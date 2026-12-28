@@ -54,7 +54,7 @@ def parse_status(value: int, username: str) -> UserStatus | None:
         return UserStatus(value)
 
     except ValueError:
-        logger.warning("unknown status %d for %s", value, username)
+        logger.warning("unknown status %d for user %s", value, username)
         return None
 
 
@@ -210,7 +210,7 @@ class UserRegistry:
         """
         entry = self._entries.get(username)
         if entry is None or entry.reasons[reason] <= 0:
-            logger.warning("%s is not followed for %s", username, reason.name)
+            logger.warning("user %s is not tracked for reason %s", username, reason.name)
             return
 
         needed = entry.needs_server()

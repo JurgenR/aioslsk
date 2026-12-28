@@ -799,5 +799,32 @@ configure anything:
    logging.getLogger('aioslsk').setLevel(logging.INFO)
 
 
-The names of the loggers below that are not part of the public API. Messages of the protocol are not
-logged, :meth:`.Raw.observe` shows them
+=========== ========================================================================================
+Level       What it is used for
+=========== ========================================================================================
+``ERROR``   A bug, or something that was lost
+``WARNING`` Something is not as it should be, and may need you: a full disk, a shared directory that
+            cannot be read, a client that does not connect again by itself
+``INFO``    What the client does: connecting, scans, transfers that start, complete or fail, the
+            parent and children in the distributed network
+``DEBUG``   How it gets there: connections, every try of a transfer, files that are not shared and
+            what others are refused
+=========== ========================================================================================
+
+A line about a connection starts with its address, its type and the user at the other end:
+
+.. code-block:: text
+
+   [1.2.3.4:2234|P|alice] connecting
+   [1.2.3.4:2234|P|alice] connected (outgoing)
+   [1.2.3.4:2234|P|alice] disconnected : end of stream
+
+The type is ``S`` for the server, ``P`` for messages of a user, ``F`` for a file and ``D`` for the
+distributed network. The server has no user
+
+A log has the names of users, files and directories, and addresses. Look at it before you give it to
+others. Passwords are not in it
+
+The names of the loggers below ``aioslsk`` and the text of the lines are not part of the public API,
+use the events to react to something. Messages of the protocol are not logged,
+:meth:`.Raw.observe` shows them

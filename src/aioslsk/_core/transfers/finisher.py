@@ -159,7 +159,7 @@ class StorageFinisher:
             # The file is in its place and the transfer is complete: what the
             # storage had left to do does not take that back, and a start of
             # the client cleans up after it
-            logger.warning("transfer %d is complete, its clean-up failed", record.id, exc_info=True)
+            logger.warning("%s : clean-up after completion failed", record, exc_info=True)
             return
 
         if not log.committed:
@@ -180,7 +180,7 @@ class StorageFinisher:
 
         except (OSError, UnsafeDownloadPathError) as exc:
             # Not a reason to do without the file: it is received like any other
-            logger.warning("cannot look for the file of transfer %d", record.id, exc_info=exc)
+            logger.warning("%s : failed to look up existing file", record, exc_info=exc)
             return False
 
         log = _Log(self._service, self._decisions, record, replacing=record.available > 0)
@@ -191,7 +191,7 @@ class StorageFinisher:
             if not log.committed:
                 raise
 
-            logger.warning("transfer %d is complete, its clean-up failed", record.id, exc_info=True)
+            logger.warning("%s : clean-up after completion failed", record, exc_info=True)
             return True
 
     async def give_up_place_locked(self, record: TransferRecord) -> bool:
@@ -215,7 +215,7 @@ class StorageFinisher:
             if not log.committed:
                 raise
 
-            logger.warning("transfer %d is complete, its clean-up failed", record.id, exc_info=True)
+            logger.warning("%s : clean-up after completion failed", record, exc_info=True)
             return False
 
     # Throwing away
@@ -329,7 +329,7 @@ class StorageFinisher:
         """
         if record.data.finalisation is None or not (resuming or record.state is TransferState.QUEUED):
             # Nothing is lost by leaving it as it is
-            logger.warning("cannot look at the data of transfer %d : %s", record.id, exc)
+            logger.warning("%s : failed to inspect partial data : %s", record, exc)
             return RecoveryKind.NOTHING
 
         await self._fail(record, f"finalisation interrupted : {exc}", forget=False)
@@ -341,7 +341,7 @@ class StorageFinisher:
             starts anew. Not when the disk is what failed: a resume goes on
             with it
         """
-        logger.warning("transfer %d : %s", record.id, message)
+        logger.debug("%s : finalisation failed : %s", record, message)
         if forget:
             record.data.finalisation = None
 

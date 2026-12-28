@@ -20,6 +20,7 @@ from ..protocol.errors import ElementCountError, IncompleteFrameError, LimitExce
 from ..protocol.primitives import MessageDataclass
 from .._util.clock import Clock, SystemClock, TimerHandle
 from .._util.tasks import run_uninterruptible
+from .._util.text import on_one_line
 from .bodies import BodySink
 from .budget import ByteBudget
 from .constants import (
@@ -35,16 +36,20 @@ from .decoder import Decoder
 from .errors import ConnectionLost, ConnectionOverloaded
 from .framing import BodyReader, MessageHeader, read_body, read_header, read_message_id
 from .limits import RateLimits
-from .types import CloseReason
+from .types import CloseReason, PeerKind
 
 __all__ = [
     'FileConnection',
     'FileSink',
     'FileSource',
     'MessageConnection',
+    'connection_label',
 ]
 
 logger = logging.getLogger(__name__)
+
+SERVER_LABEL: str = 'S'
+"""The server in a log, peers have the letter of their :class:`.PeerKind`"""
 
 OBFUSCATED_AT_ONCE: int = 256 * 1024
 """Bytes that are obfuscated in about a millisecond, more is done in a thread"""
@@ -56,6 +61,19 @@ OFFSET_FORMAT: struct.Struct = struct.Struct('<Q')
 _QUIET_REASONS = frozenset({CloseReason.REQUESTED, CloseReason.EOF})
 
 
+def connection_label(host: str, port: int, kind: PeerKind | None, username: str | None = None) -> str:
+    """What the log lines about a connection start with, such as
+    ``[1.2.3.4:2234|P|alice]``
+
+    :param kind: ``None`` for the server
+    """
+    parts = [f'{host}:{port}', SERVER_LABEL if kind is None else kind.value]
+    if username is not None:
+        parts.append(on_one_line(username))
+
+    return f"[{'|'.join(parts)}]"
+
+
 def _peer_address(writer: asyncio.StreamWriter) -> tuple[str, int]:
     peername = writer.get_extra_info('peername')
     if isinstance(peername, tuple) and len(peername) >= 2:
@@ -64,7 +82,7 @@ def _peer_address(writer: asyncio.StreamWriter) -> tuple[str, int]:
 
 
 def _drop(owner: object, writer: asyncio.StreamWriter) -> None:
-    logger.warning("%r : closing took too long, dropping %d bytes", owner, writer.transport.get_write_buffer_size())
+    logger.warning("%s close timed out, discarding %d bytes", owner, writer.transport.get_write_buffer_size())
     writer.transport.abort()
 
 
@@ -86,7 +104,7 @@ async def _finish_closing(owner: object, writer: asyncio.StreamWriter, clock: Cl
     try:
         await asyncio.shield(writer.wait_closed())
     except OSError as exc:
-        logger.debug("%r : error while closing : %r", owner, exc)
+        logger.debug("%s error while closing : %r", owner, exc)
 
     handle.cancel()
 
@@ -167,6 +185,14 @@ class MessageConnection:
         self._deadline: TimerHandle | None = None
         """When a closed connection drops what the peer did not take"""
 
+    def __str__(self) -> str:
+        """The connection in a log"""
+        if self.kind is Channel.SERVER:
+            return connection_label(self.host, self.port, None)
+
+        kind = PeerKind.PEER if self.kind is Channel.PEER else PeerKind.DISTRIBUTED
+        return connection_label(self.host, self.port, kind, self.username)
+
     def __repr__(self) -> str:
         return f"<MessageConnection {self.kind.value} {self.username or ''} {self.host}:{self.port}>"
 
@@ -226,7 +252,7 @@ class MessageConnection:
                     self._abort(CloseReason.PROTOCOL_ERROR)
                     raise ConnectionLost(CloseReason.PROTOCOL_ERROR, str(exc)) from exc
                 except ProtocolError as exc:
-                    logger.warning("%r : skipping a message that cannot be decoded : %s", self, exc)
+                    logger.warning("%s failed to decode message : %s", self, exc)
             finally:
                 self._release_frame()
 
@@ -516,7 +542,7 @@ class MessageConnection:
             self._idle = self._clock.call_later(remaining, self._on_idle)
             return
 
-        logger.debug("%r : idle for %s seconds", self, self._read_timeout)
+        logger.debug("%s idle timeout after %s seconds", self, self._read_timeout)
         self._abort(CloseReason.TIMEOUT)
 
     def _abort(self, reason: CloseReason) -> None:
@@ -528,6 +554,7 @@ class MessageConnection:
         """
         if not self.closed.done():
             self.closed.set_result(reason)
+            logger.debug("%s disconnected : %s", self, reason.value)
 
         if self._idle is not None:
             self._idle.cancel()
@@ -594,6 +621,11 @@ class FileConnection:
         self._limits: RateLimits = limits
         self._clock: Clock = clock if clock is not None else SystemClock()
         self._timeout: float = transfer_timeout
+        self._ended: bool = False
+
+    def __str__(self) -> str:
+        """The connection in a log"""
+        return connection_label(self.host, self.port, PeerKind.FILE, self.username)
 
     def __repr__(self) -> str:
         return f"<FileConnection {self.username} {self.host}:{self.port}>"
@@ -683,19 +715,27 @@ class FileConnection:
                     pass
 
         except (TimeoutError, OSError) as exc:
-            logger.debug("%r : not closed by the peer : %r", self, exc)
+            logger.debug("%s connection was not closed by the peer : %r", self, exc)
 
-    def abort(self) -> None:
+    def abort(self, reason: CloseReason = CloseReason.REQUESTED) -> None:
         """Close the connection without waiting for it to finish"""
+        self._log_end(reason)
         if not self._writer.is_closing():
             self._writer.close()
 
     def drop(self) -> None:
         """Close the connection at once, what is buffered is not sent"""
+        self._log_end(CloseReason.REQUESTED)
         self._writer.transport.abort()
 
+    def _log_end(self, reason: CloseReason) -> None:
+        """The first reason is what ended it"""
+        if not self._ended:
+            self._ended = True
+            logger.debug("%s disconnected : %s", self, reason.value)
+
     async def close(self, reason: CloseReason = CloseReason.REQUESTED) -> None:
-        self.abort()
+        self.abort(reason)
         await _finish_closing(self, self._writer, self._clock)
 
     async def _read_exactly(self, size: int, timeout: float) -> bytes:
@@ -703,13 +743,13 @@ class FileConnection:
             async with self._clock.timeout(timeout):
                 return await self._reader.readexactly(size)
         except TimeoutError as exc:
-            self._writer.close()
+            self.abort(CloseReason.TIMEOUT)
             raise ConnectionLost(CloseReason.TIMEOUT, "read timed out") from exc
         except asyncio.IncompleteReadError as exc:
-            self._writer.close()
+            self.abort(CloseReason.EOF)
             raise ConnectionLost(CloseReason.EOF, "the stream ended") from exc
         except OSError as exc:
-            self._writer.close()
+            self.abort(CloseReason.READ_ERROR)
             raise ConnectionLost(CloseReason.READ_ERROR, str(exc)) from exc
 
     async def _read_some(self, size: int) -> bytes:
@@ -717,14 +757,14 @@ class FileConnection:
             async with self._clock.timeout(self._timeout):
                 data = await self._reader.read(size)
         except TimeoutError as exc:
-            self._writer.close()
+            self.abort(CloseReason.TIMEOUT)
             raise ConnectionLost(CloseReason.TIMEOUT, "read timed out") from exc
         except OSError as exc:
-            self._writer.close()
+            self.abort(CloseReason.READ_ERROR)
             raise ConnectionLost(CloseReason.READ_ERROR, str(exc)) from exc
 
         if not data:
-            self._writer.close()
+            self.abort(CloseReason.EOF)
             raise ConnectionLost(CloseReason.EOF, "the stream ended inside the file")
 
         return data
@@ -738,7 +778,7 @@ class FileConnection:
         try:
             self._writer.write(data)
         except OSError as exc:
-            self._writer.close()
+            self.abort(CloseReason.WRITE_ERROR)
             raise ConnectionLost(CloseReason.WRITE_ERROR, str(exc)) from exc
 
     async def _drain(self) -> None:
@@ -746,8 +786,8 @@ class FileConnection:
             async with self._clock.timeout(self._timeout):
                 await self._writer.drain()
         except TimeoutError as exc:
-            self._writer.close()
+            self.abort(CloseReason.TIMEOUT)
             raise ConnectionLost(CloseReason.TIMEOUT, "write timed out") from exc
         except OSError as exc:
-            self._writer.close()
+            self.abort(CloseReason.WRITE_ERROR)
             raise ConnectionLost(CloseReason.WRITE_ERROR, str(exc)) from exc

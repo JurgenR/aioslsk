@@ -656,7 +656,7 @@ class TestLoad:
         await harness.service.load()
 
         assert len(harness.service) == 2
-        assert 'same file' in caplog.text
+        assert 'duplicate transfer' in caplog.text
 
 
 def stored_data(**changes: Any) -> TransferData:

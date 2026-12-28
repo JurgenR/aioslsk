@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
-import logging
 
 from ..._model.enums import RemoteSharesStatus
 from ..._model.errors import AioSlskError, ClientStoppedError, PeerError, StoreError
@@ -21,8 +20,6 @@ from ..remote_files import remote_files
 from .share_lists import ShareLists
 
 __all__ = ['RemoteList', 'RemoteLists']
-
-logger = logging.getLogger(__name__)
 
 MAX_UNPACKED: int = 2 * 1024**3
 """Bytes of a list, unpacked"""

@@ -109,7 +109,7 @@ class TestFollowing:
     async def test_giving_up_a_reason_that_is_not_held_is_logged(self, h: Harness, caplog: pytest.LogCaptureFixture):
         h.users.unfollow('alice', T)
 
-        assert "alice is not followed" in caplog.text
+        assert "alice is not tracked" in caplog.text
         assert h.link.sent == []
 
     async def test_nothing_is_sent_without_a_session(self, scope: TaskScope, clock: ManualClock):

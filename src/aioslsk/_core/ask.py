@@ -156,7 +156,7 @@ def send_if_connected(sender: ServerSender, *messages: MessageDataclass, what: s
         sender.send_nowait(*messages)
 
     except ConnectionLost:
-        logger.debug("%s not sent, the connection is gone", what)
+        logger.debug("not sending %s : not connected", what)
         return False
 
     return True

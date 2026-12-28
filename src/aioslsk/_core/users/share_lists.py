@@ -7,7 +7,6 @@ from collections.abc import AsyncGenerator, Iterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from itertools import islice
-import logging
 from typing import Protocol
 
 from ..._model.errors import PeerError, RequestTimeoutError
@@ -26,8 +25,6 @@ from ..ask import PeerPort
 from ..remote_files import remote_files
 
 __all__ = ['ListingReceiver', 'PeerConnections', 'ShareLists']
-
-logger = logging.getLogger(__name__)
 
 
 class PeerConnections(PeerPort, Protocol):

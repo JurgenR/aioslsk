@@ -19,7 +19,6 @@ import asyncio
 from collections.abc import Callable
 from concurrent.futures import Future as ConcurrentFuture
 from concurrent.futures import ThreadPoolExecutor
-import logging
 
 from ..protocol import codec
 from ..protocol.codec import DEFAULT_LIMITS, Channel, ProtocolLimits
@@ -29,8 +28,6 @@ from .budget import ByteBudget
 from .constants import DECODE_BUDGET, DECODE_QUEUE, DECODE_THRESHOLD, FRAME_MEMORY
 
 __all__ = ['Decoder']
-
-logger = logging.getLogger(__name__)
 
 THREAD_NAME_PREFIX: str = 'aioslsk-decode'
 

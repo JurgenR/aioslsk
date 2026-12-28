@@ -112,7 +112,7 @@ class QueueRequester:
             task = self._scope.spawn(self._send(request.record), name=f'transfers/queue/{request.record.id}')
 
         except ScopeClosedError:
-            logger.debug("request for %s not sent : closing", request.record.remote_path)
+            logger.debug("%s : request not sent : client is stopping", request.record)
             return
 
         self._sending[request.token] = task
@@ -123,7 +123,7 @@ class QueueRequester:
             await self._peers.send(record.username, m.PeerTransferQueue.Request(record.remote_path))
 
         except (PeerError, ConnectionLost) as exc:
-            logger.debug("could not ask %s to queue %s : %r", record.username, record.remote_path, exc)
+            logger.debug("%s : failed to send request : %r", record, exc)
             return exc
 
         return None
@@ -138,7 +138,7 @@ class QueueRequester:
 
         if obsolete:
             if task.exception() is not None:
-                logger.debug("a request that was dropped failed", exc_info=task.exception())
+                logger.debug("cancelled request failed", exc_info=task.exception())
 
             return  # nobody wants to know
 
@@ -147,7 +147,7 @@ class QueueRequester:
             request.done(request.record, request.token, error)
 
         except Exception:
-            logger.exception("the result of the request for transfer %d could not be handled", request.record.id)
+            logger.exception("%s : failed to process the result of the request", request.record)
             if self._scope.strict:
                 raise
 

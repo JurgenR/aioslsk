@@ -167,13 +167,13 @@ class Worker:
                 else:
                     self._post(_succeed, future, value)
         except BaseException as exc:
-            logger.exception("the %s died", self.name)
+            logger.exception("%s terminated unexpectedly", self.name)
             self._post(self._died, exc)
         finally:
             try:
                 connection.close()
             except Exception:
-                logger.exception("closing the connection of the %s failed", self.name)
+                logger.exception("failed to close the connection of %s", self.name)
             self._post(_succeed, self._exited, None)
 
     def _died(self, exc: BaseException) -> None:

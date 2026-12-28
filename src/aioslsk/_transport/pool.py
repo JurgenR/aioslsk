@@ -124,12 +124,12 @@ class PeerPool:
 
         open_ones = self.connections(incoming.username)
         if len(open_ones) >= MAX_PEER_CONNECTIONS:
-            logger.warning("%s has %d open connections, closing a new one", incoming.username, len(open_ones))
+            logger.debug("%s connection limit for this user reached (%d), closing", connection, len(open_ones))
             connection.abort(CloseReason.OVERLOADED)
             return
 
         if len(self._states) >= MAX_POOL_CONNECTIONS:
-            logger.warning("%d connections are open, closing the one of %s", len(self._states), incoming.username)
+            logger.warning("%s connection limit reached (%d), closing", connection, len(self._states))
             connection.abort(CloseReason.OVERLOADED)
             return
 
@@ -235,7 +235,7 @@ class PeerPool:
             async for message in connection.messages():
                 await self._router.dispatch(message, connection)
         except ConnectionLost as exc:
-            logger.debug("%r : connection lost : %s", connection, exc)
+            logger.debug("%s %s", connection, exc)
         finally:
             await connection.close(
                 CloseReason.REQUESTED if connection.close_reason is None else connection.close_reason

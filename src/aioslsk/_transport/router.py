@@ -68,16 +68,17 @@ class Router:
         """Run the owner of ``message`` and then wake the waiters
 
         The owner goes first: someone who is woken by a reply sees the state
-        that the owner derived from it. A message without an owner is logged
-        and still offered to the waiters
+        that the owner derived from it. A message without an owner is still
+        offered to the waiters, and logged when there are none
         """
         entry = self._handlers.get(type(message))
-        if entry is None:
-            logger.debug("no owner for %s", type(message).__qualname__)
-        else:
+        if entry is not None:
             await self._run(entry, message, connection)
 
-        self._requests.resolve(message, connection)
+        woken = self._requests.resolve(message, connection)
+        if entry is None and not woken:
+            logger.debug("%s unhandled message : %s", connection, type(message).__qualname__)
+
         if self._observer is not None:
             self._observer(message, connection)
 
@@ -98,6 +99,6 @@ class Router:
         except Exception:
             if self.strict:
                 raise
-            logger.exception("handler of %s (%s) failed on %r", type(message).__qualname__, owner, connection)
+            logger.exception("%s handler of %s (%s) failed", connection, type(message).__qualname__, owner)
         finally:
             dispatch_active.reset(token)

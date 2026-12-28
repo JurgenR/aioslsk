@@ -171,7 +171,7 @@ class TestDownloadDirectory:
         album = rig.root / 'downloads' / 'Album'
         assert [transfer.remote_path for transfer in found] == ['Music\\Album\\a', 'Music\\Album\\d..']
         assert [transfer.snapshot().destination for transfer in found] == [album / 'a', album / 'd__']
-        assert 'alice sent 6 files' in caplog.text
+        assert 'skipped 6 files from alice' in caplog.text
 
     async def test_folders_that_get_the_same_name(self, rig: Rig):
         rig.user_service = Lister(
@@ -198,7 +198,7 @@ class TestDownloadDirectory:
 
         assert [transfer.remote_path for transfer in found] == ['Music\\Album\\b', 'Music\\Album\\CD1\\c']
         assert found[1].snapshot().destination == rig.root / 'downloads' / 'Album' / 'CD1' / 'c'
-        assert 'alice sent 1 files' in caplog.text
+        assert 'skipped 1 files from alice' in caplog.text
         assert await rig.api.download_directory('alice', self.ALBUM, shares=shares, recursive=False) == found
         assert opened.asked == [(self.ALBUM, True), (self.ALBUM, False)]
         assert rig.user_service.asked == []

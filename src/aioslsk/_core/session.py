@@ -232,7 +232,7 @@ class Session:
         if self._state is not ClientState.READY:
             return
 
-        send_if_connected(self._link, m.SetStatus.Request(status.value), what="our status")
+        send_if_connected(self._link, m.SetStatus.Request(status.value), what="user status")
         if self._on_status is not None:
             self._on_status(status)
 
@@ -288,7 +288,7 @@ class Session:
         if self._state is not ClientState.READY:
             return
 
-        logger.info("the connection to the server ended : %s", reason.value)
+        logger.info("connection to the server closed : %s", reason.value)
         kicked, self._kicked = self._kicked, False
         if kicked:
             self._lose(ClientState.DISCONNECTED, StateReason.KICKED)
@@ -371,6 +371,7 @@ class Session:
         # send can be answered. Nothing below waits
         self._link.start_reading()
         self._kicked = False
+        logger.info("logged in as %s", info.username)
         self._begin_participation(info)
         self._set_state(ClientState.READY)
         return info
@@ -432,7 +433,7 @@ class Session:
         try:
             await self._keep_trying()
         except Exception as exc:
-            logger.exception("reconnecting failed in a way that cannot be recovered from")
+            logger.exception("unrecoverable error while reconnecting")
             if self._on_failure is not None:
                 self._on_failure(exc)
             raise
@@ -440,8 +441,10 @@ class Session:
     async def _keep_trying(self) -> None:
         attempt = 0
         while True:
-            await self._clock.sleep(self._delay(self._reconnect(), attempt))
+            delay = self._delay(self._reconnect(), attempt)
             attempt += 1
+            logger.debug("reconnecting in %.1f seconds (attempt %d)", delay, attempt)
+            await self._clock.sleep(delay)
             if self._state is not ClientState.RECONNECTING:
                 return
             if not self._reconnect().enabled:
@@ -460,7 +463,7 @@ class Session:
                 if exc.reason is CloseReason.EOF:
                     self._lose(ClientState.DISCONNECTED, StateReason.REFUSED)
                     return
-                logger.info("reconnecting failed (attempt %d) : %s", attempt, exc)
+                logger.info("reconnect attempt %d failed : %s", attempt, exc)
             else:
                 self._reconnecting = None
                 return
@@ -482,6 +485,14 @@ class Session:
             return
 
         self._state = state
+        # Nothing brings the client back from there but the application
+        level = logging.WARNING if state is ClientState.DISCONNECTED else logging.INFO
+        if reason is None:
+            logger.log(level, "client state changed to %s", state.value)
+
+        else:
+            logger.log(level, "client state changed to %s : %s", state.value, reason.value)
+
         self._publish(ClientStateChanged(previous, state, reason))
 
 

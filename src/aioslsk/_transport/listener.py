@@ -177,7 +177,7 @@ class Listener:
         # Not a coroutine: the connection becomes a task of the scope, not of asyncio
         streams = Streams(reader, writer, obfuscated)
         if len(self._waiting) >= MAX_HANDSHAKES or self._scope.closing:
-            logger.warning("too many connections waiting for their first message, refusing one")
+            logger.warning("too many pending incoming connections, refusing connection")
             streams.close()
             return
 
@@ -205,7 +205,7 @@ class Listener:
             async with self._clock.timeout(PEER_INIT_TIMEOUT):
                 init = await read_init(streams.reader, obfuscated=streams.obfuscated)
         except (TimeoutError, ProtocolError, OSError) as exc:
-            logger.debug("no valid first message from a connection : %r", exc)
+            logger.debug("invalid initialisation message on incoming connection : %r", exc)
             return  # still ours when the task ends, so it is closed then
 
         if init is None:

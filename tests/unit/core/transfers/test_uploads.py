@@ -847,7 +847,7 @@ class TestSlots:
         await let_the_loop_run()
         s.ask()
         assert (len(tries), s.controller.attempts.uploads) == (1, 0)
-        assert "could not start" in caplog.text
+        assert "failed to start" in caplog.text
 
         monkeypatch.setattr(s.controller.attempts, 'launch', launch)
         await s.clock.advance(SWEEP_INTERVAL)

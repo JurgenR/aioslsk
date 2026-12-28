@@ -8,7 +8,6 @@ whole and what is there can be used before the rest came
 from __future__ import annotations
 
 import asyncio
-import logging
 from types import TracebackType
 from typing import TYPE_CHECKING, Protocol, Self
 
@@ -21,8 +20,6 @@ if TYPE_CHECKING:
     from .requests import RequestRegistry
 
 __all__ = ['BodyExpectation', 'BodyReceiver', 'BodySink', 'Skip']
-
-logger = logging.getLogger(__name__)
 
 
 class BodyReceiver(Protocol):

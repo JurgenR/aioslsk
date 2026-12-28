@@ -28,6 +28,7 @@ from ..._model.types import TransferId
 from ..._util.config_view import ConfigView
 from ..._util.turns import Turns
 from ..._util.tasks import run_to_completion, run_uninterruptible
+from ..._util.text import on_one_line
 from ..._util.fileops import FileOps
 from .finaliser import Finaliser, FinalisationRecord, Phase, existing_file
 
@@ -102,7 +103,7 @@ class _Writer:
             try:
                 self._storage._ops.close(fd)
             except OSError:
-                logger.warning("could not close %s", self.incomplete_path)
+                logger.warning("failed to close %s", self.incomplete_path, exc_info=True)
 
     async def close(self) -> None:
         fd, self._fd = self._fd, None
@@ -133,14 +134,14 @@ class _Writer:
 
             except OSError:
                 # Everything is on the disk by now, or it was refused already
-                logger.warning("could not close %s", self.incomplete_path, exc_info=True)
+                logger.warning("failed to close %s", self.incomplete_path, exc_info=True)
 
     def _cut(self, fd: int, size: int) -> None:
         try:
             self._storage._ops.truncate(fd, size)
 
         except OSError:
-            logger.warning("could not cut %s back to %d bytes", self.incomplete_path, size)
+            logger.warning("failed to truncate %s to %d bytes", self.incomplete_path, size, exc_info=True)
 
 
 class FileSystemDownloadStorage:
@@ -472,7 +473,8 @@ class FileSystemDownloadStorage:
 
         except OSError:
             # Not a reason to do without the file: it is received like any other
-            logger.warning("cannot look for the file of transfer %d", transfer.id, exc_info=True)
+            path = on_one_line(transfer.remote_path)
+            logger.warning("failed to look up existing file for %s from %s", path, transfer.username, exc_info=True)
             return False
 
         if found is None:
@@ -510,7 +512,7 @@ class FileSystemDownloadStorage:
             return self._ops.stamp(path) == version
 
         except OSError:
-            logger.warning("cannot look at %s", path, exc_info=True)
+            logger.warning("failed to access %s", path, exc_info=True)
             return False
 
     def _find_existing(
@@ -593,17 +595,17 @@ class FileSystemDownloadStorage:
                         foreign += 1
 
         if foreign:
-            logger.info("%d files in the download folders belong to another installation, they are left alone", foreign)
+            logger.info("ignored %d incomplete files that belong to another installation", foreign)
 
     def _remove_leftover(self, entry: os.DirEntry[str]) -> None:
         try:
             if entry.is_file(follow_symlinks=False):
-                logger.info("removing %s, its download is over", entry.path)
+                logger.info("removing leftover file %s", entry.path)
                 self._remove(Path(entry.path))
 
         except OSError as exc:
             # The next start tries again
-            logger.warning("cannot remove %s : %s", entry.path, exc)
+            logger.warning("failed to remove %s : %s", entry.path, exc)
 
 
 def partial_name(install_id: str, transfer_id: int, remote_path: str, *, portable: bool) -> str:

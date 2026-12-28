@@ -124,10 +124,10 @@ class Tracker:
 
             except TimeoutError:
                 if delay is None:
-                    logger.warning("the server did not answer for user %s, giving up", username)
+                    logger.warning("no response to tracking of user %s, giving up", username)
                     return
 
-                logger.debug("no answer for user %s, asking again in %s s", username, delay)
+                logger.debug("no response to tracking of user %s, retrying in %s seconds", username, delay)
                 await self._clock.sleep(delay)
 
     def _send(self, message: MessageDataclass) -> None:
