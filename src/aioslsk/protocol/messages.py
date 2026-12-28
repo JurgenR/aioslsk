@@ -2187,6 +2187,8 @@ class PeerTransferRequest(PeerMessage):
 class PeerTransferReply(PeerMessage):
     """Response message to :ref:`PeerTransferRequest`
 
+    See :ref:`table-transfer-fail-reasons` for the known values of ``reason``
+
     :status: USED
     """
 
@@ -2197,6 +2199,37 @@ class PeerTransferReply(PeerMessage):
         allowed: bool = field(metadata={'type': boolean})
         filesize: Optional[int] = field(default=None, metadata={'type': uint64, 'optional': True, 'if_true': 'allowed'})
         reason: Optional[str] = field(default=None, metadata={'type': string, 'optional': True, 'if_false': 'allowed'})
+
+
+class PeerUploadPlaceholder(PeerMessage):
+    """Sent by the downloader to register a file in the upload queue of the
+    uploader without making it eligible to be uploaded. The upload will only be
+    considered once it is queued using :ref:`PeerTransferQueue`, sending this
+    message first is not required
+
+    Differences with :ref:`PeerTransferQueue`, as seen in SoulSeek NS 157:
+
+    * The uploader does not attempt to start the upload
+    * The uploader silently ignores the message if the file path is invalid
+      instead of responding with :ref:`PeerTransferQueueFailed`
+
+    Older clients limited the number of simultaneous downloads. The message
+    appears to be intended for registering interest in a file while the
+    downloader has no free download slot, though some versions also sent it when
+    there was one. It is not known if the position in the queue is kept when the
+    file is queued afterwards
+
+    Used by SoulSeek NS clients after version 115. Version 157 still handles the
+    message but it normally does not send it, the message is not handled by
+    SoulSeekQt
+
+    :status: DEPRECATED
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x2A)
+        filename: str = field(metadata={'type': string})
 
 
 class PeerTransferQueue(PeerMessage):
@@ -2237,7 +2270,16 @@ class PeerUploadFailed(PeerMessage):
 
 
 class PeerTransferQueueFailed(PeerMessage):
-    """Sent when placing the transfer in queue failed
+    """Sent by the uploader when a transfer is denied. This is usually the
+    response to :ref:`PeerTransferQueue` but it can also be sent after the
+    transfer was accepted, for example when the file could not be opened
+
+    See :ref:`table-transfer-fail-reasons` for the known values of ``reason``.
+    SoulSeekQt sends all of them in this message except ``Cancelled``,
+    ``Complete`` and ``Queued``
+
+    When receiving ``Too many files`` or ``Too many megabytes`` SoulSeekQt keeps
+    the download queued, for any other reason the download is denied
 
     :status: USED
     """
@@ -2270,6 +2312,25 @@ class PeerUploadQueueNotification(PeerMessage):
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x34)
+
+
+class PeerUploadOffer(PeerMessage):
+    """Offers a file to another user. Sent by SoulSeekQt when manually uploading
+    a file to a user
+
+    If the settings of the receiver allow it, the receiver creates a download
+    for the file and queues it using :ref:`PeerTransferQueue`, after which the
+    transfer proceeds like any other. Otherwise the message is ignored, no
+    response to the sender is known
+
+    :status: USED
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x3C)
+        filename: str = field(metadata={'type': string})
+        filesize: int = field(metadata={'type': uint64})
 
 
 # Distributed messages

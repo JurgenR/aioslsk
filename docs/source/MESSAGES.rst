@@ -129,6 +129,35 @@ Permissions indicating who is allowed to initiate an upload a file to the user. 
 +-------+-------------------+
 
 
+.. _table-transfer-fail-reasons:
+
+Transfer Fail Reasons
+---------------------
+
+Known values for the ``reason`` in the :ref:`PeerTransferReply` and :ref:`PeerTransferQueueFailed` messages. Other values
+may exist.
+
++--------------------+--------------------------------------------------------------+
+|       Reason       |                         Description                          |
++====================+==============================================================+
+| Cancelled          | Transfer was cancelled                                       |
++--------------------+--------------------------------------------------------------+
+| Complete           | Transfer was already completed                               |
++--------------------+--------------------------------------------------------------+
+| Queued             | Transfer is queued and will be started by the uploader later |
++--------------------+--------------------------------------------------------------+
+| File not shared.   | File is not shared or not accessible to the user             |
++--------------------+--------------------------------------------------------------+
+| File read error.   | File could not be opened, read or written                    |
++--------------------+--------------------------------------------------------------+
+| Pending shutdown.  | The uploader is finishing its uploads before quitting        |
++--------------------+--------------------------------------------------------------+
+| Too many files     | The limit of files queued at the uploader was reached        |
++--------------------+--------------------------------------------------------------+
+| Too many megabytes | The limit of data queued at the uploader was reached         |
++--------------------+--------------------------------------------------------------+
+
+
 Message Statuses
 ================
 

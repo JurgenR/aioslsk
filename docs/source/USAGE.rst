@@ -385,17 +385,7 @@ Following table gives a short description of all possible states:
 |              | parameter which specifies why the transfer was aborted                               |
 +--------------+--------------------------------------------------------------------------------------+
 
-This table gives a list of known fail reasons, other reasons may exist:
-
-+------------------+-------------+
-|      State       | Description |
-+==================+=============+
-| Cancelled        |             |
-+------------------+-------------+
-| File not shared. |             |
-+------------------+-------------+
-| File read error. |             |
-+------------------+-------------+
+See :ref:`table-transfer-fail-reasons` for a list of known fail reasons, other reasons may exist.
 
 This table gives a list of possible reasons why a transfer was aborted:
 

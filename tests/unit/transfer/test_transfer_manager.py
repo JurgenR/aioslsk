@@ -1,21 +1,23 @@
 import asyncio
 import os
 from typing import Optional
-from unittest.mock import AsyncMock, Mock, MagicMock, patch
+from unittest.mock import AsyncMock, call, Mock, MagicMock, patch
 
 import pytest
 
 from aioslsk.exceptions import (
     ConnectionWriteError,
+    PeerConnectionError,
     RequestPlaceFailedError,
     FileNotFoundError,
     FileNotSharedError,
 )
 from aioslsk.user.model import UserStatus, TrackingFlag
-from aioslsk.network.connection import PeerConnection, PeerConnectionType
+from aioslsk.network.connection import CloseReason, PeerConnection, PeerConnectionType
 from aioslsk.protocol.messages import (
     PeerPlaceInQueueRequest,
     PeerPlaceInQueueReply,
+    PeerTransferQueueFailed,
     PeerTransferRequest,
     PeerTransferReply,
 )
@@ -865,6 +867,44 @@ class TestTransferManager:
 
         manager.on_transfer_state_changed.assert_awaited_once_with(download, TransferState.FAILED, TransferState.QUEUED)
         manager._initialize_download.assert_called_once_with(download, connection, message)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('send_error', [None, PeerConnectionError(), ConnectionWriteError()])
+    async def test_uploadFile_fileCannotBeOpened_shouldNotifyPeerAndDisconnect(
+        self,
+        manager: TransferManager,
+        tmp_path,
+        send_error: Optional[Exception],
+    ):
+
+        transfer = self._create_transfer(
+            manager,
+            DEFAULT_USERNAME,
+            TransferState.INITIALIZING,
+            self._create_shared_item(),
+            TransferDirection.UPLOAD,
+        )
+        transfer.local_path = str(tmp_path / 'missing.mp3')
+        connection = AsyncMock()
+        connection.set_connection_state = Mock()
+
+        # Message should be sent before the file connection is closed
+        calls = Mock()
+        manager._network.send_peer_messages.side_effect = send_error
+        calls.attach_mock(manager._network.send_peer_messages, 'send')
+        calls.attach_mock(connection.disconnect, 'disconnect')
+
+        await manager._upload_file(transfer, connection)
+
+        assert transfer.state.VALUE == TransferState.FAILED
+        assert transfer.fail_reason == FailReason.FILE_READ_ERROR
+        assert calls.mock_calls == [
+            call.send(
+                DEFAULT_USERNAME,
+                PeerTransferQueueFailed.Request(transfer.remote_path, reason=FailReason.FILE_READ_ERROR),
+            ),
+            call.disconnect(CloseReason.REQUESTED),
+        ]
 
     def _create_upload(
         self,
