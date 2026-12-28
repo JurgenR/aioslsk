@@ -74,6 +74,7 @@ class User:
     password: str = ''
     privileges_time_left: int = 0
     is_admin: bool = False
+    is_supporter: bool = False
 
     status: UserStatus = UserStatus.OFFLINE
     avg_speed: int = 0

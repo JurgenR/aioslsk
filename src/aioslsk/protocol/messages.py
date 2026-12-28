@@ -34,6 +34,7 @@ from .primitives import (
     ipaddr,
     FileData,
     DirectoryData,
+    AttributeTranslationTableEntry,
     MessageDataclass,
     UserStats,
     PotentialParent,
@@ -126,6 +127,8 @@ class Login(ServerMessage):
     * The ``md5hash`` parameter in the response is the MD5 hash of the
       ``password``
 
+    The ``is_supporter`` flag indicates whether the user has ever donated
+
     aioslsk uses reserved client version 175. Minor version could be modified
     if significant changes are made to network capabilities
 
@@ -154,8 +157,15 @@ class Login(ServerMessage):
         greeting: Optional[str] = field(default=None, metadata={'type': string, 'if_true': 'success'})
         ip: Optional[str] = field(default=None, metadata={'type': ipaddr, 'if_true': 'success'})
         md5hash: Optional[str] = field(default=None, repr=False, metadata={'type': string, 'if_true': 'success'})
-        privileged: Optional[bool] = field(default=None, metadata={'type': boolean, 'if_true': 'success'})
+        is_supporter: Optional[bool] = field(default=None, metadata={'type': boolean, 'if_true': 'success'})
         reason: Optional[str] = field(default=None, metadata={'type': string, 'if_false': 'success'})
+
+        @property
+        def privileged(self) -> Optional[bool]:
+            """Deprecated, used for backward compatibility, use ``is_supporter``
+            instead
+            """
+            return self.is_supporter
 
 
 class SetListenPort(ServerMessage):
@@ -1860,6 +1870,9 @@ class PeerSharesReply(PeerMessage):
     """Response to PeerSharesRequest. The response should include empty parent
     directories.
 
+    The ``attribute_translation_table`` is no longer filled or used by any
+    client, for more information see: :ref:`attribute-information`
+
     The content of the payload is compressed using zlib
 
     .. code-block::
@@ -1883,10 +1896,9 @@ class PeerSharesReply(PeerMessage):
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x05)
         directories: list[DirectoryData] = field(metadata={'type': array, 'subtype': DirectoryData})
-        # Unknown field that always seems to be 0, possibilities:
-        # * This was another list, but it always empty (not tested)
-        # * This is a ticket: See explanation of ticket in PeerSharesRequest
-        unknown: int = field(default=0, metadata={'type': uint32})
+        attribute_translation_table: list[AttributeTranslationTableEntry] = field(
+            default_factory=list, metadata={'type': array, 'subtype': AttributeTranslationTableEntry}
+        )
         locked_directories: Optional[list[DirectoryData]] = field(
             default=None, metadata={'type': array, 'subtype': DirectoryData, 'optional': True}
         )
@@ -1901,6 +1913,9 @@ class PeerSharesReply(PeerMessage):
 
 class PeerSearchReply(PeerMessage):
     """Response to a search request
+
+    The ``attribute_translation_table`` is no longer filled or used by any
+    client, for more information see: :ref:`attribute-information`
 
     The content of the payload is compressed using zlib
 
@@ -1929,12 +1944,10 @@ class PeerSearchReply(PeerMessage):
         results: list[FileData] = field(metadata={'type': array, 'subtype': FileData})
         has_slots_free: bool = field(metadata={'type': boolean})
         avg_speed: int = field(metadata={'type': uint32})
-        # Note: queue_size and unknown. queue_size is described as uint64 in the
-        # museek documentation. However I believe that this is actually just a
-        # uint32. The other 4 bytes are for an unknown uint32 right before the
-        # locked results: the same can be seen in PeerSharesReply
         queue_size: int = field(metadata={'type': uint32})
-        unknown: Optional[int] = field(default=0, metadata={'type': uint32})
+        attribute_translation_table: list[AttributeTranslationTableEntry] = field(
+            default_factory=list, metadata={'type': array, 'subtype': AttributeTranslationTableEntry}
+        )
         locked_results: Optional[list[FileData]] = field(
             default=None, metadata={'type': array, 'subtype': FileData, 'optional': True}
         )
@@ -1980,20 +1993,6 @@ class PeerUserInfoReply(PeerMessage):
 class PeerDirectoryContentsRequest(PeerMessage):
     """Request the contents of a directory
 
-    .. code-block::
-
-        0                   1                   2                   3
-        0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
-        +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-        |                            Length                             |
-        +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-        |                          Message ID                           |
-        +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-        |                                                               |
-        /                   Payload (zlib compressed)                   /
-        |                                                               |
-        +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-
     :status: USED
     """
 
@@ -2009,6 +2008,22 @@ class PeerDirectoryContentsReply(PeerMessage):
 
     Although the returned directories is an array it will only contain one
     element and will not list files from subdirectories
+
+    The content of the payload is compressed using zlib
+
+    .. code-block::
+
+        0                   1                   2                   3
+        0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
+        +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+        |                            Length                             |
+        +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+        |                          Message ID                           |
+        +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+        |                                                               |
+        /                   Payload (zlib compressed)                   /
+        |                                                               |
+        +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 
     :status: USED
     """

@@ -599,7 +599,7 @@ class MockServer:
                 greeting='',
                 ip=peer.hostname,
                 md5hash=calc_md5(message.password),
-                privileged=user.privileged,
+                is_supporter=user.is_supporter,
             )
         )
 

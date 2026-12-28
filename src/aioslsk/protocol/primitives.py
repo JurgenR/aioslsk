@@ -73,6 +73,7 @@ class AttributeKey(enum.Enum):
     BITRATE = 0
     DURATION = 1
     VBR = 2
+    ENCODER = 3
     SAMPLE_RATE = 4
     BIT_DEPTH = 5
 
@@ -473,6 +474,8 @@ _ATTR_STRUCT = struct.Struct('<II')
 
 @dataclass(frozen=True, order=True, slots=True)
 class Attribute(ProtocolDataclass):
+    """For more information on attributes see: :ref:`attribute-information`"""
+
     key: int = field(metadata={'type': uint32})
     value: int = field(metadata={'type': uint32})
 
@@ -592,6 +595,14 @@ class DirectoryData(ProtocolDataclass):
 
     def serialize(self) -> bytes:
         return string(self.name).serialize() + array(self.files).serialize(FileData)
+
+
+@dataclass(frozen=True, order=True, slots=True)
+class AttributeTranslationTableEntry(ProtocolDataclass):
+    """Used for translating the values of an :class:`.Attribute` to a string"""
+
+    value: int = field(metadata={'type': uint32})
+    name: str = field(metadata={'type': string})
 
 
 def has_unparsed_bytes(pos: int, message: bytes) -> bool:

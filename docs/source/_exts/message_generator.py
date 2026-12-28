@@ -27,6 +27,7 @@ from aioslsk.protocol.primitives import (
     uint64,
     uint8,
     Attribute,
+    AttributeTranslationTableEntry,
     SimilarUser,
     Recommendation,
     RoomTicker,
@@ -53,6 +54,7 @@ BASIC_TYPES = [
 ]
 COMPLEX_TYPES = [
     Attribute,
+    AttributeTranslationTableEntry,
     SimilarUser,
     Recommendation,
     RoomTicker,

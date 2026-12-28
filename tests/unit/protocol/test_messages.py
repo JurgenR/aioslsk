@@ -5,6 +5,7 @@ from aioslsk.protocol.primitives import (
     DirectoryData,
     FileData,
     Attribute,
+    AttributeTranslationTableEntry,
     PotentialParent,
     Recommendation,
     SimilarUser,
@@ -226,7 +227,7 @@ class TestLogin:
 
     def test_Login_Response_serialize_successful(self):
         message = Login.Response(
-            success=True, greeting="Hello", ip='1.2.3.4', md5hash=calc_md5('Test1234'), privileged=True
+            success=True, greeting="Hello", ip='1.2.3.4', md5hash=calc_md5('Test1234'), is_supporter=True
         )
         data = bytes.fromhex(
             '3700000001000000010500000048656c6c6f0403020120000000326339333431636134636633643837623965346562393035643661336563343501'
@@ -239,7 +240,7 @@ class TestLogin:
 
     def test_Login_Response_deserialize_successful(self):
         message = Login.Response(
-            success=True, greeting="Hello", ip='1.2.3.4', md5hash=calc_md5('Test1234'), privileged=True
+            success=True, greeting="Hello", ip='1.2.3.4', md5hash=calc_md5('Test1234'), is_supporter=True
         )
         data = bytes.fromhex(
             '3700000001000000010500000048656c6c6f0403020120000000326339333431636134636633643837623965346562393035643661336563343501'
@@ -294,7 +295,7 @@ class TestLogin:
 
     def test_Login_Response_repr_omitsPasswordHash(self):
         digest = calc_md5('Test1234')
-        message = Login.Response(success=True, greeting='Hello', ip='1.2.3.4', md5hash=digest, privileged=True)
+        message = Login.Response(success=True, greeting='Hello', ip='1.2.3.4', md5hash=digest, is_supporter=True)
 
         assert digest not in repr(message)
         assert 'Hello' in repr(message)
@@ -2084,6 +2085,29 @@ class TestPeerSharesReply:
         message = self.MESSAGE_LOCKED
         assert PeerSharesReply.Request.deserialize(0, data) == message
 
+    def test_PeerSharesReply_Request_withAttributeTranslationTable(self):
+        message = PeerSharesReply.Request(
+            directories=[],
+            attribute_translation_table=[
+                AttributeTranslationTableEntry(42, 'LAME 3.98'),
+                AttributeTranslationTableEntry(43, 'LAME 3.99'),
+            ],
+            locked_directories=[],
+        )
+        # Table followed by the empty locked list
+        expected = bytes.fromhex(
+            '02000000'
+            '2a000000090000004c414d4520332e3938'
+            '2b000000090000004c414d4520332e3939'
+            '00000000'
+        )
+
+        data = message.serialize()
+
+        # Skip the message length and code, these are not compressed
+        assert zlib.decompress(data[8:]).endswith(expected)
+        assert PeerSharesReply.Request.deserialize(0, data) == message
+
 
 class TestPeerSearchReply:
     MESSAGE = PeerSearchReply.Request(
@@ -2167,6 +2191,34 @@ class TestPeerSearchReply:
     ):
 
         message = self.MESSAGE_LOCKED
+        assert PeerSearchReply.Request.deserialize(0, data) == message
+
+    def test_PeerSearchReply_Request_withAttributeTranslationTable(self):
+        message = PeerSearchReply.Request(
+            username='user0',
+            ticket=1234,
+            results=[],
+            has_slots_free=True,
+            avg_speed=1000,
+            queue_size=5,
+            attribute_translation_table=[
+                AttributeTranslationTableEntry(42, 'LAME 3.98'),
+                AttributeTranslationTableEntry(43, 'LAME 3.99'),
+            ],
+            locked_results=[],
+        )
+        # Table followed by the empty locked list
+        expected = bytes.fromhex(
+            '02000000'
+            '2a000000090000004c414d4520332e3938'
+            '2b000000090000004c414d4520332e3939'
+            '00000000'
+        )
+
+        data = message.serialize()
+
+        # Skip the message length and code, these are not compressed
+        assert zlib.decompress(data[8:]).endswith(expected)
         assert PeerSearchReply.Request.deserialize(0, data) == message
 
 
