@@ -507,6 +507,12 @@ class Recommendation(ProtocolDataclass):
 
 
 @dataclass(frozen=True, order=True, slots=True)
+class SearchCorrelation(ProtocolDataclass):
+    correlation: str = field(metadata={'type': string})
+    rank: int = field(metadata={'type': int32})
+
+
+@dataclass(frozen=True, order=True, slots=True)
 class RoomTicker(ProtocolDataclass):
     username: str = field(metadata={'type': string})
     ticker: str = field(metadata={'type': string})

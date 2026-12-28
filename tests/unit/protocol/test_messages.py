@@ -10,7 +10,9 @@ from aioslsk.protocol.primitives import (
     Recommendation,
     SimilarUser,
     RoomTicker,
+    SearchCorrelation,
     UserStats,
+    uint32,
 )
 from aioslsk.protocol.messages import (
     AcceptChildren,
@@ -54,7 +56,7 @@ from aioslsk.protocol.messages import (
     ExcludedSearchPhrases,
     ExecuteCommand,
     FileSearch,
-    GetRelatedSearches,
+    GetSearchCorrelations,
     GetGlobalRecommendations,
     GetItemRecommendations,
     GetItemSimilarUsers,
@@ -251,6 +253,14 @@ class TestLogin:
             '3700000001000000010500000048656c6c6f0403020120000000326339333431636134636633643837623965346562393035643661336563343501'
         )
         assert Login.Response.deserialize(0, data) == message
+
+    def test_Login_Response_deserialize_withoutSupporter(self):
+        message = Login.Response(success=True, greeting="Hello", ip='1.2.3.4', md5hash=calc_md5('Test1234'))
+        data = bytes.fromhex(
+            '3600000001000000010500000048656c6c6f04030201200000003263393334316361346366336438376239653465623930356436613365633435'
+        )
+        assert Login.Response.deserialize(0, data) == message
+        assert message.is_supporter is None
 
     def test_Login_Response_deserialize_unsuccessful(self):
         data = bytes.fromhex("1400000001000000000b000000494e56414c494450415353")
@@ -945,6 +955,19 @@ class TestGetUserList:
         data = bytes.fromhex(
             '6e00000043000000020000000500000075736572300500000075736572310200000001000000020000000200000064000000e80300000000000010270000a0860100c8000000d007000000000000204e0000400d0300020000000a0000001400000002000000020000004652020000004742'
         )
+        assert GetUserList.Response.deserialize(0, data) == message
+
+    def test_GetUserList_Response_deserialize_withoutCountries(self):
+        message = GetUserList.Response(
+            users=['a'],
+            users_status=[2],
+            users_stats=[UserStats(avg_speed=1, uploads=2, shared_file_count=3, shared_folder_count=4)],
+            users_slots_free=[5],
+            users_countries=[],
+        )
+        data = message.serialize()
+        # Leave out the amount of countries
+        data = uint32(len(data) - 8).serialize() + data[4:-4]
         assert GetUserList.Response.deserialize(0, data) == message
 
 
@@ -1932,26 +1955,34 @@ class TestPublicChatMessage:
         assert PublicChatMessage.Response.deserialize(0, data) == message
 
 
-class TestGetRelatedSearches:
-    def test_GetRelatedSearches_Request_serialize(self):
-        message = GetRelatedSearches.Request('Query')
+class TestGetSearchCorrelations:
+    def test_GetSearchCorrelations_Request_serialize(self):
+        message = GetSearchCorrelations.Request('Query')
         data = bytes.fromhex('0d00000099000000050000005175657279')
         assert message.serialize() == data
 
-    def test_GetRelatedSearches_Request_deserialize(self):
-        message = GetRelatedSearches.Request('Query')
+    def test_GetSearchCorrelations_Request_deserialize(self):
+        message = GetSearchCorrelations.Request('Query')
         data = bytes.fromhex('0d00000099000000050000005175657279')
-        assert GetRelatedSearches.Request.deserialize(0, data) == message
+        assert GetSearchCorrelations.Request.deserialize(0, data) == message
 
-    def test_GetRelatedSearches_Response_serialize(self):
-        message = GetRelatedSearches.Response(query='Query', related_searches=['some', 'thing'])
-        data = bytes.fromhex('22000000990000000500000051756572790200000004000000736f6d65050000007468696e67')
+    def test_GetSearchCorrelations_Response_serialize(self):
+        message = GetSearchCorrelations.Response(
+            query='Query', correlations=[SearchCorrelation('some', 7), SearchCorrelation('thing', -9)]
+        )
+        data = bytes.fromhex(
+            '2a000000990000000500000051756572790200000004000000736f6d6507000000050000007468696e67f7ffffff'
+        )
         assert message.serialize() == data
 
-    def test_GetRelatedSearches_Response_deserialize(self):
-        message = GetRelatedSearches.Response(query='Query', related_searches=['some', 'thing'])
-        data = bytes.fromhex('22000000990000000500000051756572790200000004000000736f6d65050000007468696e67')
-        assert GetRelatedSearches.Response.deserialize(0, data) == message
+    def test_GetSearchCorrelations_Response_deserialize(self):
+        message = GetSearchCorrelations.Response(
+            query='Query', correlations=[SearchCorrelation('some', 7), SearchCorrelation('thing', -9)]
+        )
+        data = bytes.fromhex(
+            '2a000000990000000500000051756572790200000004000000736f6d6507000000050000007468696e67f7ffffff'
+        )
+        assert GetSearchCorrelations.Response.deserialize(0, data) == message
 
 
 class TestExcludedSearchPhrases:
@@ -2147,18 +2178,23 @@ class TestPeerSharesReply:
             locked_directories=[],
         )
         # Table followed by the empty locked list
-        expected = bytes.fromhex(
-            '02000000'
-            '2a000000090000004c414d4520332e3938'
-            '2b000000090000004c414d4520332e3939'
-            '00000000'
-        )
+        expected = bytes.fromhex('020000002a000000090000004c414d4520332e39382b000000090000004c414d4520332e393900000000')
 
         data = message.serialize()
 
         # Skip the message length and code, these are not compressed
         assert zlib.decompress(data[8:]).endswith(expected)
         assert PeerSharesReply.Request.deserialize(0, data) == message
+
+    def test_PeerSharesReply_Request_deserialize_withoutTranslationTable(self):
+        data = bytes.fromhex('1100000005000000010000000100000061' + '00000000')
+        message = PeerSharesReply.Request.deserialize(0, data, decompress=False)
+        assert message == PeerSharesReply.Request(directories=[DirectoryData('a', [])])
+        assert message.attribute_translation_table == []
+        assert message.locked_directories is None
+
+        # The table is always sent
+        assert message.serialize(compress=False)[4:] == data[4:] + bytes(4)
 
 
 class TestPeerSearchReply:
@@ -2260,18 +2296,25 @@ class TestPeerSearchReply:
             locked_results=[],
         )
         # Table followed by the empty locked list
-        expected = bytes.fromhex(
-            '02000000'
-            '2a000000090000004c414d4520332e3938'
-            '2b000000090000004c414d4520332e3939'
-            '00000000'
-        )
+        expected = bytes.fromhex('020000002a000000090000004c414d4520332e39382b000000090000004c414d4520332e393900000000')
 
         data = message.serialize()
 
         # Skip the message length and code, these are not compressed
         assert zlib.decompress(data[8:]).endswith(expected)
         assert PeerSearchReply.Request.deserialize(0, data) == message
+
+    def test_PeerSearchReply_Request_deserialize_withoutTranslationTable(self):
+        data = bytes.fromhex('1a00000009000000010000006101000000' + '00000000' + '01' + '02000000' + '03000000')
+        message = PeerSearchReply.Request.deserialize(0, data, decompress=False)
+        assert message == PeerSearchReply.Request(
+            username='a', ticket=1, results=[], has_slots_free=True, avg_speed=2, queue_size=3
+        )
+        assert message.attribute_translation_table == []
+        assert message.locked_results is None
+
+        # The table is always sent
+        assert message.serialize(compress=False)[4:] == data[4:] + bytes(4)
 
 
 class TestPeerUserInfoRequest:

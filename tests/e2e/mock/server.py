@@ -38,7 +38,7 @@ from aioslsk.protocol.messages import (
     ExactFileSearch,
     ExcludedSearchPhrases,
     FileSearch,
-    GetRelatedSearches,
+    GetSearchCorrelations,
     GetGlobalRecommendations,
     GetItemRecommendations,
     GetItemSimilarUsers,
@@ -962,14 +962,14 @@ class MockServer:
             *[peer.send_message(response) for peer in self.distributed_strategy.get_roots()], return_exceptions=True
         )
 
-    @on_message(GetRelatedSearches.Request)
-    async def on_get_related_searches(
+    @on_message(GetSearchCorrelations.Request)
+    async def on_get_search_correlations(
         self,
-        message: GetRelatedSearches.Request,
+        message: GetSearchCorrelations.Request,
         peer: Peer,
     ):
 
-        await peer.send_message(GetRelatedSearches.Response(message.query, related_searches=[]))
+        await peer.send_message(GetSearchCorrelations.Response(message.query, correlations=[]))
 
     @on_message(SetRoomTicker.Request)
     async def on_room_ticker_set(
