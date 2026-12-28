@@ -1005,10 +1005,14 @@ class TestDeniedDownloads:
 
     @staticmethod
     def _expire(manager: TransferManager, username: str = DEFAULT_USERNAME):
-        """Pretend that the retry delay has passed"""
-        manager._denied_downloads[username].retry_at -= DENIED_DOWNLOADS_RETRY_DELAY
+        """Pretend that the retry delay has passed. Use more than the delay, the
+        clock might not have advanced and subtracting the exact delay could be
+        off by a rounding error
+        """
+        elapsed = DENIED_DOWNLOADS_RETRY_DELAY + 1
+        manager._denied_downloads[username].retry_at -= elapsed
         for transfer in manager.transfers:
-            transfer.last_queue_denied -= DENIED_DOWNLOADS_RETRY_DELAY
+            transfer.last_queue_denied -= elapsed
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
