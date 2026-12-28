@@ -1,3 +1,5 @@
+import logging
+
 from aioslsk.protocol.primitives import (
     calc_md5,
     DirectoryData,
@@ -248,6 +250,59 @@ class TestLogin:
         data = bytes.fromhex("1400000001000000000b000000494e56414c494450415353")
         message = Login.Response.deserialize(0, data)
         assert message == Login.Response(success=False, reason="INVALIDPASS")
+
+    def test_Login_Request_repr_omitsPasswordAndHash(self, caplog):
+        password = 'Test1234'
+        digest = calc_md5('Test' + password)
+        message = Login.Request(
+            username='Test',
+            password=password,
+            client_version=10,
+            md5hash=digest,
+            minor_version=123,
+        )
+
+        assert password not in repr(message)
+        assert digest not in repr(message)
+        assert "username='Test'" in repr(message)
+        assert message.password == password
+        assert message.md5hash == digest
+        assert message != Login.Request(
+            username='Test',
+            password='other-password',
+            client_version=10,
+            md5hash=digest,
+            minor_version=123,
+        )
+        assert password.encode('utf-8') in message.serialize()
+        assert Login.Request.deserialize(0, message.serialize()) == message
+
+        logger = logging.getLogger('aioslsk.network.connection')
+        previous_level = logger.level
+        logger.setLevel(logging.DEBUG)
+        try:
+            with caplog.at_level(logging.DEBUG, logger=logger.name):
+                logger.debug('send message : %s', message)
+                logger.warning('connection is closing, skipping handling message : %s', message)
+                logger.warning('not sending message, connection is closing / closed : %s', message)
+                logger.error('failed to serialize message : %s', message)
+        finally:
+            logger.setLevel(previous_level)
+
+        assert password not in caplog.text
+        assert digest not in caplog.text
+
+    def test_Login_Response_repr_omitsPasswordHash(self):
+        digest = calc_md5('Test1234')
+        message = Login.Response(success=True, greeting='Hello', ip='1.2.3.4', md5hash=digest, privileged=True)
+
+        assert digest not in repr(message)
+        assert 'Hello' in repr(message)
+        assert message.md5hash == digest
+        assert Login.Response.deserialize(0, message.serialize()) == message
+
+        failed = Login.Response(success=False, reason='INVALIDPASS')
+        assert 'INVALIDPASS' in repr(failed)
 
 
 class TestSetListenPort:
@@ -1685,6 +1740,15 @@ class TestNewPassword:
         message = NewPassword.Request('password0')
         data = bytes.fromhex('110000008e0000000900000070617373776f726430')
         assert NewPassword.Request.deserialize(0, data) == message
+
+    def test_NewPassword_Request_repr_omitsPassword(self):
+        password = 'password0'
+        message = NewPassword.Request(password)
+
+        assert password not in repr(message)
+        assert message.password == password
+        assert password.encode('utf-8') in message.serialize()
+        assert NewPassword.Request.deserialize(0, message.serialize()) == message
 
 
 class TestPrivateRoomGrantOperator:

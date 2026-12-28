@@ -90,7 +90,7 @@ class UserInfoSettings(BaseModel, validate_assignment=True):
 
 class CredentialsSettings(BaseModel, validate_assignment=True):
     username: str
-    password: str
+    password: str = Field(repr=False)
     info: UserInfoSettings = Field(default_factory=UserInfoSettings)
 
     def are_configured(self) -> bool:
