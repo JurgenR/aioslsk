@@ -105,6 +105,7 @@ class DistributedNetwork(BaseManager):
         self.distributed_alive_interval: Optional[int] = None
         self._max_children: int = 5
         self._accept_children: bool = True
+        """Whether we have room for more children, as last advertised to the server"""
 
         self._MESSAGE_MAP = build_message_map(self)
 
@@ -295,17 +296,25 @@ class DistributedNetwork(BaseManager):
         else:
             logger.debug("not advertising child depth : session is destroyed")
 
+    def _has_room_for_children(self) -> bool:
+        return len(self.children) < self._max_children
+
+    async def _advertise_accept_children(self):
+        """Advertises to the server whether we have room for more children"""
+        self._accept_children = self._has_room_for_children()
+
+        if not self._session:
+            logger.debug("not advertising accept children : session is destroyed")
+            return
+
+        await self._network.send_server_messages(AcceptChildren.Request(self._accept_children))
+
     async def _check_if_new_child(self, peer: DistributedPeer):
         """Potentially adds a distributed connection to our list of children."""
         if peer.username in self.potential_parents:
             return
 
-        if not self._accept_children:
-            logger.debug("not accepting children, rejecting peer as child : %s", peer)
-            await peer.connection.disconnect(CloseReason.REQUESTED)
-            return
-
-        if len(self.children) >= self._max_children:
+        if not self._has_room_for_children():
             logger.debug(
                 "maximum amount of children reached (%d / %d), rejecting peer as child : %s",
                 len(self.children),
@@ -335,6 +344,9 @@ class DistributedNetwork(BaseManager):
             self._max_children,
             peer,
         )
+
+        if self._has_room_for_children() != self._accept_children:
+            await self._advertise_accept_children()
 
     def _remove_child(self, peer: DistributedPeer):
         logger.info("removing child : %r", peer)
@@ -596,14 +608,12 @@ class DistributedNetwork(BaseManager):
             else:
                 self._max_children = self._calculate_max_children(speed, parent_speed_ratio)
 
-            self._accept_children = self._max_children > 0
-
             logger.debug(
-                "adjusting distributed child values: accept=%d, max_children=%d",
-                self._accept_children,
+                "adjusting distributed child values: children=%d, max_children=%d",
+                len(self.children),
                 self._max_children,
             )
-            await self._network.send_server_messages(AcceptChildren.Request(self._accept_children))
+            await self._advertise_accept_children()
 
     def _has_parent_speed_values(self) -> bool:
         """Returns ``True`` if :class:`.ParentMinSpeed` and
@@ -685,6 +695,9 @@ class DistributedNetwork(BaseManager):
 
                 # Remove from the distributed connections
                 self.distributed_peers.remove(peer)
+
+                if self._has_room_for_children() != self._accept_children:
+                    await self._advertise_accept_children()
 
                 if self._get_advertised_child_depth() != previous_depth:
                     await self._advertise_child_depth()
