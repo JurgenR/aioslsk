@@ -105,14 +105,14 @@ class _DeniedDownloads:
     """Whether a download from the user completed since the last denial"""
 
 
-def _is_requestable(transfer: Transfer) -> bool:
-    """Returns ``True`` if the state of the download allows for it to be queued
-    remotely. Failed downloads without a reason are retried
+def _should_be_remotely_queued(download: Transfer) -> bool:
+    """Returns ``True`` if the download is in a state in which it should be in
+    the queue of the uploader. Failed downloads without a reason are retried
     """
-    if transfer.state.VALUE == TransferState.FAILED:
-        return transfer.fail_reason is None
+    if download.state.VALUE == TransferState.FAILED:
+        return download.fail_reason is None
 
-    return transfer.state.VALUE in (TransferState.QUEUED, TransferState.INCOMPLETE)
+    return download.state.VALUE in (TransferState.QUEUED, TransferState.INCOMPLETE)
 
 
 class TransferManager(BaseManager):
@@ -665,7 +665,7 @@ class TransferManager(BaseManager):
 
                 # For downloads we try to continue with incomplete downloads,
                 # for uploads it's up to the other user
-                if _is_requestable(transfer):
+                if _should_be_remotely_queued(transfer):
                     queued_downloads.append(transfer)
 
         queued_uploads = self._prioritize_uploads(queued_uploads)
@@ -759,7 +759,7 @@ class TransferManager(BaseManager):
             download
             for download in self.get_downloads()
             if download.username == transfer.username
-            and (download.is_processing() or (download.remotely_queued and _is_requestable(download)))
+            and (download.is_processing() or (download.remotely_queued and _should_be_remotely_queued(download)))
         ]
         denied.batch_size = max(DENIED_DOWNLOADS_MIN_BATCH_SIZE, len(accepted))
         denied.has_completed = False
@@ -789,7 +789,7 @@ class TransferManager(BaseManager):
                 continue
 
             is_queue_empty = not any(
-                _is_requestable(download) and download.queue_denied_reason is None for download in downloads
+                _should_be_remotely_queued(download) and download.queue_denied_reason is None for download in downloads
             )
             now = time.monotonic()
             if (denied.has_completed and is_queue_empty) or now >= denied.retry_at:
@@ -1599,7 +1599,7 @@ class TransferManager(BaseManager):
             if message.reason.lower() not in TEMPORARY_DENY_REASONS:
                 await transfer.state.fail(reason=message.reason)
 
-            elif _is_requestable(transfer):
+            elif _should_be_remotely_queued(transfer):
                 self._deny_download(transfer, message.reason)
 
             else:
