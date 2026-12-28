@@ -79,10 +79,21 @@ class AttributeKey(enum.Enum):
 
 
 def decode_string(value: bytes) -> str:
+    """Decodes a string received from the server or a peer. Strings should be
+    UTF-8 but older clients send them in the encoding of their system, which is
+    not known. This tries cp1252 and then latin-1, the latter accepts any value
+    """
     try:
         return value.decode('utf-8')
+
     except UnicodeDecodeError:
+        pass
+
+    try:
         return value.decode('cp1252')
+
+    except UnicodeDecodeError:
+        return value.decode('latin-1')
 
 
 class uint8(int):
@@ -174,10 +185,7 @@ class string(str):
         if len(value) != length:
             raise Exception(f"expected string with length ({length}), got {len(value)}")
 
-        try:
-            return end_pos, value.decode('utf-8')
-        except UnicodeDecodeError:
-            return end_pos, value.decode('cp1252')
+        return end_pos, decode_string(value)
 
 
 class bytearr(bytes):
