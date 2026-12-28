@@ -943,6 +943,7 @@ class TransferManager(BaseManager):
            * In case an error occurs while reading the file :
 
              * Put the transfer to FAILED
+             * Send a :class:`PeerTransferQueueFailed` message to the peer
              * Disconnect the socket
 
            * In case a network error occurs :
@@ -980,7 +981,20 @@ class TransferManager(BaseManager):
         except OSError:
             logger.exception("error opening local file : %s", transfer.local_path)
             await transfer.state.fail(reason=FailReason.FILE_READ_ERROR)
-            await connection.disconnect(CloseReason.REQUESTED)
+
+            # Send the message before disconnecting, otherwise the peer sees an
+            # incomplete transfer and could already attempt to queue it again
+            try:
+                await self._network.send_peer_messages(
+                    transfer.username,
+                    PeerTransferQueueFailed.Request(transfer.remote_path, reason=FailReason.FILE_READ_ERROR),
+                )
+
+            except (PeerConnectionError, ConnectionWriteError):
+                logger.info("failed to send PeerTransferQueueFailed message (possibly peer went offline)")
+
+            finally:
+                await connection.disconnect(CloseReason.REQUESTED)
 
         except ConnectionWriteError:
             logger.warning("error writing to socket for transfer : %s", transfer)

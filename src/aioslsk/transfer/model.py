@@ -26,6 +26,9 @@ class FailReason:
     QUEUED = 'Queued'
     FILE_NOT_SHARED = 'File not shared.'
     FILE_READ_ERROR = 'File read error.'
+    PENDING_SHUTDOWN = 'Pending shutdown.'
+    TOO_MANY_FILES = 'Too many files'
+    TOO_MANY_MEGABYTES = 'Too many megabytes'
 
 
 class AbortReason:

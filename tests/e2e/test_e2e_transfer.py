@@ -24,6 +24,7 @@ from .utils import (
     wait_for_transfer_state,
     wait_until_clients_initialized,
 )
+import aiofiles
 import asyncio
 import filecmp
 import logging
@@ -186,6 +187,38 @@ class TestE2ETransfer:
         # Downloader should bounce back
         await wait_for_transfer_state(download, TransferState.COMPLETE)
         await wait_for_transfer_state(upload, TransferState.COMPLETE)
+
+    @pytest.mark.asyncio
+    async def test_transfer_uploaderCannotOpenFile(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """The downloader should get the reason when the file can't be opened"""
+        await wait_until_clients_initialized(mock_server, amount=2)
+
+        original_open = aiofiles.open
+
+        def open_file(file, mode='r', **kwargs):
+            if mode == 'rb':
+                raise PermissionError("file cannot be opened")
+            return original_open(file, mode=mode, **kwargs)
+
+        monkeypatch.setattr('aioslsk.transfer.manager.aiofiles.open', open_file)
+
+        download = await self._search_and_download(client_1)
+        upload = await wait_for_transfer_added(client_2)
+
+        await wait_for_transfer_state(upload, TransferState.FAILED, reason=FailReason.FILE_READ_ERROR)
+        await wait_for_transfer_state(download, TransferState.FAILED, reason=FailReason.FILE_READ_ERROR)
+
+        # Should not be retried
+        await asyncio.sleep(1)
+        assert download.state.VALUE == TransferState.FAILED
+        assert download.fail_reason == FailReason.FILE_READ_ERROR
+        assert upload.state.VALUE == TransferState.FAILED
 
     @pytest.mark.asyncio
     async def test_transfer_pauseAndResumeDownload(
