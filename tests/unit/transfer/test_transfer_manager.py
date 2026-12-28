@@ -1,10 +1,12 @@
 import asyncio
 import os
+import time
 from typing import Optional
 from unittest.mock import AsyncMock, call, Mock, MagicMock, patch
 
 import pytest
 
+from aioslsk.events import TransferProgressEvent
 from aioslsk.exceptions import (
     ConnectionWriteError,
     PeerConnectionError,
@@ -1003,7 +1005,10 @@ class TestDeniedDownloads:
 
     @staticmethod
     def _expire(manager: TransferManager, username: str = DEFAULT_USERNAME):
+        """Pretend that the retry delay has passed"""
         manager._denied_downloads[username].retry_at -= DENIED_DOWNLOADS_RETRY_DELAY
+        for transfer in manager.transfers:
+            transfer.last_queue_denied -= DENIED_DOWNLOADS_RETRY_DELAY
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -1188,3 +1193,124 @@ class TestDeniedDownloads:
         await self._deny(manager, download)
         await manager._denied_downloads_job()
         assert manager._management_queue.qsize() == 1
+
+    @pytest.mark.asyncio
+    async def test_batchRepeatedlyDenied_shouldRequestOtherDownloads(self, manager: TransferManager):
+        downloads = await self._add_downloads(manager, 12)
+        await self._deny(manager, *downloads)
+
+        batches = []
+        for _ in range(4):
+            self._expire(manager)
+            requested = await self._manage(manager)
+            batches.append(requested)
+            await self._deny(manager, *[download for download in downloads if download.remote_path in requested])
+
+        order = [download.remote_path for download in downloads]
+        assert batches == [order[:5], order[5:10], order[:3] + order[10:], order[3:8]]
+
+    @pytest.mark.asyncio
+    async def test_requestInProgress_shouldNotRequestAgain(self, manager: TransferManager):
+        (download,) = await self._add_downloads(manager, 1)
+        is_sent = asyncio.Event()
+
+        async def send(*args):
+            await is_sent.wait()
+
+        manager._network.send_peer_messages.side_effect = send
+        manager.manage_transfers()
+        await asyncio.sleep(0)
+        task = download._remotely_queue_task
+        manager.manage_transfers()
+        await asyncio.sleep(0)
+
+        manager._network.send_peer_messages.assert_awaited_once()
+        assert download._remotely_queue_task is task
+
+        is_sent.set()
+        await task
+        await asyncio.sleep(0)
+        assert download._remotely_queue_task is None
+        assert download.remotely_queued is True
+
+    @pytest.mark.asyncio
+    async def test_requestTaskComplete_shouldNotUnsetNewerTask(self):
+        transfer = Transfer(DEFAULT_USERNAME, DEFAULT_FILENAME, TransferDirection.DOWNLOAD)
+        old_task, new_task = Mock(), Mock()
+        transfer._remotely_queue_task = new_task
+
+        transfer._remotely_queue_task_complete(old_task)
+        assert transfer._remotely_queue_task is new_task
+
+        transfer._remotely_queue_task_complete(new_task)
+        assert transfer._remotely_queue_task is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('state', [TransferState.QUEUED, TransferState.INCOMPLETE, TransferState.FAILED])
+    @pytest.mark.parametrize('exception', [ConnectionWriteError, PeerConnectionError])
+    async def test_deniedBeforeSendFails_shouldStayDenied(
+        self,
+        manager: TransferManager,
+        state: TransferState.State,
+        exception: type[Exception],
+    ):
+        (download,) = await self._add_downloads(manager, 1)
+        download.state = TransferState.init_from_state(state, download)
+
+        async def deny(*args):
+            await self._deny(manager, download)
+            raise exception("failed")
+
+        manager._network.send_peer_messages.side_effect = deny
+
+        assert await self._manage(manager) == ['file0.mp3']
+        assert download.queue_denied_reason == FailReason.TOO_MANY_FILES
+        assert await self._manage(manager) == []
+
+    @pytest.mark.asyncio
+    async def test_pausedDownloads_shouldNotCountForBatchSize(self, manager: TransferManager):
+        downloads = await self._add_downloads(manager, 20)
+        await self._manage(manager)
+        for download in downloads[:8]:
+            await manager.pause(download)
+
+        await self._deny(manager, *downloads[8:])
+        self._expire(manager)
+
+        assert await self._manage(manager) == [download.remote_path for download in downloads[8:13]]
+
+    @pytest.mark.asyncio
+    async def test_deniedAndReleased_shouldReportProgress(self, manager: TransferManager):
+        (download,) = await self._add_downloads(manager, 1)
+        await manager._progress_reporting_job()
+        manager._event_bus.emit.reset_mock()
+
+        await self._deny(manager, download)
+        await manager._progress_reporting_job()
+        self._expire(manager)
+        await self._manage(manager)
+        await manager._progress_reporting_job()
+
+        events = [args.args[0] for args in manager._event_bus.emit.await_args_list]
+        assert all(isinstance(event, TransferProgressEvent) for event in events)
+        reasons = [
+            (previous.queue_denied_reason, current.queue_denied_reason)
+            for event in events
+            for _, previous, current in event.updates
+        ]
+        assert reasons == [(None, FailReason.TOO_MANY_FILES), (FailReason.TOO_MANY_FILES, None)]
+
+    @pytest.mark.asyncio
+    async def test_retriedDownloadDenied_shouldStartNewDelay(self, manager: TransferManager):
+        (download,) = await self._add_downloads(manager, 1)
+        await self._deny(manager, download)
+        self._expire(manager)
+        assert await self._manage(manager) == ['file0.mp3']
+
+        before = time.monotonic()
+        # A management cycle can run before receiving the denial
+        await self._manage(manager)
+        await self._deny(manager, download)
+
+        assert manager._denied_downloads[DEFAULT_USERNAME].retry_at >= before + DENIED_DOWNLOADS_RETRY_DELAY
+        assert await self._manage(manager) == []

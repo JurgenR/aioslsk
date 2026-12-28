@@ -396,6 +396,8 @@ automatically requested again when:
 * 10 minutes have passed and nothing is being downloaded from the uploader
 * The uploader comes back online
 
+The reason is also part of the progress snapshots of the :class:`.TransferProgressEvent`.
+
 This table gives a list of possible reasons why a transfer was aborted:
 
 +-----------------+-------------------------------------------------------+

@@ -659,6 +659,10 @@ class TransferManager(BaseManager):
                 if transfer.remotely_queued or transfer.queue_denied_reason is not None:
                     continue
 
+                # Request is already being sent
+                if transfer._remotely_queue_task is not None:
+                    continue
+
                 # For downloads we try to continue with incomplete downloads,
                 # for uploads it's up to the other user
                 if _is_requestable(transfer):
@@ -741,18 +745,21 @@ class TransferManager(BaseManager):
         logger.info("download was temporarily denied : %s : %s", transfer, reason)
         transfer.remotely_queued = False
         transfer.queue_denied_reason = reason
+        transfer.last_queue_denied = time.monotonic()
 
         denied = self._denied_downloads.get(transfer.username)
         if denied is None:
             denied = _DeniedDownloads(retry_at=time.monotonic() + DENIED_DOWNLOADS_RETRY_DELAY)
             self._denied_downloads[transfer.username] = denied
 
-        # The amount of accepted downloads is an indication of how many the user
-        # will accept the next time
+        # Estimate of how many downloads the user will accept the next time. The
+        # user does not confirm accepting a download, some of these could still
+        # be denied
         accepted = [
             download
             for download in self.get_downloads()
-            if download.username == transfer.username and (download.remotely_queued or download.is_processing())
+            if download.username == transfer.username
+            and (download.is_processing() or (download.remotely_queued and _is_requestable(download)))
         ]
         denied.batch_size = max(DENIED_DOWNLOADS_MIN_BATCH_SIZE, len(accepted))
         denied.has_completed = False
@@ -764,6 +771,9 @@ class TransferManager(BaseManager):
         * A download has completed since the last denial and the user has no
           other downloads in its queue
         * The retry delay has passed
+
+        The downloads that were denied the longest ago are released first. This
+        prevents downloads that keep getting denied from blocking the others
         """
         for username, denied in list(self._denied_downloads.items()):
             downloads = [download for download in self.get_downloads() if download.username == username]
@@ -783,6 +793,7 @@ class TransferManager(BaseManager):
             )
             now = time.monotonic()
             if (denied.has_completed and is_queue_empty) or now >= denied.retry_at:
+                denied_downloads.sort(key=lambda download: download.last_queue_denied)
                 for download in denied_downloads[: denied.batch_size]:
                     download.queue_denied_reason = None
 
@@ -800,7 +811,10 @@ class TransferManager(BaseManager):
         except (ConnectionWriteError, PeerConnectionError) as exc:
             logger.debug("failed to queue transfer remotely : %s : %r", transfer, exc)
             transfer.increase_queue_attempts()
-            await transfer.state.queue()
+            # The peer could already have denied the download, changing the state
+            # would cause it to be requested again
+            if transfer.queue_denied_reason is None:
+                await transfer.state.queue()
 
         else:
             # The peer could already have denied the download
