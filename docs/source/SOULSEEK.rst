@@ -2555,41 +2555,65 @@ The algorithm for matching can be described as:
 
 Word characters are alphanumeric characters or unicode word characters
 
+.. _attribute-information:
 
 Attributes
 ----------
 
-Each search results returns a list of attributes containing information about the file.
+Each search result returns a list of attributes containing metadata about a file. An
+:ref:`Attribute` is an array of integer pairs (key-value), its meaning is described below.
 
 Investigated different file formats and which attributes they return in which the following formats
-were checked: FLAC, MP3, M4A, OGG, AAC, WAV. It seems like there's a categorization of the different
-formats, based on the category certain attributes will be returned:
+were checked: FLAC, MP3, M4A, OGG, AAC, WAV. There's a categorization of the different formats,
+based on the category certain attributes will be returned:
 
 * Lossless: FLAC, WAV
 * Compressed: MP3, M4A, AAC, OGG
 
 Attribute table:
 
-+-------+-------------------+----------------------+
-| Index |      Meaning      |        Usage         |
++-----+-------------------+----------------------+
+| Key |      Meaning      |        Usage         |
++=====+===================+======================+
+| 0   | bitrate           | lossy                |
++-----+-------------------+----------------------+
+| 1   | length in seconds | lossy, lossless      |
++-----+-------------------+----------------------+
+| 2   | VBR               | lossy                |
++-----+-------------------+----------------------+
+| 3   | Encoder           | no longer sent       |
++-----+-------------------+----------------------+
+| 4   | sample rate       | lossless             |
++-----+-------------------+----------------------+
+| 5   | bitness           | lossless             |
++-----+-------------------+----------------------+
+
+The encoder (index=3) was only used in SoulSeek 156/157NS, it is no longer sent by newer clients.
+Its value would be translated using the ``attribute_translation_table`` defined in messages:
+
+* :ref:`PeerSharesReply`
+* :ref:`PeerSearchReply`
+
+It is not sent in :ref:`PeerDirectoryContentsReply`
+
+For example using attributes for ``file.mp3`` are:
+
++-------+-----------------+----------------------+
+| Index |      Value      |        Usage         |
 +=======+===================+======================+
-| 0     | bitrate           | compressed           |
+| 0     | bitrate           | lossy                |
 +-------+-------------------+----------------------+
-| 1     | length in seconds | compressed, lossless |
+| 1     | length in seconds | lossy, lossless      |
 +-------+-------------------+----------------------+
-| 2     | VBR               | compressed           |
+| 2     | VBR               | lossy                |
++-------+-------------------+----------------------+
+| 3     | Encoder           | no longer sent       |
 +-------+-------------------+----------------------+
 | 4     | sample rate       | lossless             |
 +-------+-------------------+----------------------+
 | 5     | bitness           | lossless             |
 +-------+-------------------+----------------------+
 
-
 .. note::
-  The ``extension`` parameter is empty for anything but mp3 and flac
-
-.. note::
-  Couldn't find any other than these. Number 3 seems to be missing, could this be something used in
-  the past or maybe for video? Theoretically we could invent new attributes here, like something for
-  video, images, extra metadata for music files. The official clients don't seem to do anything with
-  the extra attributes
+  The ``extension`` parameter is empty for anything but mp3 and flac but is no longer sent by
+  most clients
