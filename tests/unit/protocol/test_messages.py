@@ -246,6 +246,17 @@ class TestLogin:
         message = Login.Response.deserialize(0, data)
         assert message == Login.Response(success=False, reason="INVALIDPASS")
 
+    def test_the_password_and_its_hash_are_not_in_the_text_of_it(self):
+        digest = calc_md5('Test1234')
+        request = Login.Request('Test', 'Test1234', client_version=10, md5hash=digest, minor_version=123)
+        response = Login.Response(success=True, greeting="Hello", ip='1.2.3.4', md5hash=digest, privileged=True)
+
+        assert "username='Test'" in repr(request)
+        assert "greeting='Hello'" in repr(response)
+        for text in ('Test1234', digest):
+            assert text not in repr(request)
+            assert text not in repr(response)
+
 
 class TestSetListenPort:
     def test_SetListenPort_Request_serialize_withoutObfuscatedPorts(self):
