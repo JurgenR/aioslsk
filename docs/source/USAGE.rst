@@ -385,23 +385,7 @@ Following table gives a short description of all possible states:
 |              | parameter which specifies why the transfer was aborted                               |
 +--------------+--------------------------------------------------------------------------------------+
 
-This table gives a list of known fail reasons, other reasons may exist:
-
-+--------------------+-------------------------------------------------------+
-|       Reason       |                      Description                      |
-+====================+=======================================================+
-| Cancelled          | Transfer was cancelled                                |
-+--------------------+-------------------------------------------------------+
-| File not shared.   | File is not shared or not accessible to the user      |
-+--------------------+-------------------------------------------------------+
-| File read error.   | File could not be opened, read or written             |
-+--------------------+-------------------------------------------------------+
-| Pending shutdown.  | The uploader is finishing its uploads before quitting |
-+--------------------+-------------------------------------------------------+
-| Too many files     | The limit of files queued at the uploader was reached |
-+--------------------+-------------------------------------------------------+
-| Too many megabytes | The limit of data queued at the uploader was reached  |
-+--------------------+-------------------------------------------------------+
+See :ref:`table-transfer-fail-reasons` for a list of known fail reasons, other reasons may exist.
 
 This table gives a list of possible reasons why a transfer was aborted:
 

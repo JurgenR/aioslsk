@@ -2187,6 +2187,8 @@ class PeerTransferRequest(PeerMessage):
 class PeerTransferReply(PeerMessage):
     """Response message to :ref:`PeerTransferRequest`
 
+    See :ref:`table-transfer-fail-reasons` for the known values of ``reason``
+
     :status: USED
     """
 
@@ -2272,17 +2274,12 @@ class PeerTransferQueueFailed(PeerMessage):
     response to :ref:`PeerTransferQueue` but it can also be sent after the
     transfer was accepted, for example when the file could not be opened
 
-    SoulSeekQt sends the following values for ``reason``:
+    See :ref:`table-transfer-fail-reasons` for the known values of ``reason``.
+    SoulSeekQt sends all of them in this message except ``Cancelled``,
+    ``Complete`` and ``Queued``
 
-    * ``File not shared.`` : file is not shared or not accessible to the user
-    * ``File read error.`` : file could not be opened after the transfer was
-      accepted
-    * ``Pending shutdown.`` : client is finishing its uploads before quitting
-    * ``Too many files`` : limit of queued files for the user was reached
-    * ``Too many megabytes`` : limit of queued data for the user was reached
-
-    When receiving one of the last two SoulSeekQt keeps the download queued,
-    for any other reason the download is denied
+    When receiving ``Too many files`` or ``Too many megabytes`` SoulSeekQt keeps
+    the download queued, for any other reason the download is denied
 
     :status: USED
     """
