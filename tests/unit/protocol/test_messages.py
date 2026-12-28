@@ -19,6 +19,7 @@ from aioslsk.protocol.messages import (
     AddPrivilegedUser,
     AddUser,
     AdminMessage,
+    BanUser,
     BranchLevel,
     BranchRoot,
     CannotConnect,
@@ -1382,6 +1383,17 @@ class TestExecuteCommand:
         data = bytes.fromhex('280000003a0000000500000061646d696e030000000300000062616e05000000757365723003000000313233')
         assert ExecuteCommand.Request.deserialize(0, data) == message
 
+    def test_ExecuteCommand_Response_serialize(self):
+        message = ExecuteCommand.Response(result='Command not recognized.')
+        data = bytes.fromhex('1f0000003a00000017000000436f6d6d616e64206e6f74207265636f676e697a65642e')
+        assert message.serialize() == data
+
+    def test_ExecuteCommand_Response_deserialize(self):
+        message = ExecuteCommand.Response(result='Command not recognized.')
+        data = bytes.fromhex('1f0000003a00000017000000436f6d6d616e64206e6f74207265636f676e697a65642e')
+        assert ExecuteCommand.Response.deserialize(0, data) == message
+        assert ServerMessage.deserialize_response(data) == message
+
 
 class TestGetItemSimilarUsers:
     def test_GetItemSimilarUsers_Request_serialize(self):
@@ -1613,6 +1625,18 @@ class TestResetDistributed:
         message = ResetDistributed.Response()
         data = bytes.fromhex('0400000082000000')
         assert ResetDistributed.Response.deserialize(0, data) == message
+
+
+class TestBanUser:
+    def test_BanUser_Request_serialize(self):
+        message = BanUser.Request('user0')
+        data = bytes.fromhex('0d00000084000000050000007573657230')
+        assert message.serialize() == data
+
+    def test_BanUser_Request_deserialize(self):
+        message = BanUser.Request('user0')
+        data = bytes.fromhex('0d00000084000000050000007573657230')
+        assert BanUser.Request.deserialize(0, data) == message
 
 
 class TestPrivateRoomMembers:

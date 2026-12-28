@@ -790,17 +790,84 @@ class GetUserInterests(ServerMessage):
 
 
 class ExecuteCommand(ServerMessage):
-    """Send a command to the server.
+    """Send a command to the server
 
-    The command type has only ever been seen as having value ``admin``, the ``arguments`` array
-    contains the subcommand and arguments. Example when banning a user:
+    The command type has only ever been seen as having value ``admin``, the
+    ``arguments`` array's first value is always the subcommand:
 
     * ``command_type`` : ``admin``
     * ``arguments``
 
-      * 0 : ``ban``
+      * 0 : ``silence``
       * 1 : ``some user``
-      * 2 : probably some extra args, perhaps time limit in case of ban, ... (optional)
+
+    The following subcommands were known to a private server from February 2002,
+    all arguments are strings:
+
+    ================  ==================  ======================================
+    Subcommand        Arguments           Description
+    ================  ==================  ======================================
+    ``debuginfo``                         Report on the consistency of the
+                                          connections
+    ``stats``                             Get the peak user record
+    ``adminlist``                         List the usernames of the
+                                          administrators
+    ``silencedlist``                      List the usernames of the silenced
+                                          users
+    ``adduser``       username, password  Create an account if it doesn't exist
+    ``removeuser``    username            Remove an existing account
+    ``silence``       username            Silence an existing account. Room and
+                                          private messages sent by the user are
+                                          dropped by the server
+    ``unsilence``     username            Remove the silence from an existing
+                                          account
+    ``setpublic``     on or off           Enable or disable automatic account
+                                          registration
+    ``addadmin``      username            Make an existing account administrator
+    ``removeadmin``   username            Revoke administrator rights, not
+                                          possible for the server owner
+    ``setuserpass``   username, password  Change the password of an existing
+                                          account
+    ``socketinfo``    connection index    Get diagnostics on the state of a
+                                          connection, the index is a decimal
+                                          number
+    ``findsocket``    connection index    Find references to a connection in the
+                                          collections of the server, the index
+                                          is a decimal number
+    ================  ==================  ======================================
+
+    Only administrators could execute these commands. That server responded with
+    a single string containing a human-readable result, also in case of an error
+    (missing arguments, unknown command, insufficient permissions, ...):
+
+    * An unknown command type returned ``Command not recognized.``
+    * An unknown subcommand returned ``Admin command not recognized.``, provided
+      it had enough arguments
+    * There was no response if the request was malformed or if the username of
+      the sender was empty
+
+    Other behaviour of that server:
+
+    * The administrators and silenced users were kept after a restart
+    * ``silence`` did not take a duration. The server also had a separate timed
+      silence, which was not kept after a restart
+    * When registration was disabled, logging in with an unknown username
+      returned ``SVRPRIVATE``. Registration was enabled again after a restart
+
+    Later clients (156 and 157) sent this message when entering
+    ``/admin <subcommand> <arguments>`` in the chat. The client did not validate
+    the subcommand and split the arguments on spaces, except for the following
+    subcommands where the remaining text was sent as a single argument. The
+    descriptions are derived from the names, how a server handled them is
+    unknown:
+
+    =====================  =========  ==========================================
+    Subcommand             Arguments  Description
+    =====================  =========  ==========================================
+    ``adminmsg``           message    Send an announcement
+    ``addallowedroom``     room name  Add a room to a list of allowed rooms
+    ``removeallowedroom``  room name  Remove a room from a list of allowed rooms
+    =====================  =========  ==========================================
 
     :status: DEPRECATED, DEFUNCT
     """
@@ -810,6 +877,11 @@ class ExecuteCommand(ServerMessage):
         MESSAGE_ID = uint32(0x3A)
         command_type: str = field(metadata={'type': string})
         arguments: list[str] = field(metadata={'type': array, 'subtype': string})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x3A)
+        result: str = field(metadata={'type': string})
 
 
 class RoomList(ServerMessage):
@@ -1452,6 +1524,26 @@ class ResetDistributed(ServerMessage):
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x82)
+
+
+class BanUser(ServerMessage):
+    """Notify the server that a user has been banned from downloading. The ban
+    itself is a local preference of the client
+
+    Clients starting from 157 test 10 sent this message when using the
+    ``Ban User`` option in the menu of a user. No message was sent when
+    unbanning the user. SoulSeekQt contains the message but it is not known if
+    it is ever sent
+
+    What the server does with this message is unknown
+
+    :status: UNKNOWN
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x84)
+        username: str = field(metadata={'type': string})
 
 
 class PrivateRoomMembers(ServerMessage):
