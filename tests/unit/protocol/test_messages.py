@@ -101,6 +101,8 @@ from aioslsk.protocol.messages import (
     PrivateRoomGrantMembership,
     PrivateRoomDropMembership,
     PrivateRoomDropOwnership,
+    PrivateRoomDropOperator,
+    PrivateRoomTransferOwnership,
     PrivateRoomOperatorGranted,
     PrivateRoomOperatorRevoked,
     PrivateRoomOperators,
@@ -1719,6 +1721,18 @@ class TestPrivateRoomDropOwnership:
         assert PrivateRoomDropOwnership.Request.deserialize(0, data) == message
 
 
+class TestPrivateRoomTransferOwnership:
+    def test_PrivateRoomTransferOwnership_Request_serialize(self):
+        message = PrivateRoomTransferOwnership.Request(room='room0', username='user0')
+        data = bytes.fromhex('160000008a00000005000000726f6f6d30050000007573657230')
+        assert message.serialize() == data
+
+    def test_PrivateRoomTransferOwnership_Request_deserialize(self):
+        message = PrivateRoomTransferOwnership.Request(room='room0', username='user0')
+        data = bytes.fromhex('160000008a00000005000000726f6f6d30050000007573657230')
+        assert PrivateRoomTransferOwnership.Request.deserialize(0, data) == message
+
+
 class TestPrivateRoomMembershipGranted:
     def test_PrivateRoomMembershipGranted_Response_serialize(self):
         message = PrivateRoomMembershipGranted.Response('room0')
@@ -1842,6 +1856,18 @@ class TestPrivateRoomOperatorRevoked:
         message = PrivateRoomOperatorRevoked.Response('room0')
         data = bytes.fromhex('0d0000009200000005000000726f6f6d30')
         assert PrivateRoomOperatorRevoked.Response.deserialize(0, data) == message
+
+
+class TestPrivateRoomDropOperator:
+    def test_PrivateRoomDropOperator_Request_serialize(self):
+        message = PrivateRoomDropOperator.Request(room='room0')
+        data = bytes.fromhex('0d0000009300000005000000726f6f6d30')
+        assert message.serialize() == data
+
+    def test_PrivateRoomDropOperator_Request_deserialize(self):
+        message = PrivateRoomDropOperator.Request(room='room0')
+        data = bytes.fromhex('0d0000009300000005000000726f6f6d30')
+        assert PrivateRoomDropOperator.Request.deserialize(0, data) == message
 
 
 class TestPrivateRoomOperators:

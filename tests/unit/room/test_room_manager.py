@@ -3,6 +3,7 @@ from aioslsk.events import (
     RoomJoinedEvent,
     RoomLeftEvent,
     RoomMessageEvent,
+    RoomOperatorGrantedEvent,
     RoomTickersEvent,
     RoomTickerAddedEvent,
     RoomTickerRemovedEvent,
@@ -15,6 +16,7 @@ from aioslsk.protocol.messages import (
     JoinRoom,
     LeaveRoom,
     Login,
+    PrivateRoomOperatorGranted,
     RoomTickerAdded,
     RoomTickerRemoved,
     RoomTickers,
@@ -406,3 +408,23 @@ class TestRoomManager:
             assert join_rooms == {'room-a', 'room-b'}
         else:
             assert join_rooms == set()
+
+    @pytest.mark.asyncio
+    async def test_whenOperatorGranted_shouldAddSelfToOperatorsAndEmitEvent(self, manager: RoomManager):
+        operators_during_event = []
+
+        async def listener(event: RoomOperatorGrantedEvent):
+            operators_during_event.append(set(event.room.operators))
+
+        callback = AsyncMock(side_effect=listener)
+        manager._event_bus.register(RoomOperatorGrantedEvent, callback)
+
+        room = manager.get_or_create_room('room0', private=True)
+        room.operators = {'user1'}
+
+        message = PrivateRoomOperatorGranted.Response('room0')
+        await manager._on_operator_granted(message, manager._network.server)
+
+        assert room.operators == {DEFAULT_USER, 'user1'}
+        assert operators_during_event == [{DEFAULT_USER, 'user1'}]
+        callback.assert_awaited_once_with(RoomOperatorGrantedEvent(room=room, raw_message=message))
