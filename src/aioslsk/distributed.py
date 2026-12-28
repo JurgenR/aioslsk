@@ -69,6 +69,7 @@ class DistributedPeer:
     """Distributed connection (type=D) associated with the peer"""
     branch_level: Optional[int] = None
     branch_root: Optional[str] = None
+    child_depth: Optional[int] = None
 
 
 class DistributedNetwork(BaseManager):
@@ -271,6 +272,28 @@ class DistributedNetwork(BaseManager):
 
         root, level = self._get_advertised_branch_values()
         await self.send_messages_to_children(DistributedBranchLevel.Request(level), DistributedBranchRoot.Request(root))
+
+    def _get_advertised_child_depth(self) -> int:
+        """Returns the depth of the tree below us: one more than the highest depth
+        advertised by our children or 0 if none of them advertised a depth
+        """
+        return max((child.child_depth + 1 for child in self.children if child.child_depth is not None), default=0)
+
+    async def _advertise_child_depth(self):
+        """Advertises the child depth to our parent or to the server if we don't
+        have a parent. Not essential but might be needed for backward
+        compatibility
+        """
+        depth = self._get_advertised_child_depth()
+
+        if self.parent and self.parent.connection:
+            await self.parent.connection.send_message(DistributedChildDepth.Request(depth))
+
+        elif self._session:
+            await self._network.send_server_messages(ChildDepth.Request(depth))
+
+        else:
+            logger.debug("not advertising child depth : session is destroyed")
 
     async def _check_if_new_child(self, peer: DistributedPeer):
         """Potentially adds a distributed connection to our list of children."""
@@ -514,11 +537,11 @@ class DistributedNetwork(BaseManager):
             logger.warning("distributed peer object not found for connection: %s : %s", connection, message)
             return
 
-        # Not essential but might be needed for backward compatibility
-        if self.parent and self.parent.connection:
-            await self.parent.connection.send_message(DistributedChildDepth.Request(message.depth + 1))
-        else:
-            await self._network.send_server_messages(ChildDepth.Request(message.depth + 1))
+        if peer not in self.children:
+            return
+
+        peer.child_depth = message.depth
+        await self._advertise_child_depth()
 
     @on_message(DistributedSearchRequest.Request)
     async def _on_distributed_search_request(
@@ -568,12 +591,12 @@ class DistributedNetwork(BaseManager):
                 parent_speed_ratio = self.parent_speed_ratio
 
             if speed < parent_min_speed * 1024:
-                self._accept_children = False
                 self._max_children = 0
 
             else:
-                self._accept_children = True
                 self._max_children = self._calculate_max_children(speed, parent_speed_ratio)
+
+            self._accept_children = self._max_children > 0
 
             logger.debug(
                 "adjusting distributed child values: accept=%d, max_children=%d",
@@ -656,11 +679,15 @@ class DistributedNetwork(BaseManager):
                 if self.parent and peer == self.parent:
                     await self._unset_parent()
 
+                previous_depth = self._get_advertised_child_depth()
                 if peer in self.children:
                     self._remove_child(peer)
 
                 # Remove from the distributed connections
                 self.distributed_peers.remove(peer)
+
+                if self._get_advertised_child_depth() != previous_depth:
+                    await self._advertise_child_depth()
 
         elif isinstance(connection, ServerConnection):
             self._reset_server_values()
