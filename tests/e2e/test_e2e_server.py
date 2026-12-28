@@ -48,6 +48,7 @@ from .utils import (
     wait_for_listener_awaited,
     wait_for_listener_awaited_events,
     wait_for_room_owner,
+    wait_for_room_removed,
 )
 import asyncio
 import pytest
@@ -515,7 +516,7 @@ class TestE2EServer:
         assert revoked_event2.member is None
 
         assert username2 not in client_1.rooms.rooms[room_name].members
-        assert username2 not in client_2.rooms.rooms[room_name].members
+        await wait_for_room_removed(client_2, room_name)
 
     @pytest.mark.asyncio
     async def test_private_room_grant_operator(
@@ -750,7 +751,7 @@ class TestE2EServer:
         assert room_left_event.user is None
 
         assert username2 not in client_1.rooms.rooms[room_name].members
-        assert room_name not in client_2.rooms.rooms
+        await wait_for_room_removed(client_2, room_name)
 
     @pytest.mark.asyncio
     async def test_private_room_drop_ownership(

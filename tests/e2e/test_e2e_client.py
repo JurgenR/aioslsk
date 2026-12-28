@@ -13,7 +13,7 @@ class TestE2EClient:
         tmp_path: Path,
     ):
         """Start stop without login"""
-        client = create_client(tmp_path, 'client_test_0', 45000)
+        client = create_client(tmp_path, 'client_test_0', 25000)
 
         try:
             await client.start()
@@ -32,7 +32,7 @@ class TestE2EClient:
         tmp_path: Path,
     ):
         """Start stop without login"""
-        client = create_client(tmp_path, 'client_test_1', 46000)
+        client = create_client(tmp_path, 'client_test_1', 26000)
 
         try:
             await client.start()
@@ -54,7 +54,7 @@ class TestE2EClient:
         tmp_path: Path,
     ):
 
-        client = create_client(tmp_path, 'client_test_2', 47000)
+        client = create_client(tmp_path, 'client_test_2', 27000)
 
         async with client:
             await client.login()

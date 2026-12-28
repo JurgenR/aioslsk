@@ -23,6 +23,9 @@ from aioslsk.settings import (
 from .mock.server import MockServer
 
 
+# Listening ports used in the e2e tests should be below 32768. Linux picks the
+# ports of outgoing connections from 32768 and up, a listening port in that range
+# might still be in use by a connection of a previous test
 DEFAULT_SERVER_HOSTNAME = '0.0.0.0'
 DEFAULT_SERVER_PORT = 4444
 DEFAULT_PASSWORD = 'Password'
@@ -75,7 +78,7 @@ def create_clients(tmp_path: Path, amount: int) -> list[SoulSeekClient]:
 
     for idx in range(amount):
         username = 'user' + str(idx).zfill(3)
-        port = 40000 + (idx * 10)
+        port = 20000 + (idx * 10)
         clients.append(create_client(tmp_path, username, port))
 
     return clients
@@ -124,7 +127,7 @@ async def mock_server(
 
 @pytest_asyncio.fixture
 async def client_1(tmp_path: Path) -> AsyncGenerator[SoulSeekClient, None]:
-    client = create_client(tmp_path, 'user0', 40000)
+    client = create_client(tmp_path, 'user0', 20000)
 
     try:
         await client_start_and_scan(client)
@@ -136,7 +139,7 @@ async def client_1(tmp_path: Path) -> AsyncGenerator[SoulSeekClient, None]:
 
 @pytest_asyncio.fixture
 async def client_2(tmp_path: Path) -> AsyncGenerator[SoulSeekClient, None]:
-    client = create_client(tmp_path, 'user1', 41000)
+    client = create_client(tmp_path, 'user1', 21000)
 
     try:
         await client_start_and_scan(client)
