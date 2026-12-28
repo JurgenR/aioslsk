@@ -1205,7 +1205,8 @@ class ServerSearchRequest(ServerMessage):
 class AcceptChildren(ServerMessage):
     """Tell the server whether or not we are accepting any distributed children,
     the server *should* take this into account when sending
-    :ref:`PotentialParents` messages to other peers
+    :ref:`PotentialParents` messages to other peers. See :ref:`max-children` for
+    how this is determined
 
     :status: USED
     """
@@ -1500,7 +1501,8 @@ class BranchRoot(ServerMessage):
 
 
 class ChildDepth(ServerMessage):
-    """See :ref:`DistributedChildDepth`
+    """Notify the server of the depth of the distributed tree below us. See
+    :ref:`DistributedChildDepth` for how the ``depth`` is determined
 
     .. note::
 
@@ -2403,12 +2405,17 @@ class DistributedBranchRoot(DistributedMessage):
 
 
 class DistributedChildDepth(DistributedMessage):
-    """Used by SoulSeek NS and still passed on by SoulSeekQt, sent to the
-    parent upon connecting to that parent (although unclear what happens when
-    a peer attaches to another parent while already having children). The parent
-    should increase the ``depth`` by 1 until it reaches the branch root, which
-    should increase by 1 and send it to the server as a :ref:`ChildDepth`
-    message.
+    """Notify the parent of the depth of the distributed tree below us. A peer
+    without children has a ``depth`` of 0
+
+    The parent should keep track of the ``depth`` of each of its children. The
+    highest ``depth`` increased by 1 is the depth of the parent, which it sends
+    to its own parent. The branch root sends it to the server using the
+    :ref:`ChildDepth` message
+
+    SoulSeek NS sends this message when connecting to a parent and when the
+    ``depth`` changes. SoulSeekQt handles the message but was not found to send
+    it, it only sends :ref:`ChildDepth` to the server
 
     :status: DEPRECATED
     """

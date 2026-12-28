@@ -15,9 +15,11 @@ from aioslsk.protocol.messages import (
     AcceptChildren,
     BranchLevel,
     BranchRoot,
+    ChildDepth,
     DistributedAliveInterval,
     DistributedBranchLevel,
     DistributedBranchRoot,
+    DistributedChildDepth,
     GetUserStats,
     MinParentsInCache,
     ParentInactivityTimeout,
@@ -34,6 +36,7 @@ from aioslsk.user.model import User
 
 import asyncio
 import pytest
+from typing import Optional
 from unittest.mock import AsyncMock, call
 
 
@@ -130,7 +133,7 @@ class TestDistributedNetwork:
         'speed,accept_children,max_children',
         [
             (DEFAULT_PARENT_MIN_SPEED * 1024 - 1, False, 0),
-            (DEFAULT_PARENT_MIN_SPEED * 1024 + 1, True, 0),
+            (DEFAULT_PARENT_MIN_SPEED * 1024 + 1, False, 0),
             (DEFAULT_PARENT_MIN_SPEED * 1024 + (5 * 1024), True, 1),
         ],
     )
@@ -161,7 +164,7 @@ class TestDistributedNetwork:
         'min_speed,ratio,speed,expected_accept,expected_max',
         [
             (1, 50, 1023, False, 0),
-            (1, 50, 1024, True, 0),
+            (1, 50, 1024, False, 0),
             (1, 50, 20480, True, 4),
             (1, 30, 20480, True, 6),
         ],
@@ -361,6 +364,103 @@ class TestDistributedNetwork:
 
         assert child not in distributed_network.children
         assert child not in distributed_network.distributed_peers
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('has_parent', [True, False])
+    async def test_receiveChildDepth_shouldAdvertiseHighestDepth(
+        self,
+        distributed_network: DistributedNetwork,
+        has_parent: bool,
+    ):
+
+        children = [
+            DistributedPeer(
+                username=f'child{idx}',
+                connection=PeerConnection(
+                    hostname='1.2.3.4', port=1234, network=AsyncMock(), username=f'child{idx}', connection_type='D'
+                ),
+            )
+            for idx in range(3)
+        ]
+        distributed_network.children = children
+        distributed_network.distributed_peers = list(children)
+
+        parent = DistributedPeer(username='parent', connection=AsyncMock())
+        if has_parent:
+            distributed_network.parent = parent
+
+        # The last child never advertises a depth
+        for child, depth in zip(children, [3, 1]):
+            await distributed_network._event_bus.emit(
+                MessageReceivedEvent(message=DistributedChildDepth.Request(depth), connection=child.connection)
+            )
+
+        assert [child.child_depth for child in children] == [3, 1, None]
+        if has_parent:
+            assert parent.connection.send_message.await_args_list == [call(DistributedChildDepth.Request(4))] * 2
+            distributed_network._network.send_server_messages.assert_not_awaited()
+
+        else:
+            assert distributed_network._network.send_server_messages.await_args_list == [
+                call(ChildDepth.Request(4))
+            ] * 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'depths,expected_depth',
+        [
+            # Highest depth disconnects
+            ([3, 1], 2),
+            # Remaining child never advertised a depth
+            ([3, None], 0),
+            # Only child disconnects
+            ([3], 0),
+            # Highest depth does not change
+            ([1, 3], None),
+            ([3, 3], None),
+            ([None, 3], None),
+        ],
+    )
+    @pytest.mark.parametrize('has_parent', [True, False])
+    async def test_childDisconnected_shouldAdvertiseChangedDepth(
+        self,
+        distributed_network: DistributedNetwork,
+        depths: list[Optional[int]],
+        expected_depth: Optional[int],
+        has_parent: bool,
+    ):
+
+        children = [
+            DistributedPeer(
+                username=f'child{idx}',
+                connection=PeerConnection(
+                    hostname='1.2.3.4', port=1234, network=AsyncMock(), username=f'child{idx}', connection_type='D'
+                ),
+                child_depth=depth,
+            )
+            for idx, depth in enumerate(depths)
+        ]
+        distributed_network.children = list(children)
+        distributed_network.distributed_peers = list(children)
+
+        parent = DistributedPeer(username='parent', connection=AsyncMock())
+        if has_parent:
+            distributed_network.parent = parent
+
+        await distributed_network._event_bus.emit(
+            ConnectionStateChangedEvent(connection=children[0].connection, state=ConnectionState.CLOSED)
+        )
+
+        expected_parent = []
+        expected_server = []
+        if expected_depth is not None:
+            if has_parent:
+                expected_parent = [call(DistributedChildDepth.Request(expected_depth))]
+            else:
+                expected_server = [call(ChildDepth.Request(expected_depth))]
+
+        assert parent.connection.send_message.await_args_list == expected_parent
+        assert distributed_network._network.send_server_messages.await_args_list == expected_server
 
     @pytest.mark.asyncio
     async def test_receivePotentialParents_shouldConnect(
