@@ -99,10 +99,8 @@ class _DeniedDownloads:
     """
 
     retry_at: float
-    """Monotonic time after which to request without a completed download"""
+    """Monotonic time after which to request the next batch"""
     batch_size: int = DENIED_DOWNLOADS_MIN_BATCH_SIZE
-    has_completed: bool = False
-    """Whether a download from the user completed since the last denial"""
 
 
 def _should_be_remotely_queued(download: Transfer) -> bool:
@@ -738,43 +736,45 @@ class TransferManager(BaseManager):
         if self._denied_downloads:
             self.request_management_cycle(_RequestFlag.TRANSFER_CHANGE)
 
+    def _get_accepted_downloads(self, username: str) -> list[Transfer]:
+        """Returns the downloads that are in progress or are waiting and were not
+        denied. This is an estimate, the user does not confirm accepting a
+        download and could still deny it
+        """
+        return [
+            download
+            for download in self.get_downloads()
+            if download.username == username
+            and download.queue_denied_reason is None
+            and (download.is_processing() or _should_be_remotely_queued(download))
+        ]
+
     def _deny_download(self, transfer: Transfer, reason: str):
         """Keeps the download queued but prevents it from being requested again
         until it is released by :meth:`_release_denied_downloads`
         """
         logger.info("download was temporarily denied : %s : %s", transfer, reason)
+        now = time.monotonic()
         transfer.remotely_queued = False
         transfer.queue_denied_reason = reason
-        transfer.last_queue_denied = time.monotonic()
+        transfer.last_queue_denied = now
 
-        denied = self._denied_downloads.get(transfer.username)
-        if denied is None:
-            denied = _DeniedDownloads(retry_at=time.monotonic() + DENIED_DOWNLOADS_RETRY_DELAY)
-            self._denied_downloads[transfer.username] = denied
-
-        # Estimate of how many downloads the user will accept the next time. The
-        # user does not confirm accepting a download, some of these could still
-        # be denied
-        accepted = [
-            download
-            for download in self.get_downloads()
-            if download.username == transfer.username
-            and (download.is_processing() or (download.remotely_queued and _should_be_remotely_queued(download)))
-        ]
+        denied = self._denied_downloads.setdefault(
+            transfer.username, _DeniedDownloads(retry_at=now + DENIED_DOWNLOADS_RETRY_DELAY)
+        )
+        # The user will likely accept a similar amount the next time
+        accepted = self._get_accepted_downloads(transfer.username)
         denied.batch_size = max(DENIED_DOWNLOADS_MIN_BATCH_SIZE, len(accepted))
-        denied.has_completed = False
 
     def _release_denied_downloads(self):
         """Allows a batch of denied downloads to be requested again for each user
-        that is not offline and is not uploading to us, when either:
-
-        * A download has completed since the last denial and the user has no
-          other downloads in its queue
-        * The retry delay has passed
+        whose retry time has passed, unless the user is offline or is uploading
+        to us
 
         The downloads that were denied the longest ago are released first. This
         prevents downloads that keep getting denied from blocking the others
         """
+        now = time.monotonic()
         for username, denied in list(self._denied_downloads.items()):
             downloads = [download for download in self.get_downloads() if download.username == username]
             denied_downloads = [download for download in downloads if download.queue_denied_reason is not None]
@@ -782,23 +782,15 @@ class TransferManager(BaseManager):
                 del self._denied_downloads[username]
                 continue
 
-            if self._user_manager.get_user_object(username).status == UserStatus.OFFLINE:
+            is_offline = self._user_manager.get_user_object(username).status == UserStatus.OFFLINE
+            if now < denied.retry_at or is_offline or any(download.is_processing() for download in downloads):
                 continue
 
-            if any(download.is_processing() for download in downloads):
-                continue
+            denied_downloads.sort(key=lambda download: download.last_queue_denied)
+            for download in denied_downloads[: denied.batch_size]:
+                download.queue_denied_reason = None
 
-            is_queue_empty = not any(
-                _should_be_remotely_queued(download) and download.queue_denied_reason is None for download in downloads
-            )
-            now = time.monotonic()
-            if (denied.has_completed and is_queue_empty) or now >= denied.retry_at:
-                denied_downloads.sort(key=lambda download: download.last_queue_denied)
-                for download in denied_downloads[: denied.batch_size]:
-                    download.queue_denied_reason = None
-
-                denied.retry_at = now + DENIED_DOWNLOADS_RETRY_DELAY
-                denied.has_completed = False
+            denied.retry_at = now + DENIED_DOWNLOADS_RETRY_DELAY
 
     async def _queue_remotely(self, transfer: Transfer):
         """Remotely queue the given transfer. If the message was successfully
@@ -1241,8 +1233,10 @@ class TransferManager(BaseManager):
     ):
 
         if transfer.is_download() and new == TransferState.COMPLETE:
-            if denied := self._denied_downloads.get(transfer.username):
-                denied.has_completed = True
+            denied = self._denied_downloads.get(transfer.username)
+            # The queue of the user is empty, there is no need to wait any longer
+            if denied and not self._get_accepted_downloads(transfer.username):
+                denied.retry_at = time.monotonic()
 
         self.request_management_cycle(_RequestFlag.TRANSFER_CHANGE)
 
