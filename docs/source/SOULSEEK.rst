@@ -1597,6 +1597,22 @@ Members themselves can drop their membership from a private room
    * :ref:`function-private-room-revoke-operator`
 
 
+Dropping Operator Privileges
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Operators themselves can drop their operator privileges in a private room, they will remain a member of the room. The message contains the ``name`` of the room.
+
+**Message:** :ref:`PrivateRoomDropOperator`
+
+**Checks:**
+
+* If the user is not in the ``operators`` list : Do nothing
+
+**Actions:**
+
+1. :ref:`function-private-room-revoke-operator`
+
+
 Dropping Ownership
 ~~~~~~~~~~~~~~~~~~
 
@@ -2328,7 +2344,7 @@ Function to grant membership to a user from a private room
 **Actions:**
 
 1. Add new member to the ``members`` list
-2. For each member in the ``members`` list:
+2. For each member in the ``all_members`` list:
 
    1. Send :ref:`PrivateRoomGrantMembership` with room name and new member name
 
@@ -2343,7 +2359,7 @@ Function to grant membership to a user from a private room
 
 5. If the ``granter`` is the room ``owner``:
 
-   1. :ref:`function-notify-room-owner` : "User ``granter`` is now a member of room ``name``"
+   1. :ref:`function-notify-room-owner` : "User ``grantee`` is now a member of room ``name``"
 
 
 .. _function-private-room-revoke-membership:
@@ -2360,7 +2376,7 @@ Function to revoke membership from a user from a private room
 **Actions:**
 
 1. Remove user from the ``members`` list
-2. For each member in the ``members`` list:
+2. For each member in the ``all_members`` list:
 
    1. Send :ref:`PrivateRoomRevokeMembership` with room name and removed member name
 
@@ -2400,7 +2416,7 @@ Function to grant operator privileges to a member of a private room
 **Actions:**
 
 1. Add the member to the ``operators`` list:
-2. For each member in the ``members`` list:
+2. For each member in the ``all_members`` list:
 
    1. Send :ref:`PrivateRoomGrantOperator` with room name and the name of the new operator
 
@@ -2438,7 +2454,7 @@ Function to revoke operator privileges from a member of a private room
 **Actions:**
 
 1. Remove the member from the ``operators`` list:
-2. For each member in the ``members`` list:
+2. For each member in the ``all_members`` list:
 
    1. Send :ref:`PrivateRoomRevokeOperator` with room name and the name of the removed operator
 

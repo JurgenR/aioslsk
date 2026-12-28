@@ -61,6 +61,7 @@ from aioslsk.protocol.messages import (
     PrivateChatMessageAck,
     PrivateChatMessageUsers,
     PrivateRoomDropMembership,
+    PrivateRoomDropOperator,
     PrivateRoomDropOwnership,
     PrivateRoomGrantMembership,
     PrivateRoomGrantOperator,
@@ -1538,6 +1539,21 @@ class MockServer:
             return
 
         await self.revoke_operator(room, user)
+
+    @on_message(PrivateRoomDropOperator.Request)
+    async def on_private_room_drop_operator(
+        self,
+        message: PrivateRoomDropOperator.Request,
+        peer: Peer,
+    ):
+
+        room = self.find_room_by_name(message.room)
+
+        if not room:
+            return
+
+        # Does nothing if the user is not an operator
+        await self.revoke_operator(room, peer.user)
 
     async def send_status_update(self, user: User):
         """Sends out a status update for the given user to:

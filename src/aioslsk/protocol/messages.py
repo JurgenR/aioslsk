@@ -1629,6 +1629,22 @@ class PrivateRoomDropOwnership(ServerMessage):
         room: str = field(metadata={'type': string})
 
 
+class PrivateRoomTransferOwnership(ServerMessage):
+    """Transfer the ownership of a private room to another user. See
+    :ref:`PrivateRoomDropOwnership` for giving up ownership
+
+    The parameters are a guess and the server does not respond to this message
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x8A)
+        room: str = field(metadata={'type': string})
+        username: str = field(metadata={'type': string})
+
+
 class PrivateRoomMembershipGranted(ServerMessage):
     """Received when the current user has been granted membership to a private
     room
@@ -1747,6 +1763,23 @@ class PrivateRoomOperatorRevoked(ServerMessage):
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x92)
+        room: str = field(metadata={'type': string})
+
+
+class PrivateRoomDropOperator(ServerMessage):
+    """Drops our own operator privileges in a private room, membership of the
+    room is kept. See :ref:`PrivateRoomRevokeOperator` for revoking those of
+    another member
+
+    This message is functionally correct but not exposed through any known
+    clients
+
+    :status: USED
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x93)
         room: str = field(metadata={'type': string})
 
 

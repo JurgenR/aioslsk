@@ -39,6 +39,7 @@ from aioslsk.events import (
 )
 from aioslsk.user.model import UserStatus
 from aioslsk.room.model import Room
+from aioslsk.protocol.messages import PrivateRoomDropOperator
 from aioslsk.protocol.primitives import Recommendation
 from .mock.server import MockServer
 from .fixtures import mock_server, client_1, client_2
@@ -507,11 +508,11 @@ class TestE2EServer:
         revoked_event1 = await wait_for_listener_awaited(member_revoked_listener1)
         revoked_event2 = await wait_for_listener_awaited(member_revoked_listener2)
 
-        revoked_event1.room.name == room_name
-        revoked_event2.room.name == room_name
+        assert revoked_event1.room.name == room_name
+        assert revoked_event2.room.name == room_name
 
-        revoked_event1.member.name == username2
-        revoked_event2.member is None
+        assert revoked_event1.member.name == username2
+        assert revoked_event2.member is None
 
         assert username2 not in client_1.rooms.rooms[room_name].members
         assert username2 not in client_2.rooms.rooms[room_name].members
@@ -555,14 +556,17 @@ class TestE2EServer:
         # Grant operator
         await client_1(GrantRoomOperatorCommand(room_name, username2), response=True)
 
-        granted_event1 = await wait_for_listener_awaited(op_granted_listener1)
-        granted_event2 = await wait_for_listener_awaited(op_granted_listener2)
+        # Members and joined users are both notified: users who are both will
+        # receive the message twice
+        granted_events1 = await wait_for_listener_awaited_events(op_granted_listener1, amount=2)
+        granted_events2 = await wait_for_listener_awaited_events(op_granted_listener2, amount=3)
 
-        granted_event1.room.name == room_name
-        granted_event2.room.name == room_name
+        assert all(event.room.name == room_name for event in granted_events1 + granted_events2)
 
-        granted_event1.member.name == username2
-        granted_event2.member.name == username2
+        assert [event.member.name for event in granted_events1] == [username2, username2]
+
+        assert [event.member.name for event in granted_events2[:2]] == [username2, username2]
+        assert granted_events2[2].member is None
 
         assert username2 in client_1.rooms.rooms[room_name].members
         assert username2 in client_2.rooms.rooms[room_name].members
@@ -616,14 +620,75 @@ class TestE2EServer:
 
         await client_1(RevokeRoomOperatorCommand(room_name, username2), response=True)
 
+        # Members and joined users are both notified: users who are both will
+        # receive the message twice
+        revoked_events1 = await wait_for_listener_awaited_events(op_revoked_listener1, amount=2)
+        revoked_events2 = await wait_for_listener_awaited_events(op_revoked_listener2, amount=3)
+
+        assert all(event.room.name == room_name for event in revoked_events1 + revoked_events2)
+
+        assert [event.member.name for event in revoked_events1] == [username2, username2]
+
+        assert [event.member.name for event in revoked_events2[:2]] == [username2, username2]
+        assert revoked_events2[2].member is None
+
+        assert username2 in client_1.rooms.rooms[room_name].members
+        assert username2 in client_2.rooms.rooms[room_name].members
+        assert username2 not in client_1.rooms.rooms[room_name].operators
+        assert username2 not in client_2.rooms.rooms[room_name].operators
+
+    @pytest.mark.asyncio
+    async def test_private_room_drop_operator(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+    ):
+
+        member_granted_listener1 = AsyncMock()
+        client_1.events.register(RoomMembershipGrantedEvent, member_granted_listener1)
+
+        member_granted_listener2 = AsyncMock()
+        client_2.events.register(RoomMembershipGrantedEvent, member_granted_listener2)
+
+        await wait_until_clients_initialized(mock_server, amount=2)
+
+        room_name = 'privroom'
+
+        username2 = client_2.settings.credentials.username
+
+        # First user joins / creates room and grants membership to second user
+        await client_1.execute(JoinRoomCommand(room_name, private=True), response=True)
+        await client_1.execute(GrantRoomMembershipCommand(room_name, username2), response=True)
+
+        await wait_for_listener_awaited(member_granted_listener1)
+        await wait_for_listener_awaited_events(member_granted_listener2, amount=2)
+        await client_2.execute(JoinRoomCommand(room_name, private=True), response=True)
+
+        # Register granting listeners and grant operator
+        op_granted_listener1 = AsyncMock()
+        client_1.events.register(RoomOperatorGrantedEvent, op_granted_listener1)
+        op_granted_listener2 = AsyncMock()
+        client_2.events.register(RoomOperatorGrantedEvent, op_granted_listener2)
+
+        await client_1(GrantRoomOperatorCommand(room_name, username2), response=True)
+
+        await wait_for_listener_awaited(op_granted_listener1)
+        await wait_for_listener_awaited(op_granted_listener2)
+
+        # Second user drops its own operator privileges
+        op_revoked_listener1 = AsyncMock()
+        client_1.events.register(RoomOperatorRevokedEvent, op_revoked_listener1)
+        op_revoked_listener2 = AsyncMock()
+        client_2.events.register(RoomOperatorRevokedEvent, op_revoked_listener2)
+
+        await client_2.network.send_server_messages(PrivateRoomDropOperator.Request(room_name))
+
         revoked_event1 = await wait_for_listener_awaited(op_revoked_listener1)
         revoked_event2 = await wait_for_listener_awaited(op_revoked_listener2)
 
-        revoked_event1.room.name == room_name
-        revoked_event2.room.name == room_name
-
-        revoked_event1.member.name == username2
-        revoked_event2.member.name == username2
+        assert revoked_event1.room.name == room_name
+        assert revoked_event2.room.name == room_name
 
         assert username2 in client_1.rooms.rooms[room_name].members
         assert username2 in client_2.rooms.rooms[room_name].members
