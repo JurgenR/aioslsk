@@ -402,9 +402,9 @@ class TestDistributedNetwork:
             distributed_network._network.send_server_messages.assert_not_awaited()
 
         else:
-            assert distributed_network._network.send_server_messages.await_args_list == [
-                call(ChildDepth.Request(4))
-            ] * 2
+            assert (
+                distributed_network._network.send_server_messages.await_args_list == [call(ChildDepth.Request(4))] * 2
+            )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
