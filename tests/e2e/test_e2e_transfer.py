@@ -680,7 +680,9 @@ class TestE2ETransfer:
         denied: list[str] = []
 
         async def limit_queue(message, connection):
-            unfinished = {upload.remote_path for upload in client_2.transfers.get_uploads() if not upload.is_finalized()}
+            unfinished = {
+                upload.remote_path for upload in client_2.transfers.get_uploads() if not upload.is_finalized()
+            }
             if (accepted | unfinished) - finished():
                 denied.append(message.filename)
                 connection.queue_message(PeerTransferQueueFailed.Request(message.filename, FailReason.TOO_MANY_FILES))
