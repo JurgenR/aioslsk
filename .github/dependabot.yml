@@ -9,11 +9,37 @@ updates:
     directory: "/"
     schedule:
       interval: "daily"
+    groups:
+      python:
+        patterns:
+          - "*"
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "daily"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  # The v2 branch, to be removed when it becomes the default branch. GitHub only
+  # reads this file from the default branch
+  - package-ecosystem: "uv"
+    directory: "/"
+    target-branch: "v2"
+    schedule:
+      interval: "weekly"
+    groups:
+      python:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "v2"
+    schedule:
+      interval: "weekly"
     groups:
       github-actions:
         patterns:
