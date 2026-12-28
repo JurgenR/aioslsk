@@ -2568,7 +2568,7 @@ were checked: FLAC, MP3, M4A, OGG, AAC, WAV. There's a categorization of the dif
 based on the category certain attributes will be returned:
 
 * Lossless: FLAC, WAV
-* Compressed: MP3, M4A, AAC, OGG
+* Lossy: MP3, M4A, AAC, OGG
 
 Attribute table:
 
@@ -2596,23 +2596,29 @@ Its value would be translated using the ``attribute_translation_table`` defined 
 
 It is not sent in :ref:`PeerDirectoryContentsReply`
 
-For example using attributes for ``file.mp3`` are:
+For example using attributes for ``file.mp3``:
 
-+-------+-----------------+----------------------+
-| Index |      Value      |        Usage         |
-+=======+===================+======================+
-| 0     | bitrate           | lossy                |
-+-------+-------------------+----------------------+
-| 1     | length in seconds | lossy, lossless      |
-+-------+-------------------+----------------------+
-| 2     | VBR               | lossy                |
-+-------+-------------------+----------------------+
-| 3     | Encoder           | no longer sent       |
-+-------+-------------------+----------------------+
-| 4     | sample rate       | lossless             |
-+-------+-------------------+----------------------+
-| 5     | bitness           | lossless             |
-+-------+-------------------+----------------------+
++-------+-------+
+| Key   | Value |
++=======+=======+
+| 0     | 320   |
++-------+-------+
+| 1     | 120   |
++-------+-------+
+| 2     | 0     |
++-------+-------+
+| 3     | 42    |
++-------+-------+
+
+The value ``42`` could be looked up in the ``attribute_translation_table`` to find the encoder name:
+
++-----+-----------+
+| Key | Value     |
++=====+===========+
+| 42  | LAME 3.98 |
++-----+-----------+
+| 43  | LAME 3.99 |
++-----+-----------+
 
 .. note::
   The ``extension`` parameter is empty for anything but mp3 and flac but is no longer sent by

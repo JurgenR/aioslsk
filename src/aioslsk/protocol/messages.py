@@ -160,6 +160,13 @@ class Login(ServerMessage):
         is_supporter: Optional[bool] = field(default=None, metadata={'type': boolean, 'if_true': 'success'})
         reason: Optional[str] = field(default=None, metadata={'type': string, 'if_false': 'success'})
 
+        @property
+        def privileged(self) -> Optional[bool]:
+            """Deprecated, used for backward compatibility, use ``is_supporter``
+            instead
+            """
+            return self.is_supporter
+
 
 class SetListenPort(ServerMessage):
     """Advertise our listening ports to the server
@@ -1890,10 +1897,7 @@ class PeerSharesReply(PeerMessage):
         MESSAGE_ID = uint32(0x05)
         directories: list[DirectoryData] = field(metadata={'type': array, 'subtype': DirectoryData})
         attribute_translation_table: list[AttributeTranslationTableEntry] = field(
-            metadata={
-                'type': array,
-                'subtype': AttributeTranslationTableEntry
-            }
+            default_factory=list, metadata={'type': array, 'subtype': AttributeTranslationTableEntry}
         )
         locked_directories: Optional[list[DirectoryData]] = field(
             default=None, metadata={'type': array, 'subtype': DirectoryData, 'optional': True}
@@ -1942,10 +1946,7 @@ class PeerSearchReply(PeerMessage):
         avg_speed: int = field(metadata={'type': uint32})
         queue_size: int = field(metadata={'type': uint32})
         attribute_translation_table: list[AttributeTranslationTableEntry] = field(
-            metadata={
-                'type': array,
-                'subtype': AttributeTranslationTableEntry
-            }
+            default_factory=list, metadata={'type': array, 'subtype': AttributeTranslationTableEntry}
         )
         locked_results: Optional[list[FileData]] = field(
             default=None, metadata={'type': array, 'subtype': FileData, 'optional': True}
