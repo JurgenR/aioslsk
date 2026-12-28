@@ -2,6 +2,7 @@ from __future__ import annotations
 import aiofiles
 from aiofiles import os as asyncos
 import asyncio
+from dataclasses import dataclass
 from enum import auto, Flag
 import logging
 from operator import itemgetter
@@ -12,6 +13,9 @@ from typing import Optional, TYPE_CHECKING
 from ..base_manager import BaseManager
 from .cache import TransferNullCache, TransferCache
 from ..constants import (
+    DENIED_DOWNLOADS_CHECK_INTERVAL,
+    DENIED_DOWNLOADS_MIN_BATCH_SIZE,
+    DENIED_DOWNLOADS_RETRY_DELAY,
     MAX_TRANSFER_MGMT_INTERVAL,
     MIN_TRANSFER_MGMT_INTERVAL,
     TRANSFER_REPLY_TIMEOUT,
@@ -77,9 +81,36 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+TEMPORARY_DENY_REASONS = frozenset(
+    reason.lower() for reason in (FailReason.PENDING_SHUTDOWN, FailReason.TOO_MANY_FILES, FailReason.TOO_MANY_MEGABYTES)
+)
+"""Lowercase reasons for which a denied download is requested again later"""
+
+
 class _RequestFlag(Flag):
     SHARES_CHANGE = auto()
     TRANSFER_CHANGE = auto()
+
+
+@dataclass(slots=True)
+class _DeniedDownloads:
+    """Keeps track of when the downloads that were temporarily denied by a user
+    can be requested again
+    """
+
+    retry_at: float
+    """Monotonic time after which to request the next batch"""
+    batch_size: int = DENIED_DOWNLOADS_MIN_BATCH_SIZE
+
+
+def _should_be_remotely_queued(download: Transfer) -> bool:
+    """Returns ``True`` if the download is in a state in which it should be in
+    the queue of the uploader. Failed downloads without a reason are retried
+    """
+    if download.state.VALUE == TransferState.FAILED:
+        return download.fail_reason is None
+
+    return download.state.VALUE in (TransferState.QUEUED, TransferState.INCOMPLETE)
 
 
 class TransferManager(BaseManager):
@@ -112,6 +143,14 @@ class TransferManager(BaseManager):
             interval=self._settings.transfers.report_interval,
             task_coro=self._progress_reporting_job,
             name='transfer-progress-task',
+        )
+
+        self._denied_downloads: dict[str, _DeniedDownloads] = {}
+        self._denied_downloads_task: BackgroundTask = BackgroundTask(
+            interval=DENIED_DOWNLOADS_CHECK_INTERVAL,
+            task_coro=self._denied_downloads_job,
+            preempt_wait=True,
+            name='transfer-denied-downloads-task',
         )
 
         self._management_queue: asyncio.Queue = asyncio.Queue(maxsize=1)
@@ -173,6 +212,7 @@ class TransferManager(BaseManager):
 
     async def start(self):
         self._management_task.start()
+        self._denied_downloads_task.start()
         await self.start_progress_reporting_task()
 
     async def stop(self) -> list[asyncio.Task]:
@@ -189,6 +229,9 @@ class TransferManager(BaseManager):
             cancelled_tasks.append(task)
 
         if task := self._management_task.cancel():
+            cancelled_tasks.append(task)
+
+        if task := self._denied_downloads_task.cancel():
             cancelled_tasks.append(task)
 
         self._management_queue = asyncio.Queue()
@@ -530,6 +573,8 @@ class TransferManager(BaseManager):
         """This method analyzes the state of the current downloads/uploads and
         starts them up in case there are free slots available
         """
+        self._release_denied_downloads()
+
         downloads, uploads = self._get_queued_transfers()
         free_upload_slots = self.get_free_upload_slots()
 
@@ -609,15 +654,16 @@ class TransferManager(BaseManager):
                     queued_uploads.append(transfer)
 
             else:
-                if transfer.remotely_queued:
+                if transfer.remotely_queued or transfer.queue_denied_reason is not None:
+                    continue
+
+                # Request is already being sent
+                if transfer._remotely_queue_task is not None:
                     continue
 
                 # For downloads we try to continue with incomplete downloads,
                 # for uploads it's up to the other user
-                # Failed downloads without a reason are retried
-                if transfer.state.VALUE in (TransferState.QUEUED, TransferState.INCOMPLETE):
-                    queued_downloads.append(transfer)
-                elif transfer.state.VALUE == TransferState.FAILED and transfer.fail_reason is None:
+                if _should_be_remotely_queued(transfer):
                     queued_downloads.append(transfer)
 
         queued_uploads = self._prioritize_uploads(queued_uploads)
@@ -676,13 +722,75 @@ class TransferManager(BaseManager):
             return 0
 
     def _reset_remotely_queued_flags(self, username: str):
-        """Removes the ``remotely_queued`` flag from all downloads for the given
-        given user
+        """Removes the ``remotely_queued`` flag and ``queue_denied_reason`` from
+        all downloads for the given user
         """
+        self._denied_downloads.pop(username, None)
         for transfer in self._transfers:
             if transfer.direction == TransferDirection.DOWNLOAD:
                 if transfer.username == username:
                     transfer.remotely_queued = False
+                    transfer.queue_denied_reason = None
+
+    async def _denied_downloads_job(self):
+        if self._denied_downloads:
+            self.request_management_cycle(_RequestFlag.TRANSFER_CHANGE)
+
+    def _get_accepted_downloads(self, username: str) -> list[Transfer]:
+        """Returns the downloads that are in progress or are waiting and were not
+        denied. This is an estimate, the user does not confirm accepting a
+        download and could still deny it
+        """
+        return [
+            download
+            for download in self.get_downloads()
+            if download.username == username
+            and download.queue_denied_reason is None
+            and (download.is_processing() or _should_be_remotely_queued(download))
+        ]
+
+    def _deny_download(self, transfer: Transfer, reason: str):
+        """Keeps the download queued but prevents it from being requested again
+        until it is released by :meth:`_release_denied_downloads`
+        """
+        logger.info("download was temporarily denied : %s : %s", transfer, reason)
+        now = time.monotonic()
+        transfer.remotely_queued = False
+        transfer.queue_denied_reason = reason
+        transfer.last_queue_denied = now
+
+        denied = self._denied_downloads.setdefault(
+            transfer.username, _DeniedDownloads(retry_at=now + DENIED_DOWNLOADS_RETRY_DELAY)
+        )
+        # The user will likely accept a similar amount the next time
+        accepted = self._get_accepted_downloads(transfer.username)
+        denied.batch_size = max(DENIED_DOWNLOADS_MIN_BATCH_SIZE, len(accepted))
+
+    def _release_denied_downloads(self):
+        """Allows a batch of denied downloads to be requested again for each user
+        whose retry time has passed, unless the user is offline or is uploading
+        to us
+
+        The downloads that were denied the longest ago are released first. This
+        prevents downloads that keep getting denied from blocking the others
+        """
+        now = time.monotonic()
+        for username, denied in list(self._denied_downloads.items()):
+            downloads = [download for download in self.get_downloads() if download.username == username]
+            denied_downloads = [download for download in downloads if download.queue_denied_reason is not None]
+            if not denied_downloads:
+                del self._denied_downloads[username]
+                continue
+
+            is_offline = self._user_manager.get_user_object(username).status == UserStatus.OFFLINE
+            if now < denied.retry_at or is_offline or any(download.is_processing() for download in downloads):
+                continue
+
+            denied_downloads.sort(key=lambda download: download.last_queue_denied)
+            for download in denied_downloads[: denied.batch_size]:
+                download.queue_denied_reason = None
+
+            denied.retry_at = now + DENIED_DOWNLOADS_RETRY_DELAY
 
     async def _queue_remotely(self, transfer: Transfer):
         """Remotely queue the given transfer. If the message was successfully
@@ -695,10 +803,14 @@ class TransferManager(BaseManager):
         except (ConnectionWriteError, PeerConnectionError) as exc:
             logger.debug("failed to queue transfer remotely : %s : %r", transfer, exc)
             transfer.increase_queue_attempts()
-            await transfer.state.queue()
+            # The peer could already have denied the download, changing the state
+            # would cause it to be requested again
+            if transfer.queue_denied_reason is None:
+                await transfer.state.queue()
 
         else:
-            transfer.remotely_queued = True
+            # The peer could already have denied the download
+            transfer.remotely_queued = transfer.queue_denied_reason is None
             transfer.reset_queue_attempts()
             self.request_management_cycle(_RequestFlag.TRANSFER_CHANGE)
 
@@ -1120,6 +1232,12 @@ class TransferManager(BaseManager):
         new: TransferState.State,
     ):
 
+        if transfer.is_download() and new == TransferState.COMPLETE:
+            denied = self._denied_downloads.get(transfer.username)
+            # The queue of the user is empty, there is no need to wait any longer
+            if denied and not self._get_accepted_downloads(transfer.username):
+                denied.retry_at = time.monotonic()
+
         self.request_management_cycle(_RequestFlag.TRANSFER_CHANGE)
 
     async def _on_message_received(self, event: MessageReceivedEvent):
@@ -1472,7 +1590,14 @@ class TransferManager(BaseManager):
         username = connection.username
         filename = message.filename
         if transfer := self.find_transfer(username, filename, TransferDirection.DOWNLOAD):
-            await transfer.state.fail(reason=message.reason)
+            if message.reason.lower() not in TEMPORARY_DENY_REASONS:
+                await transfer.state.fail(reason=message.reason)
+
+            elif _should_be_remotely_queued(transfer):
+                self._deny_download(transfer, message.reason)
+
+            else:
+                logger.debug("ignoring temporary denial (reason=%s) for transfer : %s", message.reason, transfer)
 
         else:
             logger.warning(

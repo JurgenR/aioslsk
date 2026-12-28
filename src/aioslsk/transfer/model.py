@@ -61,6 +61,8 @@ class TransferProgressSnapshot:
     """Optional transfer fail reason"""
     abort_reason: Optional[str] = None
     """Optional transfer abort reason"""
+    queue_denied_reason: Optional[str] = None
+    """Optional reason for the download temporarily not being accepted"""
 
     @property
     def bytes_transferred(self):
@@ -101,6 +103,13 @@ class Transfer:
         """Indicates whether the transfer queue message was received by the peer.
         This only used for downloads
         """
+        self.queue_denied_reason: Optional[str] = None
+        """Reason given by the peer for temporarily not accepting the download in
+        its queue, the download is automatically requested again later. This is
+        only used for downloads
+        """
+        self.last_queue_denied: float = 0.0
+        """Monotonic time at which the download was last temporarily denied"""
         self.place_in_queue: Optional[int] = None
         self.fail_reason: Optional[str] = None
         """Reason for failure in case the transfer has failed"""
@@ -156,6 +165,8 @@ class Transfer:
         self.__dict__.update(obj_state)
 
         # Variables that are not stored in cache
+        self.queue_denied_reason = None
+        self.last_queue_denied = 0.0
         self._speed_log = deque(maxlen=SPEED_LOG_ENTRIES)
         self._remotely_queue_task = None
         self._transfer_task = None
@@ -239,6 +250,7 @@ class Transfer:
         old_state = self.state
         logger.debug("transitioning transfer state from %s to %s", old_state.VALUE.name, state.VALUE.name)
         self.state = state
+        self.queue_denied_reason = None
 
         for listener in self.state_listeners:
             await listener.on_transfer_state_changed(self, old_state.VALUE, self.state.VALUE)
@@ -360,12 +372,14 @@ class Transfer:
             complete_time=self.complete_time,
             fail_reason=self.fail_reason,
             abort_reason=self.abort_reason,
+            queue_denied_reason=self.queue_denied_reason,
         )
         self.progress_snapshot = snapshot
         return snapshot
 
     def _remotely_queue_task_complete(self, task: asyncio.Task):
-        self._remotely_queue_task = None
+        if self._remotely_queue_task is task:
+            self._remotely_queue_task = None
 
     def _transfer_task_complete(self, task: asyncio.Task):
         self._transfer_task = None

@@ -158,3 +158,14 @@ class TestTransfer:
 
         assert unpickled_transfer == transfer
         assert unpickled_transfer.abort_reason == expected_reason
+
+    @pytest.mark.parametrize('is_stored', [True, False])
+    def test_unpickle_shouldResetQueueDeniedReason(self, is_stored: bool):
+        transfer = Transfer('user1', '@abcdef\\file.flac', TransferDirection.DOWNLOAD)
+        transfer.queue_denied_reason = 'Too many files'
+        if not is_stored:
+            del transfer.queue_denied_reason
+
+        unpickled_transfer = pickle.loads(pickle.dumps(transfer))
+
+        assert unpickled_transfer.queue_denied_reason is None

@@ -387,6 +387,17 @@ Following table gives a short description of all possible states:
 
 See :ref:`table-transfer-fail-reasons` for a list of known fail reasons, other reasons may exist.
 
+A download does not fail when the uploader denies it with the reason ``Too many files``,
+``Too many megabytes`` or ``Pending shutdown.``. It keeps its state, usually ``QUEUED``, and the
+``queue_denied_reason`` parameter of the transfer object is set to the reason. The download is
+automatically requested again when:
+
+* The downloads that were accepted by the uploader have completed
+* 10 minutes have passed and nothing is being downloaded from the uploader
+* The uploader comes back online
+
+The reason is also part of the progress snapshots of the :class:`.TransferProgressEvent`.
+
 This table gives a list of possible reasons why a transfer was aborted:
 
 +-----------------+-------------------------------------------------------+
