@@ -2563,9 +2563,8 @@ Attributes
 Each search result returns a list of attributes containing metadata about a file. An
 :ref:`Attribute` is an array of integer pairs (key-value), its meaning is described below.
 
-Investigated different file formats and which attributes they return in which the following formats
-were checked: FLAC, MP3, M4A, OGG, AAC, WAV. There's a categorization of the different formats,
-based on the category certain attributes will be returned:
+There's a categorization of the different formats, based on the category certain attributes will
+be returned:
 
 * Lossless: FLAC, WAV
 * Lossy: MP3, M4A, AAC, OGG
@@ -2588,7 +2587,7 @@ Attribute table:
 | 5   | bitness           | lossless             |
 +-----+-------------------+----------------------+
 
-The encoder (index=3) was only used in SoulSeek 156/157NS, it is no longer sent by newer clients.
+The encoder (key=3) was only used in SoulSeek 156/157NS, it is no longer sent by newer clients.
 Its value would be translated using the ``attribute_translation_table`` defined in messages:
 
 * :ref:`PeerSharesReply`
