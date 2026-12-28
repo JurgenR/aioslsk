@@ -177,6 +177,20 @@ async def wait_for_listener_awaited_events(
         raise Exception(f"timeout reached of {timeout}s waiting for listener to be awaited")
 
 
+async def wait_for_room_removed(client: SoulSeekClient, room_name: str, timeout: float = 10):
+    """Waits until the client no longer has the room. Rooms are only removed when
+    the server sends an updated room list, this is after the messages for losing
+    membership and leaving the room
+    """
+    start = time.time()
+    while time.time() < start + timeout:
+        if room_name not in client.rooms.rooms:
+            return
+        await asyncio.sleep(0.05)
+    else:
+        raise Exception(f"timeout reached of {timeout}s waiting for room {room_name} to be removed")
+
+
 async def wait_for_search_request(client: SoulSeekClient, timeout: float = 10):
     """Waits until the client has received a search request"""
     start = time.time()
