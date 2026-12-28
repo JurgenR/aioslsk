@@ -357,8 +357,12 @@ or disable accepting children and if enabled, calculate the amount of maximum ch
    1. Calculate the ``divider`` from the ``ratio`` returned by :ref:`ParentSpeedRatio`: (``ratio`` / 10) * 1024
    2. Calculate the max number of children : floor(``avg_speed`` / ``divider``)
 
-3. Send :ref:`AcceptChildren` : ``accept = true`` if the max number of children is greater than 0, otherwise
-   ``accept = false``
+3. Send :ref:`AcceptChildren` : ``accept = true`` if the max number of children is greater than the current
+   number of children, otherwise ``accept = false``
+
+:ref:`AcceptChildren` is also sent when a child connects and the maximum is reached (``accept = false``) and
+when a child disconnects and there is room again (``accept = true``). Peers that attempt to connect while the
+maximum is reached are disconnected. When the maximum is lowered the existing children stay connected
 
 
 Example calculations
@@ -395,10 +399,8 @@ Calculation:
    sent with ``accept=false``
 
 .. note::
-   The implementation currently differs from the original clients. The original clients compare the max
-   number of children to the current number of children, :ref:`AcceptChildren` is sent with
-   ``accept=false`` when the maximum is reached. SoulSeek NS 157 also re-evaluates this when a child
-   connects or disconnects
+   Sending :ref:`AcceptChildren` when a child connects or disconnects is the behaviour of SoulSeek NS 157.
+   SoulSeekQt was only found to do this when the max number of children is re-calculated
 
 
 Child depth

@@ -7,6 +7,7 @@ from aioslsk.events import (
     ConnectionStateChangedEvent,
 )
 from aioslsk.network.connection import (
+    CloseReason,
     ConnectionState,
     PeerConnection,
     ServerConnection,
@@ -228,7 +229,7 @@ class TestDistributedNetwork:
 
         distributed_network.parent_min_speed = 1
         distributed_network.parent_speed_ratio = 50
-        distributed_network._max_children = 1
+        distributed_network._max_children = 0
         distributed_network._accept_children = False
 
         parent = DistributedPeer(username='user0', connection=AsyncMock(), branch_level=0, branch_root='user0')
@@ -401,9 +402,9 @@ class TestDistributedNetwork:
             distributed_network._network.send_server_messages.assert_not_awaited()
 
         else:
-            assert distributed_network._network.send_server_messages.await_args_list == [
-                call(ChildDepth.Request(4))
-            ] * 2
+            assert (
+                distributed_network._network.send_server_messages.await_args_list == [call(ChildDepth.Request(4))] * 2
+            )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -461,6 +462,97 @@ class TestDistributedNetwork:
 
         assert parent.connection.send_message.await_args_list == expected_parent
         assert distributed_network._network.send_server_messages.await_args_list == expected_server
+
+    @staticmethod
+    def _create_child_connection(idx: int) -> PeerConnection:
+        connection = PeerConnection(
+            hostname='1.2.3.4', port=1234, network=AsyncMock(), username=f'child{idx}', connection_type='D'
+        )
+        connection.send_message = AsyncMock()
+        connection.disconnect = AsyncMock()
+        return connection
+
+    @staticmethod
+    def _get_advertised_accept_children(distributed_network: DistributedNetwork) -> list[bool]:
+        return [
+            message.accept
+            for args in distributed_network._network.send_server_messages.await_args_list
+            for message in args.args
+            if isinstance(message, AcceptChildren.Request)
+        ]
+
+    @pytest.mark.asyncio
+    async def test_maxChildrenReached_shouldAdvertiseNotAccepting(self, distributed_network: DistributedNetwork):
+        distributed_network._max_children = 2
+        connections = [self._create_child_connection(idx) for idx in range(4)]
+
+        async def connect(connection: PeerConnection):
+            await distributed_network._event_bus.emit(PeerInitializedEvent(connection, requested=False))
+
+        async def disconnect(connection: PeerConnection):
+            await distributed_network._event_bus.emit(
+                ConnectionStateChangedEvent(connection=connection, state=ConnectionState.CLOSED)
+            )
+
+        await connect(connections[0])
+        assert self._get_advertised_accept_children(distributed_network) == []
+
+        await connect(connections[1])
+        assert self._get_advertised_accept_children(distributed_network) == [False]
+
+        # Rejected, nothing changes
+        await connect(connections[2])
+        connections[2].disconnect.assert_awaited_once_with(CloseReason.REQUESTED)
+        await disconnect(connections[2])
+        assert self._get_advertised_accept_children(distributed_network) == [False]
+
+        await disconnect(connections[0])
+        assert self._get_advertised_accept_children(distributed_network) == [False, True]
+
+        await connect(connections[3])
+        assert self._get_advertised_accept_children(distributed_network) == [False, True, False]
+        assert [child.username for child in distributed_network.children] == ['child1', 'child3']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('speed,max_children,expected', [(10240, 2, False), (15360, 3, True), (0, 0, False)])
+    async def test_maxChildrenChanged_shouldCompareToCurrentChildren(
+        self,
+        distributed_network: DistributedNetwork,
+        speed: int,
+        max_children: int,
+        expected: bool,
+    ):
+
+        children = [DistributedPeer(f'child{idx}', self._create_child_connection(idx)) for idx in range(2)]
+        distributed_network.children = list(children)
+        distributed_network.distributed_peers = list(children)
+
+        await distributed_network._event_bus.emit(
+            MessageReceivedEvent(message=create_get_user_stats_response(speed), connection=AsyncMock())
+        )
+
+        assert distributed_network._max_children == max_children
+        assert self._get_advertised_accept_children(distributed_network) == [expected]
+        # Existing children are kept
+        assert distributed_network.children == children
+        for child in children:
+            child.connection.disconnect.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_childDisconnected_noSession_shouldAcceptChildrenAgain(self, distributed_network: DistributedNetwork):
+        child = DistributedPeer('child0', self._create_child_connection(0))
+        distributed_network.children = [child]
+        distributed_network.distributed_peers = [child]
+        distributed_network._max_children = 1
+        distributed_network._accept_children = False
+        distributed_network._session = None
+
+        await distributed_network._event_bus.emit(
+            ConnectionStateChangedEvent(connection=child.connection, state=ConnectionState.CLOSED)
+        )
+
+        assert distributed_network._accept_children is True
+        distributed_network._network.send_server_messages.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_receivePotentialParents_shouldConnect(
