@@ -1,5 +1,6 @@
 from aioslsk.client import SoulSeekClient
 from aioslsk.events import TransferAddedEvent, TransferProgressEvent
+from aioslsk.protocol.messages import PeerTransferQueue, PeerTransferQueueFailed
 from aioslsk.shares.model import DirectoryShareMode
 from aioslsk.transfer.model import (
     AbortReason,
@@ -661,6 +662,50 @@ class TestE2ETransfer:
 
         await wait_for_transfer_state(download, TransferState.COMPLETE)
         await wait_for_transfer_state(upload, TransferState.COMPLETE)
+
+    @pytest.mark.asyncio
+    async def test_transfer_uploaderQueueFull_shouldDownloadAll(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+    ):
+        """The uploader only accepts one queued file, the denied files should be
+        requested again after the accepted file completes
+        """
+        await wait_until_clients_initialized(mock_server, amount=2)
+
+        on_transfer_queue = client_2.transfers._MESSAGE_MAP[PeerTransferQueue.Request]
+        accepted: set[str] = set()
+        denied: list[str] = []
+
+        async def limit_queue(message, connection):
+            unfinished = {upload.remote_path for upload in client_2.transfers.get_uploads() if not upload.is_finalized()}
+            if (accepted | unfinished) - finished():
+                denied.append(message.filename)
+                connection.queue_message(PeerTransferQueueFailed.Request(message.filename, FailReason.TOO_MANY_FILES))
+            else:
+                accepted.add(message.filename)
+                await on_transfer_queue(message, connection)
+
+        def finished() -> set[str]:
+            return {upload.remote_path for upload in client_2.transfers.get_uploads() if upload.is_finalized()}
+
+        client_2.transfers._MESSAGE_MAP[PeerTransferQueue.Request] = limit_queue
+
+        username = client_2.settings.credentials.username
+        filenames = [
+            item.get_remote_path()
+            for directory in client_2.shares.shared_directories
+            for item in sorted(directory.items, key=lambda item: item.get_remote_path())
+        ][:3]
+        assert len(filenames) == 3
+
+        downloads = [await client_1.transfers.download(username, filename) for filename in filenames]
+        for download in downloads:
+            await wait_for_transfer_state(download, TransferState.COMPLETE, timeout=20)
+
+        assert denied
 
     async def _search_and_download(self, client: SoulSeekClient) -> Transfer:
         """Client 1 performs a search and starts a download of a file"""
