@@ -9,6 +9,7 @@ import filecmp
 import os
 import pytest
 import pytest_asyncio
+import re
 
 from aioslsk.client import SoulSeekClient
 from aioslsk.commands import (
@@ -19,11 +20,18 @@ from aioslsk.commands import (
 from aioslsk.network.connection import PeerConnectionType
 from aioslsk.network.network import PeerConnectMode
 from aioslsk.protocol.primitives import DirectoryData
-from aioslsk.transfer.model import FailReason, Transfer, TransferState
-from tests.e2e.fixtures import client_1, mock_server
+from aioslsk.transfer.model import AbortReason, FailReason, Transfer, TransferState
+from tests.e2e.fixtures import client_1, client_2, mock_server
 from tests.e2e.mock.model import Settings, User
 from tests.e2e.mock.server import MockServer
-from tests.e2e.utils import wait_for_search_results, wait_for_transfer_state
+from tests.e2e.utils import (
+    wait_for_search_request,
+    wait_for_search_results,
+    wait_for_transfer_added,
+    wait_for_transfer_state,
+    wait_until_client_has_no_parent,
+    wait_until_client_has_parent,
+)
 from .nicotine import (
     DESCRIPTION,
     NICOTINE_PATH_VARIABLE,
@@ -42,6 +50,11 @@ LARGE_FILE = f'{SHARE_NAME}\\Kevin_MacLeod-Galway.flac'
 INDIRECT = 'indirect'
 WISHLIST_INTERVAL = 1
 PICTURE = bytes(range(256))
+SPEED_LIMIT = 100
+"""Speed (KB/s) with which there is enough time to stop a transfer"""
+UPLOAD_SPEED = 10000
+"""Average upload speed for which children are accepted"""
+SEARCHING_USER = 'searching_user'
 
 pytestmark = pytest.mark.skipif(not NICOTINE_PATH, reason=f"{NICOTINE_PATH_VARIABLE} is not set")
 
@@ -146,10 +159,53 @@ def get_shared_file(client: SoulSeekClient, filename: str) -> tuple[str, Path]:
     raise ValueError(f"file is not shared : {filename}")
 
 
+def get_requested_offsets(nicotine: Nicotine) -> list[int]:
+    """Returns the offsets Nicotine+ requested for its downloads"""
+    return [int(offset) for offset in re.findall(r"OUT: <F - FileOffset> .*'offset': (\d+)", nicotine.read_log())]
+
+
 async def wait_for_log(nicotine: Nicotine, *values: str, timeout: float = 10):
     """Waits for a line containing all values in the log of Nicotine+"""
     async with asyncio.timeout(timeout):
         while not any(all(value in line for value in values) for line in nicotine.read_log().splitlines()):
+            await asyncio.sleep(0.05)
+
+
+async def start_download(nicotine: Nicotine, client: SoulSeekClient) -> Transfer:
+    """Starts a slow download and waits until a part of it is received"""
+    await nicotine.run_command('limit_uploads', SPEED_LIMIT)
+    transfer = await client.transfers.download(USERNAME, LARGE_FILE)
+    await wait_for_transfer_state(transfer, TransferState.DOWNLOADING)
+    await wait_for_bytes_transfered(transfer)
+    return transfer
+
+
+async def start_upload(nicotine: Nicotine, client: SoulSeekClient) -> Transfer:
+    """Lets Nicotine+ start a slow download and waits until a part of it is sent"""
+    client.network.set_upload_speed_limit(SPEED_LIMIT)
+    remote_path, _ = get_shared_file(client, LARGE_FILE.rpartition('\\')[2])
+    await nicotine.run_command('download', client.session.user.name, remote_path)
+    transfer = await wait_for_transfer_added(client, initial_amount=0, timeout=10)
+    await wait_for_transfer_state(transfer, TransferState.UPLOADING)
+    await wait_for_bytes_transfered(transfer)
+    return transfer
+
+
+async def assert_uploaded(nicotine: Nicotine, client: SoulSeekClient, transfer: Transfer):
+    await wait_for_transfer_state(transfer, TransferState.COMPLETE)
+    await nicotine.wait_for_status('download_status', client.session.user.name, transfer.remote_path, 'Finished')
+    local_path = Path(transfer.local_path)
+    assert filecmp.cmp(nicotine.download_dir / local_path.name, local_path, shallow=False)
+
+
+async def wait_for_branch(mock_server: MockServer, username: str, level: int, root: str, timeout: float = 10):
+    """Waits until the user has reported the branch values to the server"""
+    async with asyncio.timeout(timeout):
+        while True:
+            values = mock_server.distributed_tree[username]
+            if (values.level, values.root) == (level, root):
+                return
+
             await asyncio.sleep(0.05)
 
 
@@ -346,3 +402,176 @@ class TestNicotine:
             'has_slots_free': True,
         }
         assert_reachable(client_1, is_reachable)
+
+
+class TestNicotineStopTransfer:
+    """Stopping and continuing transfers from both sides"""
+
+    @pytest.mark.asyncio
+    async def test_download_abort(self, nicotine: Nicotine, client_1: SoulSeekClient):
+        """We abort the download and queue it again"""
+        username = client_1.session.user.name
+        transfer = await start_download(nicotine, client_1)
+        partial_path = Path(transfer.local_path)
+
+        await client_1.transfers.abort(transfer)
+
+        await wait_for_transfer_state(transfer, TransferState.ABORTED, abort_reason=AbortReason.REQUESTED)
+        assert not partial_path.exists()
+        await nicotine.wait_for_status('upload_status', username, LARGE_FILE, 'Cancelled')
+
+        await nicotine.run_command('limit_uploads', 0)
+        await client_1.transfers.queue(transfer)
+
+        await assert_downloaded(nicotine, transfer)
+        await nicotine.wait_for_status('upload_status', username, LARGE_FILE, 'Finished')
+
+    @pytest.mark.asyncio
+    async def test_download_aborted_by_nicotine(self, nicotine: Nicotine, client_1: SoulSeekClient):
+        """Nicotine+ aborts the upload and starts it again"""
+        username = client_1.session.user.name
+        transfer = await start_download(nicotine, client_1)
+
+        await nicotine.run_command('abort_upload', username, LARGE_FILE)
+
+        await wait_for_transfer_state(transfer, TransferState.FAILED, reason=FailReason.CANCELLED)
+        assert Path(transfer.local_path).stat().st_size < transfer.filesize
+
+        await nicotine.run_command('limit_uploads', 0)
+        await nicotine.run_command('retry_upload', username, LARGE_FILE)
+
+        await assert_downloaded(nicotine, transfer)
+
+    @pytest.mark.asyncio
+    async def test_download_queued_aborted_by_nicotine(self, nicotine: Nicotine, client_1: SoulSeekClient):
+        """Nicotine+ aborts an upload that is waiting for another upload"""
+        active_transfer = await start_download(nicotine, client_1)
+        transfer = await client_1.transfers.download(USERNAME, SMALL_FILE)
+        await nicotine.wait_for_status('upload_status', client_1.session.user.name, SMALL_FILE, 'Queued')
+
+        await nicotine.run_command('abort_upload', client_1.session.user.name, SMALL_FILE)
+
+        await wait_for_transfer_state(transfer, TransferState.FAILED, reason=FailReason.CANCELLED)
+        assert active_transfer.state.VALUE == TransferState.DOWNLOADING
+
+    @pytest.mark.asyncio
+    async def test_upload_paused_by_nicotine(self, nicotine: Nicotine, client_1: SoulSeekClient):
+        """Nicotine+ pauses the download and continues it"""
+        username = client_1.session.user.name
+        transfer = await start_upload(nicotine, client_1)
+
+        await nicotine.run_command('pause_download', username, transfer.remote_path)
+
+        await wait_for_transfer_state(transfer, TransferState.FAILED)
+        await nicotine.wait_for_status('download_status', username, transfer.remote_path, 'Paused')
+
+        client_1.network.set_upload_speed_limit(0)
+        await nicotine.run_command('retry_download', username, transfer.remote_path)
+
+        await assert_uploaded(nicotine, client_1, transfer)
+        # Continued from the partial file
+        first_offset, last_offset = get_requested_offsets(nicotine)
+        assert first_offset == 0
+        assert 0 < last_offset < transfer.filesize
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('is_paused', [False, True], ids=['abort', 'pause'])
+    async def test_upload_stop(self, nicotine: Nicotine, client_1: SoulSeekClient, is_paused: bool):
+        """We abort or pause the upload and queue it again"""
+        username = client_1.session.user.name
+        transfer = await start_upload(nicotine, client_1)
+
+        if is_paused:
+            await client_1.transfers.pause(transfer)
+            await wait_for_transfer_state(transfer, TransferState.PAUSED)
+
+        else:
+            await client_1.transfers.abort(transfer)
+            await wait_for_transfer_state(transfer, TransferState.ABORTED, abort_reason=AbortReason.REQUESTED)
+
+        await nicotine.wait_for_status('download_status', username, transfer.remote_path, 'Cancelled')
+
+        client_1.network.set_upload_speed_limit(0)
+        await client_1.transfers.queue(transfer)
+
+        await assert_uploaded(nicotine, client_1, transfer)
+
+
+class TestNicotineDistributed:
+    @staticmethod
+    async def _make_nicotine_root(mock_server: MockServer):
+        """Nicotine+ only accepts children after receiving a search request from
+        the server
+        """
+        await mock_server.set_upload_speed(USERNAME, uploads=10, speed=UPLOAD_SPEED)
+        await mock_server.send_search_request(USERNAME, sender=SEARCHING_USER, query='first', ticket=1)
+
+    @pytest.mark.asyncio
+    async def test_parent(self, mock_server: MockServer, nicotine: Nicotine, client_1: SoulSeekClient):
+        """Nicotine+ is the parent of the client"""
+        username = client_1.session.user.name
+        await self._make_nicotine_root(mock_server)
+        await nicotine.wait_for_reply('distributed_search')
+
+        await mock_server.send_potential_parents(username, [USERNAME])
+
+        await wait_until_client_has_parent(client_1)
+        parent = client_1.distributed_network.parent
+        assert (parent.username, parent.branch_level, parent.branch_root) == (USERNAME, 0, USERNAME)
+        await wait_for_branch(mock_server, username, 1, USERNAME)
+
+        await mock_server.send_search_request(USERNAME, sender=SEARCHING_USER, query='second', ticket=2)
+        await wait_for_search_request(client_1)
+        search = client_1.searches.received_searches[-1]
+        assert (search.username, search.query) == (SEARCHING_USER, 'second')
+
+        await nicotine.stop()
+        await wait_until_client_has_no_parent(client_1)
+
+    @pytest.mark.asyncio
+    async def test_child(self, mock_server: MockServer, nicotine: Nicotine, client_1: SoulSeekClient):
+        """Nicotine+ is the child of the client"""
+        username = client_1.session.user.name
+        await mock_server.set_upload_speed(username, uploads=10, speed=UPLOAD_SPEED)
+
+        await mock_server.send_potential_parents(USERNAME, [username])
+
+        await wait_for_branch(mock_server, USERNAME, 1, username)
+        assert [child.username for child in client_1.distributed_network.children] == [USERNAME]
+
+        await mock_server.send_search_request(username, sender=SEARCHING_USER, query='test', ticket=3)
+        search = await nicotine.wait_for_reply('distributed_search')
+        assert search == {'username': SEARCHING_USER, 'query': 'test', 'ticket': 3}
+
+        await nicotine.stop()
+        async with asyncio.timeout(10):
+            while client_1.distributed_network.children:
+                await asyncio.sleep(0.05)
+
+    @pytest.mark.asyncio
+    async def test_parent_and_child(
+        self,
+        mock_server: MockServer,
+        nicotine: Nicotine,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+    ):
+        """Nicotine+ is the child of the first and the parent of the second
+        client
+        """
+        root, child = client_1.session.user.name, client_2.session.user.name
+        await mock_server.set_upload_speed(root, uploads=10, speed=UPLOAD_SPEED)
+        await mock_server.set_upload_speed(USERNAME, uploads=10, speed=UPLOAD_SPEED)
+
+        await mock_server.send_potential_parents(USERNAME, [root])
+        await wait_for_branch(mock_server, USERNAME, 1, root)
+        await mock_server.send_potential_parents(child, [USERNAME])
+        await wait_for_branch(mock_server, child, 2, root)
+
+        parent = client_2.distributed_network.parent
+        assert (parent.username, parent.branch_level, parent.branch_root) == (USERNAME, 1, root)
+
+        await mock_server.send_search_request(root, sender=SEARCHING_USER, query='test', ticket=4)
+        await wait_for_search_request(client_2)
+        search = client_2.searches.received_searches[-1]
+        assert (search.username, search.query) == (SEARCHING_USER, 'test')

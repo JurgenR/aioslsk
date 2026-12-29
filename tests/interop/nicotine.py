@@ -25,6 +25,7 @@ PLUGIN_DIR = Path(__file__).parent / 'plugin'
 PLUGIN_NAME = 'aioslsk_interop'
 START_TIMEOUT = 20
 REPLY_TIMEOUT = 10
+STATUS_TIMEOUT = 15
 STOP_TIMEOUT = 10
 
 RUN_CODE = 'import sys; from pynicotine import run; sys.exit(run())'
@@ -163,21 +164,43 @@ class Nicotine:
 
             await asyncio.sleep(0.05)
 
-    async def run_command(self, command: str, username: str) -> dict[str, Any]:
-        """Runs a command of the plugin and waits for the reply of the user
+    async def run_command(self, command: str, *args: str | int) -> Any:
+        """Runs a command of the plugin and waits for the reply
 
-        :param command: ``browse`` or ``user_info``
-        :param username: user to send the request to
+        :param command: name of a ``command_`` method of the plugin
+        :param args: arguments of the method
         """
-        self._process.stdin.write(json.dumps([command, username]).encode() + b'\n')
+        self._process.stdin.write(json.dumps([command, *args]).encode() + b'\n')
         await self._process.stdin.drain()
 
-        reply_path = self.data_dir / 'replies' / f'{command}.json'
+        return await self.wait_for_reply(command)
+
+    async def wait_for_reply(self, name: str) -> Any:
+        """Waits until the plugin has stored a reply and removes it"""
+        reply_path = self.data_dir / 'replies' / f'{name}.json'
         async with asyncio.timeout(REPLY_TIMEOUT):
             while not reply_path.exists():
                 await asyncio.sleep(0.05)
 
-        return json.loads(reply_path.read_text(encoding='utf-8'))
+        reply = json.loads(reply_path.read_text(encoding='utf-8'))
+        reply_path.unlink()
+        return reply
+
+    async def wait_for_status(self, command: str, username: str, remote_path: str, status: str):
+        """Waits until a transfer has the status
+
+        :param command: ``download_status`` or ``upload_status``
+        """
+        current_status = None
+        try:
+            async with asyncio.timeout(STATUS_TIMEOUT):
+                while current_status != status:
+                    current_status = await self.run_command(command, username, remote_path)
+
+        except TimeoutError as exc:
+            raise RuntimeError(
+                f"{command} of {remote_path} was not {status!r} in {STATUS_TIMEOUT}s : {current_status!r}"
+            ) from exc
 
     async def stop(self):
         if self._process is None or self._process.returncode is not None:
