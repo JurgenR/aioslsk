@@ -51,6 +51,10 @@ adapter = ConnectionLoggerAdapter(logger, {})
 
 HEADER_SIZE_OBFUSCATED: int = obfuscation.KEY_SIZE + struct.calcsize('I')
 HEADER_SIZE_UNOBFUSCATED: int = struct.calcsize('I')
+READ_CHUNK_SIZE: int = 64 * 1024
+"""Amount of bytes of a message that should be received before the read timeout
+expires
+"""
 
 
 class PeerConnectionType:
@@ -413,9 +417,24 @@ class DataConnection(Connection, abc.ABC):
             )
             raise ConnectionReadError(f"{self.hostname}:{self.port} : message is too large")
 
-        message = await self._reader.readexactly(message_len)
+        # Read large messages in chunks, extending the timeout after each chunk.
+        # Otherwise the timeout expires for messages that take long to receive
+        chunks = [header]
+        bytes_left = message_len
+        while bytes_left > 0:
+            try:
+                chunk = await self._reader.readexactly(min(bytes_left, READ_CHUNK_SIZE))
 
-        return header + message
+            except asyncio.IncompleteReadError as exc:
+                # Include the previous chunks, an error without any data is seen
+                # as the other end closing the connection normally
+                raise asyncio.IncompleteReadError(b''.join([*chunks[1:], exc.partial]), message_len) from exc
+
+            chunks.append(chunk)
+            bytes_left -= READ_CHUNK_SIZE
+            self._extend_read_timeout()
+
+        return b''.join(chunks)
 
     async def receive_message(self) -> Optional[bytes]:
         """Receives a single raw message
@@ -519,7 +538,7 @@ class DataConnection(Connection, abc.ABC):
             return
 
         await self._send(data, timeout=10)
-        self._increase_read_timeout()
+        self._extend_read_timeout()
 
     def encode_message_data(self, message: bytes | MessageDataclass) -> bytes:
         """Serializes the :class:`.MessageDataclass` or ``bytes`` and obfuscates
@@ -568,12 +587,16 @@ class DataConnection(Connection, abc.ABC):
         else:
             return message
 
-    def _increase_read_timeout(self):
+    def _extend_read_timeout(self):
+        """Restarts the timeout of the current read, if there is any. The
+        timeout never becomes shorter
+        """
         if self.read_timeout and self._read_timeout_object:
             try:
                 current_deadline = self._read_timeout_object.when()
                 if current_deadline is not None:
-                    self._read_timeout_object.reschedule(current_deadline + self.read_timeout)
+                    new_deadline = asyncio.get_running_loop().time() + self.read_timeout
+                    self._read_timeout_object.reschedule(max(current_deadline, new_deadline))
 
             except RuntimeError:
                 # Possible if the timeout has already expired
