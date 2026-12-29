@@ -20,7 +20,6 @@ TRANSFER_REPLY_TIMEOUT = 30
 SERVER_CONNECT_TIMEOUT: float = 30
 SERVER_LOGIN_TIMEOUT: float = 30
 SERVER_PING_INTERVAL: float = 5 * 60
-SERVER_READ_TIMEOUT: float = SERVER_PING_INTERVAL * 2
 DISCONNECT_TIMEOUT: float = 5
 MAX_MESSAGE_SIZE: int = 448 * 1024 * 1024
 """Maximum size of a received message in bytes. This needs to be large enough

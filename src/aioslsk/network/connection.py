@@ -19,7 +19,6 @@ from ..constants import (
     PEER_CONNECT_TIMEOUT,
     PEER_READ_TIMEOUT,
     SERVER_CONNECT_TIMEOUT,
-    SERVER_READ_TIMEOUT,
     TRANSFER_TIMEOUT,
 )
 from ..exceptions import (
@@ -214,7 +213,7 @@ class DataConnection(Connection, abc.ABC):
         port: int,
         network: Network,
         obfuscated: bool = False,
-        read_timeout: float = DEFAULT_READ_TIMEOUT,
+        read_timeout: Optional[float] = DEFAULT_READ_TIMEOUT,
     ):
 
         super().__init__(hostname, port, network)
@@ -227,7 +226,7 @@ class DataConnection(Connection, abc.ABC):
         self._queued_messages: list[asyncio.Task] = []
         self._read_timeout_object: Optional[asyncio.Timeout] = None
 
-        self.read_timeout: float = read_timeout
+        self.read_timeout: Optional[float] = read_timeout
 
     def get_connecting_ip(self) -> str:
         """Gets the IP address being used to connect to the server/peer.
@@ -614,16 +613,19 @@ class DataConnection(Connection, abc.ABC):
 
 
 class ServerConnection(DataConnection):
+    """Connection to the server. Reading from the server never times out as the
+    server does not need to send anything, not even in response to a ping
+    """
+
     def __init__(
         self,
         hostname: str,
         port: int,
         network: Network,
         obfuscated: bool = False,
-        read_timeout: float = SERVER_READ_TIMEOUT,
     ):
 
-        super().__init__(hostname, port, network, obfuscated=obfuscated, read_timeout=read_timeout)
+        super().__init__(hostname, port, network, obfuscated=obfuscated, read_timeout=None)
 
     async def connect(self, timeout: float = SERVER_CONNECT_TIMEOUT):
         await super().connect(timeout=timeout)

@@ -24,6 +24,7 @@ from aioslsk.network.connection import (
     PeerConnectionState,
     PeerConnectionType,
     READ_CHUNK_SIZE,
+    ServerConnection,
 )
 from aioslsk.network.network import Network
 
@@ -425,6 +426,27 @@ class TestDataConnection:
             ]
         )
         assert connection._reader_task == None
+
+
+class TestServerConnection:
+    @pytest.mark.asyncio
+    async def test_receiveMessage_shouldNotHaveTimeout(self, network: Network):
+        message = LeaveRoom.Response('room').serialize()
+        connection = ServerConnection('1.2.3.4', 1234, network)
+        connection.state = ConnectionState.CONNECTED
+        connection._writer = Mock(drain=AsyncMock())
+        connection._reader = StreamReader()
+
+        task = create_task(connection.receive_message())
+        await sleep(0)
+        assert connection._read_timeout_object is None
+
+        # Sending a message should not start a timeout either
+        await connection.send_message(b'message')
+        assert connection._read_timeout_object is None
+
+        connection._reader.feed_data(message)
+        assert await task == message
 
 
 class TestPeerConnection:
