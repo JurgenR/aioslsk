@@ -536,3 +536,24 @@ class TestNetworkManager:
         connection.disconnect.assert_awaited_once_with(CloseReason.REQUESTED)
         assert network._peer_connection_attempts == {}
         assert network._direct_connection_parents == {}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('connect_mode', list(PeerConnectMode))
+    async def test_getPeerConnection_noAddressReturned_shouldRaise(
+        self, monkeypatch: pytest.MonkeyPatch, connect_mode: PeerConnectMode
+    ):
+        """The server does not respond, for example because the connection with
+        the server was lost
+        """
+        monkeypatch.setattr('aioslsk.network.network.PEER_ADDRESS_TIMEOUT', 0.01)
+        monkeypatch.setattr('aioslsk.network.network.PEER_INDIRECT_CONNECT_TIMEOUT', 0.01)
+        network = self._create_network()
+        network._settings.network.peer.connect_mode = connect_mode
+        network.server_connection.send_message = AsyncMock()
+
+        async with asyncio.timeout(2):
+            with pytest.raises(PeerConnectionError):
+                await network.get_peer_connection('user1')
+
+        assert network._peer_connection_attempts == {}
+        await self._wait_for_connection_tasks(network)
