@@ -31,6 +31,7 @@ from aioslsk.protocol.messages import (
     PlaceInQueueReply,
     RoomUsers,
     GetDistributedNodes,
+    InitDistributedConnection,
     SearchRoutingMode,
     RoomNotFound,
     PeerChatMessage,
@@ -2502,6 +2503,18 @@ class TestRoomUsers:
             '3d0000003d000000010000000100000005000000757365723001000000020000000100000001000000020000000000000003000000040000000100000001000000'
         )
         assert ServerMessage.deserialize_response(data) == message
+
+
+class TestInitDistributedConnection:
+    def test_InitDistributedConnection_Request_serialize(self):
+        message = InitDistributedConnection.Request()
+        data = bytes.fromhex('0400000050000000')
+        assert message.serialize() == data
+
+    def test_InitDistributedConnection_Request_deserialize(self):
+        message = InitDistributedConnection.Request()
+        data = bytes.fromhex('0400000050000000')
+        assert ServerMessage.deserialize_request(data) == message
 
 
 class TestGetDistributedNodes:

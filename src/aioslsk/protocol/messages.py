@@ -1311,18 +1311,20 @@ class ParentIP(ServerMessage):
         ip: str = field(metadata={'type': ipaddr})
 
 
-class Unknown80(ServerMessage):
-    """Unknown message used by old client versions. The client would establish
-    2 connections to the server: to one it would send the :ref:`Login` message,
-    to the other this message would be sent. This second connection seemed to
-    be related to the distributed network as the client would automatically
-    disconnect after :ref:`DistributedAliveInterval` had been reached. It would
-    seem like the server would be the client's parent in this case.
+class InitDistributedConnection(ServerMessage):
+    """Sent by old client versions as the first message on a second connection
+    to the server, the :ref:`Login` message is sent on the other connection. The
+    name and purpose are not known from any client, they are derived from the
+    behaviour described here
+
+    The second connection seems to be used for the distributed network with the
+    server as parent of the client. The client automatically disconnects after
+    :ref:`DistributedAliveInterval` is reached
 
     After an interval determined by :ref:`DistributedDistributeInterval` the
-    client would send another message over this connection which is described
-    in :ref:`DistributedBroadcast`. This message had an empty ``path`` and
-    ``payload``, the ``port`` was the second listening port these clients used
+    client sends a :ref:`DistributedBroadcast` over this connection. This
+    message had an empty ``path`` and ``payload``, the ``port`` was the second
+    listening port these clients used
 
     :status: DEPRECATED, DEFUNCT
     """
