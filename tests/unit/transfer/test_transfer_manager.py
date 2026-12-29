@@ -27,7 +27,12 @@ from aioslsk.protocol.messages import (
 )
 from aioslsk.transfer.cache import TransferShelveCache
 from aioslsk.transfer.model import FailReason, Transfer, TransferDirection
-from aioslsk.transfer.manager import DENIED_DOWNLOADS_RETRY_DELAY, TransferManager
+from aioslsk.transfer.manager import (
+    DENIED_DOWNLOADS_RETRY_DELAY,
+    QUEUE_RETRY_MAX_DELAY,
+    QUEUE_RETRY_MIN_DELAY,
+    TransferManager,
+)
 from aioslsk.transfer.state import (
     AbortedState,
     CompleteState,
@@ -970,24 +975,10 @@ class TestTransferManager:
         )
 
 
-class TestDeniedDownloads:
+class DownloadRequestTests:
     @staticmethod
     async def _add_downloads(manager: TransferManager, amount: int, username: str = DEFAULT_USERNAME) -> list[Transfer]:
         return [await manager.download(username, f'file{idx}.mp3') for idx in range(amount)]
-
-    @staticmethod
-    async def _deny(manager: TransferManager, *downloads: Transfer, reason: str = FailReason.TOO_MANY_FILES):
-        for download in downloads:
-            await manager._on_peer_transfer_queue_failed(
-                PeerTransferQueueFailed.Request(download.remote_path, reason), Mock(username=download.username)
-            )
-
-    @staticmethod
-    async def _complete(download: Transfer):
-        await download.state.initialize()
-        await download.state.start_transferring()
-        download.filesize = download.bytes_transfered = 1
-        await download.state.complete()
 
     @staticmethod
     async def _manage(manager: TransferManager) -> list[str]:
@@ -1002,6 +993,22 @@ class TestDeniedDownloads:
             requested.append(args.args[1].filename)
 
         return requested
+
+
+class TestDeniedDownloads(DownloadRequestTests):
+    @staticmethod
+    async def _deny(manager: TransferManager, *downloads: Transfer, reason: str = FailReason.TOO_MANY_FILES):
+        for download in downloads:
+            await manager._on_peer_transfer_queue_failed(
+                PeerTransferQueueFailed.Request(download.remote_path, reason), Mock(username=download.username)
+            )
+
+    @staticmethod
+    async def _complete(download: Transfer):
+        await download.state.initialize()
+        await download.state.start_transferring()
+        download.filesize = download.bytes_transfered = 1
+        await download.state.complete()
 
     @staticmethod
     def _expire(manager: TransferManager, username: str = DEFAULT_USERNAME):
@@ -1191,11 +1198,11 @@ class TestDeniedDownloads:
         (download,) = await self._add_downloads(manager, 1)
         manager._management_queue.get_nowait()
 
-        await manager._denied_downloads_job()
+        await manager._retry_downloads_job()
         assert manager._management_queue.empty()
 
         await self._deny(manager, download)
-        await manager._denied_downloads_job()
+        await manager._retry_downloads_job()
         assert manager._management_queue.qsize() == 1
 
     @pytest.mark.asyncio
@@ -1318,3 +1325,104 @@ class TestDeniedDownloads:
 
         assert manager._denied_downloads[DEFAULT_USERNAME].retry_at >= before + DENIED_DOWNLOADS_RETRY_DELAY
         assert await self._manage(manager) == []
+
+
+class TestFailedDownloadRequests(DownloadRequestTests):
+    @staticmethod
+    def _pass_time(manager: TransferManager, elapsed: float):
+        for transfer in manager.transfers:
+            transfer.last_queue_attempt -= elapsed
+
+    async def _fail(self, manager: TransferManager, exception: type[Exception] = PeerConnectionError) -> list[str]:
+        """Runs a management cycle in which all requests fail"""
+        manager._network.send_peer_messages.side_effect = exception("failed")
+        requested = await self._manage(manager)
+        manager._network.send_peer_messages.side_effect = None
+        return requested
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('state', [TransferState.QUEUED, TransferState.INCOMPLETE, TransferState.FAILED])
+    @pytest.mark.parametrize('exception', [ConnectionWriteError, PeerConnectionError])
+    async def test_requestFailed_shouldRetryAfterDelay(
+        self,
+        manager: TransferManager,
+        state: TransferState.State,
+        exception: type[Exception],
+    ):
+        (download,) = await self._add_downloads(manager, 1)
+        download.state = TransferState.init_from_state(state, download)
+        assert await self._fail(manager, exception) == ['file0.mp3']
+
+        assert download.state.VALUE == state
+        assert await self._manage(manager) == []
+
+        self._pass_time(manager, QUEUE_RETRY_MIN_DELAY + 1)
+        assert await self._manage(manager) == ['file0.mp3']
+        assert download.remotely_queued is True
+        assert download.queue_attempts == 0
+
+    @pytest.mark.asyncio
+    async def test_requestRepeatedlyFailed_shouldIncreaseDelay(self, manager: TransferManager):
+        await self._add_downloads(manager, 1)
+        await self._fail(manager)
+
+        for minutes in (1, 2, 4, 8, 16, 30, 30):
+            self._pass_time(manager, minutes * 60 - 5)
+            assert await self._fail(manager) == []
+            self._pass_time(manager, 6)
+            assert await self._fail(manager) == ['file0.mp3']
+
+        assert QUEUE_RETRY_MAX_DELAY == 30 * 60
+
+    @pytest.mark.asyncio
+    async def test_job_shouldRequestCycleIfFailed(self, manager: TransferManager):
+        await self._add_downloads(manager, 1)
+        manager._management_queue.get_nowait()
+        await self._fail(manager)
+        assert manager._management_queue.empty()
+
+        await manager._retry_downloads_job()
+        assert manager._management_queue.qsize() == 1
+
+    @pytest.mark.asyncio
+    async def test_otherRequestSucceeds_shouldRetryForSameUser(self, manager: TransferManager):
+        await self._add_downloads(manager, 1)
+        await self._add_downloads(manager, 1, username='other')
+        await self._fail(manager)
+
+        await manager.download(DEFAULT_USERNAME, 'new.mp3')
+        assert await self._manage(manager) == ['new.mp3']
+
+        assert await self._manage(manager) == ['file0.mp3']
+        assert await self._manage(manager) == []
+
+    @pytest.mark.asyncio
+    async def test_userWasOffline_shouldRetry(self, manager: TransferManager):
+        await self._add_downloads(manager, 1)
+        await self._fail(manager)
+
+        for status in (UserStatus.OFFLINE, UserStatus.ONLINE):
+            await manager._on_get_user_status(
+                GetUserStatus.Response(DEFAULT_USERNAME, status=status.value, privileged=False), Mock()
+            )
+
+        assert await self._manage(manager) == ['file0.mp3']
+
+    @pytest.mark.asyncio
+    async def test_sessionInitialized_shouldRetry(self, manager: TransferManager):
+        await self._add_downloads(manager, 1)
+        await self._fail(manager)
+
+        await manager._on_session_initialized(Mock())
+
+        assert await self._manage(manager) == ['file0.mp3']
+
+    @pytest.mark.asyncio
+    async def test_pausedAndQueued_shouldRetry(self, manager: TransferManager):
+        (download,) = await self._add_downloads(manager, 1)
+        await self._fail(manager)
+
+        await manager.pause(download)
+        await manager.queue(download)
+
+        assert await self._manage(manager) == ['file0.mp3']

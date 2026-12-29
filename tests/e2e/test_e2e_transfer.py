@@ -37,6 +37,17 @@ from unittest.mock import AsyncMock
 
 logger = logging.getLogger(__name__)
 
+UNUSED_PORT = 24010
+"""Port nothing is listening on"""
+
+
+@pytest.fixture
+def short_retry_delay(monkeypatch: pytest.MonkeyPatch):
+    """Should be requested before the fixtures creating the clients"""
+    monkeypatch.setattr('aioslsk.network.network.PEER_INDIRECT_CONNECT_TIMEOUT', 0.5)
+    monkeypatch.setattr('aioslsk.transfer.manager.QUEUE_RETRY_MIN_DELAY', 0.5)
+    monkeypatch.setattr('aioslsk.transfer.manager.RETRY_DOWNLOADS_CHECK_INTERVAL', 0.1)
+
 
 class TestE2ETransfer:
     @pytest.mark.asyncio
@@ -708,6 +719,38 @@ class TestE2ETransfer:
             await wait_for_transfer_state(download, TransferState.COMPLETE, timeout=20)
 
         assert denied
+
+    @pytest.mark.asyncio
+    async def test_transfer_uploaderUnreachable_shouldRetry(
+        self,
+        short_retry_delay: None,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+    ):
+        """The clients cannot connect to each other the first time. The download
+        should complete without any action when they can
+        """
+        await wait_until_clients_initialized(mock_server, amount=2)
+        username = client_2.settings.credentials.username
+        users = [mock_server.find_user_by_name(client.settings.credentials.username) for client in (client_1, client_2)]
+        ports = [(user.port, user.obfuscated_port) for user in users]
+        for user in users:
+            user.port, user.obfuscated_port = UNUSED_PORT, 0
+
+        item = next(item for directory in client_2.shares.shared_directories for item in directory.items)
+        download = await client_1.transfers.download(username, item.get_remote_path())
+        async with asyncio.timeout(10):
+            while not download.queue_attempts:
+                await asyncio.sleep(0.05)
+
+        assert download.state.VALUE == TransferState.QUEUED
+
+        for user, (port, obfuscated_port) in zip(users, ports, strict=True):
+            user.port, user.obfuscated_port = port, obfuscated_port
+
+        await wait_for_transfer_state(download, TransferState.COMPLETE)
+        assert download.queue_attempts == 0
 
     async def _search_and_download(self, client: SoulSeekClient) -> Transfer:
         """Client 1 performs a search and starts a download of a file"""

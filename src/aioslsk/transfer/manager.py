@@ -13,11 +13,13 @@ from typing import Optional, TYPE_CHECKING
 from ..base_manager import BaseManager
 from .cache import TransferNullCache, TransferCache
 from ..constants import (
-    DENIED_DOWNLOADS_CHECK_INTERVAL,
     DENIED_DOWNLOADS_MIN_BATCH_SIZE,
     DENIED_DOWNLOADS_RETRY_DELAY,
     MAX_TRANSFER_MGMT_INTERVAL,
     MIN_TRANSFER_MGMT_INTERVAL,
+    QUEUE_RETRY_MAX_DELAY,
+    QUEUE_RETRY_MIN_DELAY,
+    RETRY_DOWNLOADS_CHECK_INTERVAL,
     TRANSFER_REPLY_TIMEOUT,
 )
 from ..exceptions import (
@@ -113,6 +115,17 @@ def _should_be_remotely_queued(download: Transfer) -> bool:
     return download.state.VALUE in (TransferState.QUEUED, TransferState.INCOMPLETE)
 
 
+def _is_waiting_for_retry(download: Transfer) -> bool:
+    """Returns ``True`` if requesting the download failed and it should not be
+    requested again yet
+    """
+    if not download.queue_attempts:
+        return False
+
+    delay = min(QUEUE_RETRY_MIN_DELAY * 2 ** (download.queue_attempts - 1), QUEUE_RETRY_MAX_DELAY)
+    return time.monotonic() < download.last_queue_attempt + delay
+
+
 class TransferManager(BaseManager):
     """Class responsible for transfer related functionality. This class stores
     transfer objects and handles related events.
@@ -146,11 +159,11 @@ class TransferManager(BaseManager):
         )
 
         self._denied_downloads: dict[str, _DeniedDownloads] = {}
-        self._denied_downloads_task: BackgroundTask = BackgroundTask(
-            interval=DENIED_DOWNLOADS_CHECK_INTERVAL,
-            task_coro=self._denied_downloads_job,
+        self._retry_downloads_task: BackgroundTask = BackgroundTask(
+            interval=RETRY_DOWNLOADS_CHECK_INTERVAL,
+            task_coro=self._retry_downloads_job,
             preempt_wait=True,
-            name='transfer-denied-downloads-task',
+            name='transfer-retry-downloads-task',
         )
 
         self._management_queue: asyncio.Queue = asyncio.Queue(maxsize=1)
@@ -212,7 +225,7 @@ class TransferManager(BaseManager):
 
     async def start(self):
         self._management_task.start()
-        self._denied_downloads_task.start()
+        self._retry_downloads_task.start()
         await self.start_progress_reporting_task()
 
     async def stop(self) -> list[asyncio.Task]:
@@ -231,7 +244,7 @@ class TransferManager(BaseManager):
         if task := self._management_task.cancel():
             cancelled_tasks.append(task)
 
-        if task := self._denied_downloads_task.cancel():
+        if task := self._retry_downloads_task.cancel():
             cancelled_tasks.append(task)
 
         self._management_queue = asyncio.Queue()
@@ -328,6 +341,7 @@ class TransferManager(BaseManager):
         if transfer not in self.transfers:
             raise TransferNotFoundError("cannot queue transfer: transfer was not added to the manager")
 
+        transfer.reset_queue_attempts()
         has_transitioned = await transfer.state.queue()
         if not has_transitioned:
             raise InvalidStateTransition(
@@ -661,6 +675,9 @@ class TransferManager(BaseManager):
                 if transfer._remotely_queue_task is not None:
                     continue
 
+                if _is_waiting_for_retry(transfer):
+                    continue
+
                 # For downloads we try to continue with incomplete downloads,
                 # for uploads it's up to the other user
                 if _should_be_remotely_queued(transfer):
@@ -723,17 +740,29 @@ class TransferManager(BaseManager):
 
     def _reset_remotely_queued_flags(self, username: str):
         """Removes the ``remotely_queued`` flag and ``queue_denied_reason`` from
-        all downloads for the given user
+        all downloads for the given user. The downloads are requested again as
+        soon as the user is online
         """
         self._denied_downloads.pop(username, None)
+        self._reset_queue_attempts(username)
         for transfer in self._transfers:
             if transfer.direction == TransferDirection.DOWNLOAD:
                 if transfer.username == username:
                     transfer.remotely_queued = False
                     transfer.queue_denied_reason = None
 
-    async def _denied_downloads_job(self):
-        if self._denied_downloads:
+    def _reset_queue_attempts(self, username: Optional[str] = None):
+        """Allows downloads for which the request failed to be requested again
+        without waiting
+
+        :param username: only reset the downloads for the given user
+        """
+        for download in self.get_downloads():
+            if username is None or download.username == username:
+                download.reset_queue_attempts()
+
+    async def _retry_downloads_job(self):
+        if self._denied_downloads or any(download.queue_attempts for download in self.get_downloads()):
             self.request_management_cycle(_RequestFlag.TRANSFER_CHANGE)
 
     def _get_accepted_downloads(self, username: str) -> list[Transfer]:
@@ -794,7 +823,8 @@ class TransferManager(BaseManager):
 
     async def _queue_remotely(self, transfer: Transfer):
         """Remotely queue the given transfer. If the message was successfully
-        delivered the ``remotely_queued`` flag will be set for the transfer
+        delivered the ``remotely_queued`` flag will be set for the transfer,
+        otherwise it is requested again after a delay
         """
         logger.debug("attempting to queue transfer remotely : %s", transfer)
         try:
@@ -803,15 +833,12 @@ class TransferManager(BaseManager):
         except (ConnectionWriteError, PeerConnectionError) as exc:
             logger.debug("failed to queue transfer remotely : %s : %r", transfer, exc)
             transfer.increase_queue_attempts()
-            # The peer could already have denied the download, changing the state
-            # would cause it to be requested again
-            if transfer.queue_denied_reason is None:
-                await transfer.state.queue()
 
         else:
             # The peer could already have denied the download
             transfer.remotely_queued = transfer.queue_denied_reason is None
-            transfer.reset_queue_attempts()
+            # The user can be reached, no need to wait for the other downloads
+            self._reset_queue_attempts(transfer.username)
             self.request_management_cycle(_RequestFlag.TRANSFER_CHANGE)
 
     async def request_place_in_queue(self, transfer: Transfer) -> Optional[int]:
@@ -1367,6 +1394,8 @@ class TransferManager(BaseManager):
                 await connection.disconnect(CloseReason.REQUESTED)
 
     async def _on_session_initialized(self, event: SessionInitializedEvent):
+        # Requests could have failed because there was no server connection
+        self._reset_queue_attempts()
         self.request_management_cycle(_RequestFlag.TRANSFER_CHANGE)
 
     @on_message(PeerTransferRequest.Request)

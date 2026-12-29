@@ -63,8 +63,16 @@ POTENTIAL_PARENTS_CACHE_SIZE: int = 20
 DEFAULT_COMMAND_TIMEOUT: float = 10
 MIN_TRANSFER_MGMT_INTERVAL: float = 0.05
 MAX_TRANSFER_MGMT_INTERVAL: float = 0.25
-DENIED_DOWNLOADS_CHECK_INTERVAL: float = 30
-"""Interval at which to check if denied downloads can be requested again"""
+RETRY_DOWNLOADS_CHECK_INTERVAL: float = 30
+"""Interval at which to check if downloads that were denied or for which the
+request failed can be requested again
+"""
+QUEUE_RETRY_MIN_DELAY: float = 60
+"""Time before a download is requested again after the request failed. Doubles
+for each following attempt
+"""
+QUEUE_RETRY_MAX_DELAY: float = 30 * 60
+"""Maximum time before a download is requested again after the request failed"""
 DENIED_DOWNLOADS_RETRY_DELAY: float = 10 * 60
 """Minimum time before denied downloads are requested again from a user that is
 not uploading anything to us

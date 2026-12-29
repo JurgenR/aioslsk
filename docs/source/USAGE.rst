@@ -398,6 +398,12 @@ automatically requested again when:
 
 The reason is also part of the progress snapshots of the :class:`.TransferProgressEvent`.
 
+When a download cannot be requested because connecting to the uploader failed it keeps its state and
+is requested again after 1 minute. This delay doubles after each failed attempt, up to 30 minutes.
+The download is requested without waiting when the uploader comes back online, after logging in
+again, when another download is successfully requested from the uploader or when calling
+:meth:`.TransferManager.queue` on a paused, incomplete or failed download
+
 This table gives a list of possible reasons why a transfer was aborted:
 
 +-----------------+-------------------------------------------------------+
