@@ -169,6 +169,14 @@ class PeerFuture(asyncio.Future, Generic[PeerConnectionT]):
 
 
 @dataclass
+class PeerConnectionAttempt:
+    """Attempt to connect to a peer, shared by everyone needing the connection"""
+
+    task: asyncio.Task[PeerConnection]
+    waiters: int = 0
+
+
+@dataclass
 class WatchdogContext:
     last_state: ConnectionState
 
@@ -202,6 +210,9 @@ class Network:
 
         # Operational
         self._create_peer_connection_tasks: list[asyncio.Task] = []
+        self._peer_connection_attempts: dict[tuple[str, str], PeerConnectionAttempt] = {}
+        # Tasks making a direct connection and the task that is waiting for it
+        self._direct_connection_parents: dict[asyncio.Task, Optional[asyncio.Task]] = {}
         self._log_connections_task: BackgroundTask = BackgroundTask(
             interval=10, task_coro=self._log_connections_job, preempt_wait=True, name='log-connections-task'
         )
@@ -594,6 +605,8 @@ class Network:
             self._make_direct_connection(ticket, username, typ, ip=ip, port=port, obfuscate=obfuscate),
             name=f"direct-connect-{username}-{typ}-{ticket}",
         )
+        self._direct_connection_parents[direct_task] = asyncio.current_task()
+        direct_task.add_done_callback(self._direct_connection_parents.pop)
         indirect_task = asyncio.create_task(
             self._make_indirect_connection(ticket, username, typ), name=f"indirect-connect-{username}-{typ}-{ticket}"
         )
@@ -681,15 +694,56 @@ class Network:
         to re-use an existing connection, otherwise it will create a new
         connection
 
+        Only one attempt to create a connection is made at the same time, other
+        calls wait for the result of that attempt. Some clients only keep a
+        single connection: they ignore additional connection requests or close
+        the previous connection, losing the messages sent over it
+
         :param username: username of the peer to connect to
         :param typ: Type of connection to create or reuse
         :return: A :class:`.PeerConnection` instance
+        :raise PeerConnectionError: when establishing a peer connection has
+            failed
         """
         connections = self.get_active_peer_connections(username, typ)
         if connections:
             return connections[0]
 
-        return await self.create_peer_connection(username, typ)
+        key = (username, typ)
+        attempt = self._peer_connection_attempts.get(key)
+        if attempt is None:
+            attempt = PeerConnectionAttempt(
+                asyncio.create_task(self.create_peer_connection(username, typ), name=f"connect-{username}-{typ}")
+            )
+            self._peer_connection_attempts[key] = attempt
+            attempt.task.add_done_callback(lambda _: self._remove_peer_connection_attempt(key, attempt))
+
+        attempt.waiters += 1
+        try:
+            # Does not cancel the task when cancelled, others could be waiting
+            await asyncio.wait([attempt.task])
+
+        except asyncio.CancelledError:
+            if attempt.waiters == 1:
+                # Remove it first, a new call should not wait for this attempt
+                self._remove_peer_connection_attempt(key, attempt)
+                attempt.task.cancel()
+                await asyncio.gather(attempt.task, return_exceptions=True)
+
+            raise
+
+        finally:
+            attempt.waiters -= 1
+
+        if attempt.task.cancelled():
+            # The attempt was cancelled, not the call to this method
+            raise PeerConnectionError(f"connection attempt was cancelled ({username=}, {typ=})")
+
+        return attempt.task.result()
+
+    def _remove_peer_connection_attempt(self, key: tuple[str, str], attempt: PeerConnectionAttempt):
+        if self._peer_connection_attempts.get(key) is attempt:
+            del self._peer_connection_attempts[key]
 
     def _remove_response_future(self, expected_response: ExpectedResponse):
         if expected_response in self._expected_response_futures:
@@ -1256,13 +1310,22 @@ class Network:
             self._create_peer_connection_tasks.remove(task)
 
     def _cancel_all_tasks(self) -> list[asyncio.Task]:
-        """Cancels all tasks except for the current task: an event listener that
-        is called from a connection task could be disconnecting the network
+        """Cancels all tasks except for the current task and the task waiting for
+        it: an event listener that is called from a connection task could be
+        disconnecting the network
 
         :return: list of connection tasks that were cancelled
         """
         current_task = asyncio.current_task()
-        connection_tasks = [task for task in self._create_peer_connection_tasks if task is not current_task]
+        excluded_tasks = {current_task}
+        if current_task in self._direct_connection_parents:
+            excluded_tasks.add(self._direct_connection_parents[current_task])
+
+        all_tasks = [
+            *self._create_peer_connection_tasks,
+            *(attempt.task for attempt in self._peer_connection_attempts.values()),
+        ]
+        connection_tasks = [task for task in all_tasks if task not in excluded_tasks]
         for task in connection_tasks:
             task.cancel()
 
