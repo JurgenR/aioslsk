@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from typing import Optional
 
 from aioslsk.events import EventBus, PeerInitializedEvent
-from aioslsk.exceptions import ConnectionFailedError, ListeningConnectionFailedError
+from aioslsk.exceptions import ConnectionFailedError, ListeningConnectionFailedError, PeerConnectionError
 from aioslsk.network.connection import CloseReason, PeerConnection, PeerConnectionState, PeerConnectionType
 from aioslsk.network.network import ListeningConnectionErrorMode, Network, PeerFuture
 from aioslsk.protocol.messages import CannotConnect, ConnectToPeer, PeerPierceFirewall
@@ -347,3 +347,109 @@ class TestNetworkManager:
         await network.on_peer_accepted(connection)
 
         connection.disconnect.assert_awaited_once_with(CloseReason.REQUESTED)
+
+    def _create_network_with_attempts(self) -> tuple[Network, list[asyncio.Future]]:
+        """Creates a network for which the connection attempts are completed by
+        the test
+
+        :return: network and a list to which a future is added for each attempt
+        """
+        network = self._create_network()
+        attempts: list[asyncio.Future] = []
+
+        async def create_peer_connection(username: str, typ: str):
+            attempts.append(asyncio.get_running_loop().create_future())
+            return await attempts[-1]
+
+        network.create_peer_connection = create_peer_connection
+        return network, attempts
+
+    async def _get_connections(self, network: Network, *usernames: str) -> list[asyncio.Task]:
+        """Starts getting a connection for each username at the same time"""
+        tasks = [asyncio.create_task(network.get_peer_connection(username)) for username in usernames]
+        await asyncio.sleep(0.01)
+        return tasks
+
+    @pytest.mark.asyncio
+    async def test_getPeerConnection_sameUser_shouldShareAttempt(self):
+        network, attempts = self._create_network_with_attempts()
+        tasks = await self._get_connections(network, 'user1', 'user1', 'user1')
+        assert len(attempts) == 1
+
+        connection = Mock()
+        attempts[0].set_result(connection)
+
+        assert await asyncio.gather(*tasks) == [connection] * 3
+        assert network._peer_connection_attempts == {}
+
+    @pytest.mark.asyncio
+    async def test_getPeerConnection_otherUser_shouldNotShareAttempt(self):
+        network, attempts = self._create_network_with_attempts()
+        tasks = await self._get_connections(network, 'user1', 'user2')
+        assert len(attempts) == 2
+
+        connections = [Mock(), Mock()]
+        for attempt, connection in zip(attempts, connections, strict=True):
+            attempt.set_result(connection)
+
+        assert await asyncio.gather(*tasks) == connections
+
+    @pytest.mark.asyncio
+    async def test_getPeerConnection_attemptFailed_shouldRaiseForAll(self):
+        network, attempts = self._create_network_with_attempts()
+        tasks = await self._get_connections(network, 'user1', 'user1')
+        assert len(attempts) == 1
+        attempts[0].set_exception(PeerConnectionError())
+
+        for task in tasks:
+            with pytest.raises(PeerConnectionError):
+                await task
+
+        # The next call should make a new attempt
+        (task,) = await self._get_connections(network, 'user1')
+        assert len(attempts) == 2
+        attempts[1].set_result(connection := Mock())
+        assert await task is connection
+
+    @pytest.mark.asyncio
+    async def test_getPeerConnection_cancelOne_shouldNotCancelAttempt(self):
+        network, attempts = self._create_network_with_attempts()
+        # Cancel the call that started the attempt
+        cancelled_task, task = await self._get_connections(network, 'user1', 'user1')
+        assert len(attempts) == 1
+        cancelled_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled_task
+
+        attempts[0].set_result(connection := Mock())
+        assert await task is connection
+
+    @pytest.mark.asyncio
+    async def test_getPeerConnection_cancelAll_shouldCancelAttempt(self):
+        network, attempts = self._create_network_with_attempts()
+        tasks = await self._get_connections(network, 'user1', 'user1')
+        assert len(attempts) == 1
+        for task in tasks:
+            task.cancel()
+
+        # Called before the cancelled attempt has finished
+        new_task = asyncio.create_task(network.get_peer_connection('user1'))
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        assert all(isinstance(result, asyncio.CancelledError) for result in results)
+
+        await asyncio.sleep(0.01)
+        attempts[-1].set_result(connection := Mock())
+        assert await new_task is connection
+        assert network._peer_connection_attempts == {}
+
+    @pytest.mark.asyncio
+    async def test_getPeerConnection_cancelLast_shouldCancelAttempt(self):
+        network, attempts = self._create_network_with_attempts()
+        (task,) = await self._get_connections(network, 'user1')
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert attempts[0].cancelled()
+        assert network._peer_connection_attempts == {}

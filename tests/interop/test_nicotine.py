@@ -305,7 +305,6 @@ class TestNicotine:
 
         await wait_for_transfer_state(transfer, TransferState.FAILED, reason=FailReason.FILE_NOT_SHARED)
 
-    @pytest.mark.skip(reason="a connection is made for each download, Nicotine+ only keeps one per user")
     @pytest.mark.asyncio
     async def test_download_multiple(
         self,
