@@ -46,7 +46,7 @@ from aioslsk.protocol.messages import (
     DeprecatedPeerPlaceInQueueReply,
     DistributedDirectMessage,
     DistributedDeliveryReport,
-    DistributedInit,
+    DistributedBroadcast,
     RoomRemoved,
     AcceptChildren,
     AddInterest,
@@ -3364,9 +3364,9 @@ class TestDistributedServerSearchRequest:
         assert DistributedServerSearchRequest.Request.deserialize(0, data) == message
 
 
-class TestDistributedInit:
-    def test_DistributedInit_Request_serialize(self):
-        message = DistributedInit.Request(
+class TestDistributedBroadcast:
+    def test_DistributedBroadcast_Request_serialize(self):
+        message = DistributedBroadcast.Request(
             path=[DistributedPathEntry(ip='1.2.3.4', port=5534, accept_children=True)],
             code=49,
             accept_children=False,
@@ -3376,8 +3376,8 @@ class TestDistributedInit:
         data = bytes.fromhex('190000000101000000040302019e1500000131000000009f1500000102')
         assert message.serialize() == data
 
-    def test_DistributedInit_Request_deserialize(self):
-        message = DistributedInit.Request(
+    def test_DistributedBroadcast_Request_deserialize(self):
+        message = DistributedBroadcast.Request(
             path=[DistributedPathEntry(ip='1.2.3.4', port=5534, accept_children=True)],
             code=49,
             accept_children=False,
@@ -3387,13 +3387,13 @@ class TestDistributedInit:
         data = bytes.fromhex('190000000101000000040302019e1500000131000000009f1500000102')
         assert DistributedMessage.deserialize_request(data) == message
 
-    def test_DistributedInit_Request_withoutPayload_serialize(self):
-        message = DistributedInit.Request(path=[], code=0, accept_children=True, port=5534)
+    def test_DistributedBroadcast_Request_withoutPayload_serialize(self):
+        message = DistributedBroadcast.Request(path=[], code=0, accept_children=True, port=5534)
         data = bytes.fromhex('0e000000010000000000000000019e150000')
         assert message.serialize() == data
 
-    def test_DistributedInit_Request_withoutPayload_deserialize(self):
-        message = DistributedInit.Request(path=[], code=0, accept_children=True, port=5534)
+    def test_DistributedBroadcast_Request_withoutPayload_deserialize(self):
+        message = DistributedBroadcast.Request(path=[], code=0, accept_children=True, port=5534)
         data = bytes.fromhex('0e000000010000000000000000019e150000')
         assert DistributedMessage.deserialize_request(data) == message
 

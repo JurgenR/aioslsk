@@ -1321,9 +1321,8 @@ class Unknown80(ServerMessage):
 
     After an interval determined by :ref:`DistributedDistributeInterval` the
     client would send another message over this connection which is described
-    in :ref:`DistributedInit`. There's many unknowns in this message and even
-    the types are unknown as many values were just 0, only known value is the
-    last value which is the second listening port these clients used
+    in :ref:`DistributedBroadcast`. This message had an empty ``path`` and
+    ``payload``, the ``port`` was the second listening port these clients used
 
     :status: DEPRECATED, DEFUNCT
     """
@@ -2911,7 +2910,7 @@ class DistributedPing(DistributedMessage):
         MESSAGE_ID = uint8(0x00)
 
 
-class DistributedInit(DistributedMessage):
+class DistributedBroadcast(DistributedMessage):
     """Broadcasts a message through the distributed network, only used by client
     versions 136 to 139. The message is passed on to the parent and children,
     except to the user it was received from
@@ -2939,8 +2938,8 @@ class DistributedInit(DistributedMessage):
 class DistributedDirectMessage(DistributedMessage):
     """Sends a message to a specific user through the distributed network, only
     used by client versions 136 to 139. The parameters are the same as for
-    :ref:`DistributedInit` except for ``destination_ip``. This is the user that
-    should receive the message or 0.0.0.0 if it arrived
+    :ref:`DistributedBroadcast` except for ``destination_ip``. This is the user
+    that should receive the message or 0.0.0.0 if it arrived
 
     The only known ``code`` is 9, ``payload`` then contains a compressed search
     result similar to :ref:`PeerSearchReply`
