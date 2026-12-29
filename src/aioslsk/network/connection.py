@@ -19,6 +19,9 @@ from ..constants import (
     PEER_CONNECT_TIMEOUT,
     PEER_READ_TIMEOUT,
     SERVER_CONNECT_TIMEOUT,
+    SERVER_KEEPALIVE_COUNT,
+    SERVER_KEEPALIVE_IDLE,
+    SERVER_KEEPALIVE_INTERVAL,
     TRANSFER_TIMEOUT,
 )
 from ..exceptions import (
@@ -614,7 +617,8 @@ class DataConnection(Connection, abc.ABC):
 
 class ServerConnection(DataConnection):
     """Connection to the server. Reading from the server never times out as the
-    server does not need to send anything, not even in response to a ping
+    server does not need to send anything, not even in response to a ping. TCP
+    keepalive is used to detect that the connection is broken
     """
 
     def __init__(
@@ -629,6 +633,40 @@ class ServerConnection(DataConnection):
 
     async def connect(self, timeout: float = SERVER_CONNECT_TIMEOUT):
         await super().connect(timeout=timeout)
+        self._enable_keepalive()
+
+    def _enable_keepalive(self):
+        """Lets the operating system check whether the connection is still
+        alive. The connection is closed with an error if it is not
+        """
+        if not self._writer:
+            return
+
+        sock = self._writer.get_extra_info('socket')
+        options = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)]
+        # Not all options exist on each platform
+        for name, value in (
+            ('TCP_KEEPIDLE', SERVER_KEEPALIVE_IDLE),
+            # Name of TCP_KEEPIDLE on macOS
+            ('TCP_KEEPALIVE', SERVER_KEEPALIVE_IDLE),
+            ('TCP_KEEPINTVL', SERVER_KEEPALIVE_INTERVAL),
+            ('TCP_KEEPCNT', SERVER_KEEPALIVE_COUNT),
+            # No checks are sent while waiting for sent data to be acknowledged,
+            # this is the maximum time to wait for that (in milliseconds)
+            (
+                'TCP_USER_TIMEOUT',
+                (SERVER_KEEPALIVE_IDLE + SERVER_KEEPALIVE_INTERVAL * SERVER_KEEPALIVE_COUNT) * 1000,
+            ),
+        ):
+            if hasattr(socket, name):
+                options.append((socket.IPPROTO_TCP, getattr(socket, name), value))
+
+        for option in options:
+            try:
+                sock.setsockopt(*option)
+
+            except OSError as exc:
+                adapter.warning("failed to set keepalive option %r : %r", option, exc, extra=self.__dict__)
 
     def deserialize_message(self, message_data: bytes) -> MessageDataclass:
         return ServerMessage.deserialize_response(message_data)

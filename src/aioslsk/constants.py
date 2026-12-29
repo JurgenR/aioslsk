@@ -20,6 +20,12 @@ TRANSFER_REPLY_TIMEOUT = 30
 SERVER_CONNECT_TIMEOUT: float = 30
 SERVER_LOGIN_TIMEOUT: float = 30
 SERVER_PING_INTERVAL: float = 5 * 60
+SERVER_KEEPALIVE_IDLE: int = 10
+"""Seconds without traffic before checking if the connection is still alive"""
+SERVER_KEEPALIVE_INTERVAL: int = 2
+"""Seconds between checks if the previous check was not answered"""
+SERVER_KEEPALIVE_COUNT: int = 10
+"""Amount of unanswered checks after which the connection is seen as broken"""
 DISCONNECT_TIMEOUT: float = 5
 MAX_MESSAGE_SIZE: int = 448 * 1024 * 1024
 """Maximum size of a received message in bytes. This needs to be large enough

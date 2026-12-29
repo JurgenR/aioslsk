@@ -1,4 +1,10 @@
-from aioslsk.constants import MAX_MESSAGE_SIZE, MAX_SMALL_MESSAGE_SIZE
+from aioslsk.constants import (
+    MAX_MESSAGE_SIZE,
+    MAX_SMALL_MESSAGE_SIZE,
+    SERVER_KEEPALIVE_COUNT,
+    SERVER_KEEPALIVE_IDLE,
+    SERVER_KEEPALIVE_INTERVAL,
+)
 from aioslsk.exceptions import (
     ConnectionFailedError,
     ConnectionReadError,
@@ -28,7 +34,17 @@ from aioslsk.network.connection import (
 )
 from aioslsk.network.network import Network
 
-from asyncio import IncompleteReadError, StreamReader, TimeoutError, create_task, get_running_loop, sleep, timeout
+from asyncio import (
+    IncompleteReadError,
+    StreamReader,
+    TimeoutError,
+    create_task,
+    get_running_loop,
+    sleep,
+    start_server,
+    timeout,
+)
+import socket
 import pytest
 from unittest.mock import AsyncMock, call, Mock, patch
 
@@ -429,6 +445,27 @@ class TestDataConnection:
 
 
 class TestServerConnection:
+    @pytest.mark.asyncio
+    async def test_connect_shouldEnableKeepalive(self, network: Network):
+        server = await start_server(lambda reader, writer: writer.close(), '127.0.0.1', 0)
+        connection = ServerConnection('127.0.0.1', server.sockets[0].getsockname()[1], network)
+
+        async with server:
+            await connection.connect()
+            assert connection._writer is not None
+            sock = connection._writer.get_extra_info('socket')
+
+            assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE) != 0
+            for name, value in (
+                ('TCP_KEEPIDLE', SERVER_KEEPALIVE_IDLE),
+                ('TCP_KEEPINTVL', SERVER_KEEPALIVE_INTERVAL),
+                ('TCP_KEEPCNT', SERVER_KEEPALIVE_COUNT),
+            ):
+                if hasattr(socket, name):
+                    assert sock.getsockopt(socket.IPPROTO_TCP, getattr(socket, name)) == value
+
+            await connection.disconnect()
+
     @pytest.mark.asyncio
     async def test_receiveMessage_shouldNotHaveTimeout(self, network: Network):
         message = LeaveRoom.Response('room').serialize()
