@@ -2,6 +2,7 @@ import logging
 
 from aioslsk.protocol.primitives import (
     calc_md5,
+    MessageDataclass,
     DirectoryData,
     FileData,
     Attribute,
@@ -222,6 +223,27 @@ class TestMessageDeserializers:
         data = bytes.fromhex('050000000405000000')
         message = DistributedMessage.deserialize_request(data)
         assert isinstance(message, DistributedBranchLevel.Request)
+
+    @pytest.mark.parametrize(
+        'message',
+        [
+            PeerSharesReply.Request(directories=[]),
+            PeerSearchReply.Request('user0', 1, [], True, 1, 1),
+            PeerDirectoryContentsReply.Request(1, 'directory', []),
+        ],
+    )
+    def test_whenDeserializePeerRequest_decompressedTooLarge_shouldRaise(
+        self, message: MessageDataclass, monkeypatch: pytest.MonkeyPatch
+    ):
+        data = message.serialize()
+        size = len(message.serialize(compress=False)) - 8
+
+        monkeypatch.setattr('aioslsk.protocol.primitives.MAX_DECOMPRESSED_SIZE', size)
+        assert PeerMessage.deserialize_request(data).serialize() == data
+
+        monkeypatch.setattr('aioslsk.protocol.primitives.MAX_DECOMPRESSED_SIZE', size - 1)
+        with pytest.raises(ValueError):
+            PeerMessage.deserialize_request(data)
 
     def test_whenDeserializeServerRequest_unknownMessageId_shouldRaise(self):
         data = bytes.fromhex('04000000ff000000')

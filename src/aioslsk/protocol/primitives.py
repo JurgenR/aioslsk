@@ -47,6 +47,8 @@ from typing import (
 )
 import zlib
 
+from ..constants import MAX_DECOMPRESSED_SIZE, MAX_LOGGED_DATA_SIZE
+
 logger = logging.getLogger(__name__)
 
 
@@ -419,6 +421,26 @@ class ProtocolDataclass:
         return value
 
 
+def decompress_data(data: bytes | memoryview, max_size: int) -> bytes:
+    """Decompresses ``data`` without using more memory than needed to determine
+    that the result is larger than ``max_size``
+
+    :param max_size: maximum size of the decompressed data in bytes
+    :raise ValueError: if the decompressed data is larger than ``max_size``
+    :raise zlib.error: if the data is invalid or incomplete
+    """
+    decompressor = zlib.decompressobj()
+    decompressed = decompressor.decompress(data, max_size + 1)
+
+    if len(decompressed) > max_size:
+        raise ValueError(f"decompressed data is larger than the maximum of {max_size} bytes")
+
+    if not decompressor.eof:
+        raise zlib.error("incomplete or truncated data")
+
+    return decompressed
+
+
 class MessageDataclass(ProtocolDataclass):
     """Message data class for which protocol messages should inherit from. This
     takes all behaviour from the :class:`.ProtocolDataclass` class but adds:
@@ -471,7 +493,8 @@ class MessageDataclass(ProtocolDataclass):
 
         :param decompress: use gzip decompression on the message contents
         :raise ValueError: if the message_id found the data does not match the
-            ``MESSAGE_ID`` defined in the current class
+            ``MESSAGE_ID`` defined in the current class or if the decompressed
+            contents are larger than ``MAX_DECOMPRESSED_SIZE``
         :return: an object of the current class
         """
         # Parse length and header
@@ -482,13 +505,13 @@ class MessageDataclass(ProtocolDataclass):
 
         # Parametered super call due to issue: https://github.com/python/cpython/issues/90562
         if decompress:
-            message = zlib.decompress(message[pos:])
+            message = decompress_data(memoryview(message)[pos:], MAX_DECOMPRESSED_SIZE)
             pos, obj = super(MessageDataclass, cls).deserialize(0, message)
         else:
             pos, obj = super(MessageDataclass, cls).deserialize(pos, message)
 
         if pos < len(message):  # check if there's any unparsed bytes left
-            logger.warning("message has %d unparsed bytes : %r", len(message[pos:]), message)
+            logger.warning("message has %d unparsed bytes : %r", len(message) - pos, message[:MAX_LOGGED_DATA_SIZE])
 
         return obj
 

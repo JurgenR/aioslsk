@@ -13,6 +13,9 @@ import sys
 from ..constants import (
     DEFAULT_READ_TIMEOUT,
     DISCONNECT_TIMEOUT,
+    MAX_LOGGED_DATA_SIZE,
+    MAX_MESSAGE_SIZE,
+    MAX_SMALL_MESSAGE_SIZE,
     PEER_CONNECT_TIMEOUT,
     PEER_READ_TIMEOUT,
     SERVER_CONNECT_TIMEOUT,
@@ -318,7 +321,11 @@ class DataConnection(Connection, abc.ABC):
                 adapter.warning("read error", extra=self.__dict__)
 
             except MessageDeserializationError as exc:
-                adapter.warning("failed to deserialize message : %s", exc.proto_message, extra=self.__dict__)
+                adapter.warning(
+                    "failed to deserialize message : %s",
+                    exc.proto_message[:MAX_LOGGED_DATA_SIZE],
+                    extra=self.__dict__,
+                )
 
             else:
                 if not message:
@@ -357,7 +364,8 @@ class DataConnection(Connection, abc.ABC):
             if exc.partial:
                 await self.disconnect(CloseReason.READ_ERROR)
                 raise ConnectionReadError(
-                    f"{self.hostname}:{self.port} : incomplete read on connection : {exc.partial!r}"
+                    f"{self.hostname}:{self.port} : incomplete read on connection : "
+                    f"{exc.partial[:MAX_LOGGED_DATA_SIZE]!r}"
                 ) from exc
             else:
                 await self.disconnect(CloseReason.EOF)
@@ -378,6 +386,12 @@ class DataConnection(Connection, abc.ABC):
             else:
                 return data
 
+    def _get_max_message_size(self) -> int:
+        """Returns the maximum size of the messages that can be received in the
+        current state of the connection
+        """
+        return MAX_MESSAGE_SIZE
+
     async def _read_message(self) -> bytes:
         if not self._reader:
             raise ConnectionReadError(f"{self.hostname}:{self.port} : cannot read message, connection is not open")
@@ -388,6 +402,16 @@ class DataConnection(Connection, abc.ABC):
 
         message_len_buf = obfuscation.decode(header) if self.obfuscated else header
         _, message_len = uint32.deserialize(0, message_len_buf)
+
+        max_message_size = self._get_max_message_size()
+        if message_len > max_message_size:
+            adapter.warning(
+                "message of %d bytes is larger than the maximum of %d bytes",
+                message_len,
+                max_message_size,
+                extra=self.__dict__,
+            )
+            raise ConnectionReadError(f"{self.hostname}:{self.port} : message is too large")
 
         message = await self._reader.readexactly(message_len)
 
@@ -614,6 +638,15 @@ class PeerConnection(DataConnection):
 
     async def connect(self, timeout: float = PEER_CONNECT_TIMEOUT):
         await super().connect(timeout=timeout)
+
+    def _get_max_message_size(self) -> int:
+        if (
+            self.connection_state == PeerConnectionState.AWAITING_INIT
+            or self.connection_type == PeerConnectionType.DISTRIBUTED
+        ):
+            return MAX_SMALL_MESSAGE_SIZE
+
+        return super()._get_max_message_size()
 
     def set_connection_state(self, state: PeerConnectionState):
         """Sets the current connection state.
