@@ -269,7 +269,9 @@ class TestDataConnection:
 
             deadline = connection._read_timeout_object.when()
             assert deadline is not None
-            assert 0 < deadline - get_running_loop().time() <= 60
+            # Do not subtract, the result can be slightly larger due to rounding
+            now = get_running_loop().time()
+            assert now < deadline <= now + 60
 
     @pytest.mark.asyncio
     async def test_extendReadTimeout_shouldNotShorten(self, network: Network):
