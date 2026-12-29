@@ -22,6 +22,22 @@ SERVER_LOGIN_TIMEOUT: float = 30
 SERVER_PING_INTERVAL: float = 5 * 60
 SERVER_READ_TIMEOUT: float = SERVER_PING_INTERVAL * 2
 DISCONNECT_TIMEOUT: float = 5
+MAX_MESSAGE_SIZE: int = 448 * 1024 * 1024
+"""Maximum size of a received message in bytes. This needs to be large enough
+for users sharing a lot of files
+"""
+MAX_SMALL_MESSAGE_SIZE: int = 16 * 1024
+"""Maximum size in bytes of messages received during peer initialization and on
+distributed connections
+"""
+MAX_DECOMPRESSED_SIZE: int = 16 * 1024 * 1024
+"""Maximum size in bytes of the decompressed contents of a message"""
+MAX_DECOMPRESSED_SHARES_SIZE: int = 1024 * 1024 * 1024
+"""Maximum size in bytes of the decompressed contents of a message containing
+all shares of a user
+"""
+MAX_LOGGED_DATA_SIZE: int = 100
+"""Maximum amount of bytes of a message to include in logs and errors"""
 PATH_SEPERATOR_PATTERN = re.compile(r"[\\/]+")
 """Pattern for splitting/normalizing remote paths"""
 UPNP_DEFAULT_CHECK_INTERVAL: int = 600

@@ -1,10 +1,12 @@
 from dataclasses import dataclass, field
 import logging
 from typing import ClassVar
+import zlib
 import pytest
 
 from aioslsk.protocol.primitives import (
     decode_string,
+    decompress_data,
     Attribute,
     AttributeKey,
     FileData,
@@ -83,6 +85,26 @@ class TestMessageDataclass:
         data = bytes.fromhex('04000000010000000100000030')
         with pytest.raises(Exception):
             FieldWithoutType.deserialize(0, data)
+
+
+class TestDecompressData:
+    @pytest.mark.parametrize('size', [0, 1, 99, 100])
+    def test_whenWithinMaximum_shouldDecompress(self, size: int):
+        data = bytes(size)
+        assert decompress_data(zlib.compress(data), 100) == data
+
+    @pytest.mark.parametrize('size', [101, 1024 * 1024])
+    def test_whenLargerThanMaximum_shouldRaise(self, size: int):
+        with pytest.raises(ValueError):
+            decompress_data(zlib.compress(bytes(size)), 100)
+
+    def test_whenIncomplete_shouldRaise(self):
+        with pytest.raises(zlib.error):
+            decompress_data(zlib.compress(b'test')[:-1], 100)
+
+    def test_whenInvalid_shouldRaise(self):
+        with pytest.raises(zlib.error):
+            decompress_data(b'test', 100)
 
 
 class TestFileData:

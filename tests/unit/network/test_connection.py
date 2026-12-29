@@ -1,3 +1,4 @@
+from aioslsk.constants import MAX_MESSAGE_SIZE, MAX_SMALL_MESSAGE_SIZE
 from aioslsk.exceptions import (
     ConnectionFailedError,
     ConnectionReadError,
@@ -428,6 +429,49 @@ class TestPeerConnection:
 
         with pytest.raises(MessageDeserializationError):
             conn.decode_message_data(data[1:])
+
+    @pytest.mark.parametrize('obfuscated', [False, True])
+    @pytest.mark.parametrize(
+        "peer_state,peer_type,max_size",
+        [
+            (PeerConnectionState.AWAITING_INIT, PeerConnectionType.PEER, MAX_SMALL_MESSAGE_SIZE),
+            (PeerConnectionState.ESTABLISHED, PeerConnectionType.DISTRIBUTED, MAX_SMALL_MESSAGE_SIZE),
+            (PeerConnectionState.ESTABLISHED, PeerConnectionType.PEER, MAX_MESSAGE_SIZE),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_receiveMessage_maxSize(
+        self,
+        network: Network,
+        peer_state: PeerConnectionState,
+        peer_type: PeerConnectionType,
+        max_size: int,
+        obfuscated: bool,
+    ):
+        def create_header(size: int) -> bytes:
+            header = size.to_bytes(4, 'little')
+            return encode(header) if obfuscated else header
+
+        conn = self._create_connection(network)
+        conn.connection_state = peer_state
+        conn.connection_type = peer_type
+        conn.obfuscated = obfuscated
+        conn.disconnect = AsyncMock()
+        conn._reader = Mock()
+
+        # Exactly the maximum size is allowed
+        header = create_header(max_size)
+        conn._reader.readexactly = AsyncMock(side_effect=(header, b'content'))
+        assert await conn.receive_message() == header + b'content'
+        conn.disconnect.assert_not_awaited()
+
+        # The contents should not be read if the message is too large
+        conn._reader.readexactly = AsyncMock(side_effect=(create_header(max_size + 1), b'content'))
+        with pytest.raises(ConnectionReadError):
+            await conn.receive_message()
+
+        conn._reader.readexactly.assert_awaited_once()
+        conn.disconnect.assert_awaited_once_with(CloseReason.READ_ERROR)
 
     def test_encodeMessageData_nonObfuscated_shouldReturnBytes(
         self,

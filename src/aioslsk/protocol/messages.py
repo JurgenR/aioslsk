@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 import logging
 from typing import Optional
 
+from ..constants import MAX_DECOMPRESSED_SHARES_SIZE
 from ..exceptions import UnknownMessageError
 from .primitives import (
     boolean,
@@ -2443,6 +2444,7 @@ class PeerSharesReply(PeerMessage):
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x05)
+        MAX_DECOMPRESSED_SIZE = MAX_DECOMPRESSED_SHARES_SIZE
         directories: list[DirectoryData] = field(metadata={'type': array, 'subtype': DirectoryData})
         attribute_translation_table: list[AttributeTranslationTableEntry] = field(
             default_factory=list, metadata={'type': array, 'subtype': AttributeTranslationTableEntry, 'optional': True}
