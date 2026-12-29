@@ -450,7 +450,6 @@ class MessageDataclass(ProtocolDataclass):
     """
 
     MESSAGE_ID: ClassVar[uint8 | uint32] = uint32(0x00)
-    MAX_DECOMPRESSED_SIZE: ClassVar[int] = MAX_DECOMPRESSED_SIZE
 
     def serialize(self, compress: bool = False) -> bytes:
         """Serializes the current `MessageDataClass` object and prepends the
@@ -506,7 +505,7 @@ class MessageDataclass(ProtocolDataclass):
 
         # Parametered super call due to issue: https://github.com/python/cpython/issues/90562
         if decompress:
-            message = decompress_data(memoryview(message)[pos:], cls.MAX_DECOMPRESSED_SIZE)
+            message = decompress_data(memoryview(message)[pos:], MAX_DECOMPRESSED_SIZE)
             pos, obj = super(MessageDataclass, cls).deserialize(0, message)
         else:
             pos, obj = super(MessageDataclass, cls).deserialize(pos, message)

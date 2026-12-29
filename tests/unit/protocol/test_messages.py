@@ -231,10 +231,10 @@ class TestMessageDeserializers:
         data = message.serialize()
         size = len(message.serialize(compress=False)) - 8
 
-        monkeypatch.setattr(type(message), 'MAX_DECOMPRESSED_SIZE', size)
+        monkeypatch.setattr('aioslsk.protocol.primitives.MAX_DECOMPRESSED_SIZE', size)
         assert PeerMessage.deserialize_request(data).serialize() == data
 
-        monkeypatch.setattr(type(message), 'MAX_DECOMPRESSED_SIZE', size - 1)
+        monkeypatch.setattr('aioslsk.protocol.primitives.MAX_DECOMPRESSED_SIZE', size - 1)
         with pytest.raises(ValueError):
             PeerMessage.deserialize_request(data)
 

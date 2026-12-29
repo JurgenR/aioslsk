@@ -30,12 +30,8 @@ MAX_SMALL_MESSAGE_SIZE: int = 16 * 1024
 """Maximum size in bytes of messages received during peer initialization and on
 distributed connections
 """
-MAX_DECOMPRESSED_SIZE: int = 16 * 1024 * 1024
+MAX_DECOMPRESSED_SIZE: int = 1024 * 1024 * 1024
 """Maximum size in bytes of the decompressed contents of a message"""
-MAX_DECOMPRESSED_SHARES_SIZE: int = 1024 * 1024 * 1024
-"""Maximum size in bytes of the decompressed contents of a message containing
-all shares of a user
-"""
 MAX_LOGGED_DATA_SIZE: int = 100
 """Maximum amount of bytes of a message to include in logs and errors"""
 PATH_SEPERATOR_PATTERN = re.compile(r"[\\/]+")
