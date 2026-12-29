@@ -54,6 +54,12 @@ The original flow was to first attempt a direct connection and if that fails fal
 indirect connection (fallback method). However this can be very slow and most clients opt to try
 both methods in parallel and use whichever connection succeeds first (race method).
 
+.. note::
+
+   With the race method the target peer can still make the indirect connection after the direct
+   connection succeeded. SoulSeekQt can send its replies over either connection, closing the second
+   peer connection (``P``) can cause a reply to be lost
+
 
 Direct Connection
 ~~~~~~~~~~~~~~~~~

@@ -10,6 +10,10 @@ PEER_CONNECT_TIMEOUT: float = 10
 """Direct connection timeout"""
 PEER_INDIRECT_CONNECT_TIMEOUT: float = 60
 """Indirect connection timeout"""
+PEER_LATE_CONNECT_TIMEOUT: float = 10
+"""Time during which an indirect connection is still accepted after the direct
+connection to the same peer was successful
+"""
 PEER_INIT_TIMEOUT: float = 5
 """Timeout waiting for Peer Initialization message"""
 PEER_READ_TIMEOUT: float = 60
