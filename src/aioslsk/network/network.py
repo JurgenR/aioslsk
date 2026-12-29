@@ -90,10 +90,17 @@ class PeerConnectMode(enum.Enum):
     FALLBACK = 'fallback'
     """Attempt direct connection first, fallback on indirect connection"""
     RACE = 'race'
-    """Attempt both direct and indirect connection at the same time. First to
-    connect will be used. For file (F) and distributed (D) connections the other
-    will be disconnected, for peer (P) connections it is kept open because the
-    peer could use it to send its messages
+    """Attempt both direct and indirect connection at the same time. The first
+    to connect will be used, the direct connection is preferred if both connect
+    at the same time
+
+    For peer (P) connections the indirect attempt continues for a limited time
+    if the direct connection was first. The additional connection is kept
+    because the peer could use it to send its messages, it is closed if it is
+    not used
+
+    In all other cases the remaining attempt is cancelled or the additional
+    connection is disconnected
     """
 
 
@@ -293,8 +300,7 @@ class Network:
         """Cancels all connection creation tasks and disconnects all current
         open connections
         """
-        connection_tasks = list(self._create_peer_connection_tasks)
-        self._cancel_all_tasks()
+        connection_tasks = self._cancel_all_tasks()
         await asyncio.gather(*connection_tasks, return_exceptions=True)
 
         connections: list[Connection] = [self.server_connection]
@@ -1249,9 +1255,18 @@ class Network:
         finally:
             self._create_peer_connection_tasks.remove(task)
 
-    def _cancel_all_tasks(self):
-        for task in self._create_peer_connection_tasks:
+    def _cancel_all_tasks(self) -> list[asyncio.Task]:
+        """Cancels all tasks except for the current task: an event listener that
+        is called from a connection task could be disconnecting the network
+
+        :return: list of connection tasks that were cancelled
+        """
+        current_task = asyncio.current_task()
+        connection_tasks = [task for task in self._create_peer_connection_tasks if task is not current_task]
+        for task in connection_tasks:
             task.cancel()
 
         self._log_connections_task.cancel()
         self._upnp_task.cancel()
+
+        return connection_tasks

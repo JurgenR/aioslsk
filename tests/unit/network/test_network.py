@@ -1,13 +1,13 @@
 import asyncio
 import pytest
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 from typing import Optional
 
 from aioslsk.events import EventBus, PeerInitializedEvent
 from aioslsk.exceptions import ConnectionFailedError, ListeningConnectionFailedError
 from aioslsk.network.connection import CloseReason, PeerConnection, PeerConnectionState, PeerConnectionType
 from aioslsk.network.network import ListeningConnectionErrorMode, Network, PeerFuture
-from aioslsk.protocol.messages import CannotConnect, PeerPierceFirewall
+from aioslsk.protocol.messages import CannotConnect, ConnectToPeer, PeerPierceFirewall
 from aioslsk.settings import Settings
 
 
@@ -224,6 +224,57 @@ class TestNetworkManager:
         await network.disconnect()
 
         assert task.cancelled()
+        await self._wait_for_connection_tasks(network)
+
+    @pytest.mark.asyncio
+    async def test_disconnect_fromConnectionTask_shouldNotCancelItself(self):
+        """An event listener disconnects the network. The listener is called
+        from one of the tasks that is stopped when disconnecting
+        """
+        network = self._create_network()
+        network.listening_connections = (None, None)
+        network.server_connection.disconnect = AsyncMock()
+        network._log_connections_task = Mock()
+        network._upnp_task = Mock()
+
+        async def connect_forever():
+            await asyncio.Event().wait()
+
+        connection = AsyncMock(connection_type=PeerConnectionType.PEER, set_connection_state=Mock())
+        pending_connection = AsyncMock(connect=connect_forever)
+        disconnected = asyncio.Event()
+
+        async def disconnect_network(event: PeerInitializedEvent):
+            await network.disconnect()
+            # The other task should have been awaited
+            assert pending_task.cancelled()
+            disconnected.set()
+
+        network._event_bus.register(PeerInitializedEvent, disconnect_network)
+
+        with patch('aioslsk.network.network.PeerConnection', side_effect=[pending_connection, connection]):
+            for username in ('pending', 'user1'):
+                message = ConnectToPeer.Response(
+                    username=username,
+                    typ=PeerConnectionType.PEER,
+                    ip='1.2.3.4',
+                    port=1234,
+                    ticket=1,
+                    privileged=False,
+                )
+                await network._on_connect_to_peer(message, network.server_connection)
+
+            pending_task, task = network._create_peer_connection_tasks
+            async with asyncio.timeout(2):
+                await asyncio.wait([task])
+
+        assert disconnected.is_set()
+        assert not task.cancelled()
+        assert task.exception() is None
+        connection.disconnect.assert_awaited_once_with(CloseReason.REQUESTED)
+        network.server_connection.disconnect.assert_awaited_once_with(CloseReason.REQUESTED)
+        network._log_connections_task.cancel.assert_called_once()
+        network._upnp_task.cancel.assert_called_once()
         await self._wait_for_connection_tasks(network)
 
     @pytest.mark.asyncio
