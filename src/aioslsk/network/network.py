@@ -11,7 +11,6 @@ from typing import Any, Generic, Optional, TypeVar, TYPE_CHECKING
 from ..constants import (
     DEFAULT_LISTENING_HOST,
     PEER_INDIRECT_CONNECT_TIMEOUT,
-    PEER_INIT_TIMEOUT,
     PEER_LATE_CONNECT_TIMEOUT,
 )
 from .connection import (
@@ -1121,14 +1120,14 @@ class Network:
         initialization of the connection should be done in that method.
 
         In any other case we disconnect the connection. This includes not
-        receiving the message within ``PEER_INIT_TIMEOUT`` seconds
+        receiving the message in time
 
         :param connection: the accepted :class:`.PeerConnection`
         """
         self.peer_connections.append(connection)
 
         try:
-            peer_init_message = await connection.receive_message_object(timeout=PEER_INIT_TIMEOUT)
+            peer_init_message = await connection.receive_message_object()
             if not peer_init_message:
                 # EOF reached before receiving a message. Connection should've
                 # been automatically closed

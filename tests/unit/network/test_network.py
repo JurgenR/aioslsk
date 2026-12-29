@@ -227,10 +227,9 @@ class TestNetworkManager:
         await self._wait_for_connection_tasks(network)
 
     @pytest.mark.asyncio
-    async def test_onPeerAccepted_noInitMessage_shouldDisconnect(self, monkeypatch: pytest.MonkeyPatch):
-        monkeypatch.setattr('aioslsk.network.network.PEER_INIT_TIMEOUT', 0.01)
+    async def test_onPeerAccepted_noInitMessage_shouldDisconnect(self):
         network = self._create_network()
-        connection = PeerConnection('1.2.3.4', 1234, network, incoming=True)
+        connection = PeerConnection('1.2.3.4', 1234, network, incoming=True, init_timeout=0.01)
         connection._reader = asyncio.StreamReader()
         connection.disconnect = AsyncMock()
 

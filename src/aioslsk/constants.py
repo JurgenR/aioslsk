@@ -18,7 +18,7 @@ PEER_INIT_TIMEOUT: float = 5
 """Timeout waiting for the initialization message (PeerInit or PeerPierceFirewall)
 on an accepted connection
 """
-PEER_INITIAL_READ_TIMEOUT: float = 10
+PEER_FIRST_MESSAGE_TIMEOUT: float = 10
 """Timeout waiting for the first message on a peer (P) connection after it has
 been initialized. Once a message is sent or received the PEER_READ_TIMEOUT is
 used

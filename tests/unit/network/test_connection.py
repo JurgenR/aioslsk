@@ -1,7 +1,8 @@
 from aioslsk.constants import (
     MAX_MESSAGE_SIZE,
     MAX_SMALL_MESSAGE_SIZE,
-    PEER_INITIAL_READ_TIMEOUT,
+    PEER_FIRST_MESSAGE_TIMEOUT,
+    PEER_INIT_TIMEOUT,
     PEER_READ_TIMEOUT,
     SERVER_KEEPALIVE_COUNT,
     SERVER_KEEPALIVE_IDLE,
@@ -514,19 +515,50 @@ class TestPeerConnection:
     @pytest.mark.parametrize(
         'typ,expected',
         [
-            (PeerConnectionType.PEER, PEER_INITIAL_READ_TIMEOUT),
+            (PeerConnectionType.PEER, PEER_FIRST_MESSAGE_TIMEOUT),
             (PeerConnectionType.DISTRIBUTED, PEER_READ_TIMEOUT),
         ],
     )
     @pytest.mark.asyncio
-    async def test_initialReadTimeout(self, network: Network, typ: str, expected: float):
+    async def test_firstMessageTimeout(self, network: Network, typ: str, expected: float):
         connection = await self._start_reader(network, typ)
 
         self._assert_time_left(connection, expected)
         connection.stop_reader_task()
 
     @pytest.mark.asyncio
-    async def test_initialReadTimeout_sendMessage_shouldUseReadTimeout(self, network: Network):
+    async def test_initTimeout(self, network: Network):
+        connection = self._create_connection(network)
+        connection._reader = StreamReader()
+        task = create_task(connection.receive_message())
+        await sleep(0.01)
+
+        self._assert_time_left(connection, PEER_INIT_TIMEOUT)
+
+        # The initialization message is not the first message
+        connection._reader.feed_data(PeerInit.Request('user', 'P', 1).serialize())
+        await task
+        connection.connection_state = PeerConnectionState.ESTABLISHED
+        assert connection._get_read_timeout() == PEER_FIRST_MESSAGE_TIMEOUT
+
+    @pytest.mark.asyncio
+    async def test_firstMessageTimeout_sendMessageBeforeReading_shouldUseReadTimeout(self, network: Network):
+        connection = self._create_connection(network)
+        connection._reader = StreamReader()
+        connection._writer = Mock(drain=AsyncMock())
+        await connection.send_message(PeerInit.Request('user', 'P', 1))
+        connection.set_connection_state(PeerConnectionState.ESTABLISHED)
+
+        # The reader task has not started reading yet
+        assert connection._read_timeout_object is None
+        await connection.send_message(PeerPlaceInQueueRequest.Request('myfile.mp3'))
+        await sleep(0.01)
+
+        self._assert_time_left(connection, PEER_READ_TIMEOUT)
+        connection.stop_reader_task()
+
+    @pytest.mark.asyncio
+    async def test_firstMessageTimeout_sendMessage_shouldUseReadTimeout(self, network: Network):
         connection = await self._start_reader(network)
 
         await connection.send_message(PeerPlaceInQueueRequest.Request('myfile.mp3'))
@@ -535,7 +567,7 @@ class TestPeerConnection:
         connection.stop_reader_task()
 
     @pytest.mark.asyncio
-    async def test_initialReadTimeout_receiveMessage_shouldUseReadTimeout(self, network: Network):
+    async def test_firstMessageTimeout_receiveMessage_shouldUseReadTimeout(self, network: Network):
         connection = await self._start_reader(network)
 
         connection._reader.feed_data(PeerPlaceInQueueRequest.Request('myfile.mp3').serialize())
