@@ -19,7 +19,9 @@ from ..constants import (
     PEER_CONNECT_TIMEOUT,
     PEER_READ_TIMEOUT,
     SERVER_CONNECT_TIMEOUT,
-    SERVER_READ_TIMEOUT,
+    SERVER_KEEPALIVE_COUNT,
+    SERVER_KEEPALIVE_IDLE,
+    SERVER_KEEPALIVE_INTERVAL,
     TRANSFER_TIMEOUT,
 )
 from ..exceptions import (
@@ -51,6 +53,10 @@ adapter = ConnectionLoggerAdapter(logger, {})
 
 HEADER_SIZE_OBFUSCATED: int = obfuscation.KEY_SIZE + struct.calcsize('I')
 HEADER_SIZE_UNOBFUSCATED: int = struct.calcsize('I')
+READ_CHUNK_SIZE: int = 64 * 1024
+"""Amount of bytes of a message that should be received before the read timeout
+expires
+"""
 
 
 class PeerConnectionType:
@@ -210,7 +216,7 @@ class DataConnection(Connection, abc.ABC):
         port: int,
         network: Network,
         obfuscated: bool = False,
-        read_timeout: float = DEFAULT_READ_TIMEOUT,
+        read_timeout: Optional[float] = DEFAULT_READ_TIMEOUT,
     ):
 
         super().__init__(hostname, port, network)
@@ -223,7 +229,7 @@ class DataConnection(Connection, abc.ABC):
         self._queued_messages: list[asyncio.Task] = []
         self._read_timeout_object: Optional[asyncio.Timeout] = None
 
-        self.read_timeout: float = read_timeout
+        self.read_timeout: Optional[float] = read_timeout
 
     def get_connecting_ip(self) -> str:
         """Gets the IP address being used to connect to the server/peer.
@@ -413,9 +419,24 @@ class DataConnection(Connection, abc.ABC):
             )
             raise ConnectionReadError(f"{self.hostname}:{self.port} : message is too large")
 
-        message = await self._reader.readexactly(message_len)
+        # Read large messages in chunks, extending the timeout after each chunk.
+        # Otherwise the timeout expires for messages that take long to receive
+        chunks = [header]
+        bytes_left = message_len
+        while bytes_left > 0:
+            try:
+                chunk = await self._reader.readexactly(min(bytes_left, READ_CHUNK_SIZE))
 
-        return header + message
+            except asyncio.IncompleteReadError as exc:
+                # Include the previous chunks, an error without any data is seen
+                # as the other end closing the connection normally
+                raise asyncio.IncompleteReadError(b''.join([*chunks[1:], exc.partial]), message_len) from exc
+
+            chunks.append(chunk)
+            bytes_left -= READ_CHUNK_SIZE
+            self._extend_read_timeout()
+
+        return b''.join(chunks)
 
     async def receive_message(self) -> Optional[bytes]:
         """Receives a single raw message
@@ -519,7 +540,7 @@ class DataConnection(Connection, abc.ABC):
             return
 
         await self._send(data, timeout=10)
-        self._increase_read_timeout()
+        self._extend_read_timeout()
 
     def encode_message_data(self, message: bytes | MessageDataclass) -> bytes:
         """Serializes the :class:`.MessageDataclass` or ``bytes`` and obfuscates
@@ -568,12 +589,16 @@ class DataConnection(Connection, abc.ABC):
         else:
             return message
 
-    def _increase_read_timeout(self):
+    def _extend_read_timeout(self):
+        """Restarts the timeout of the current read, if there is any. The
+        timeout never becomes shorter
+        """
         if self.read_timeout and self._read_timeout_object:
             try:
                 current_deadline = self._read_timeout_object.when()
                 if current_deadline is not None:
-                    self._read_timeout_object.reschedule(current_deadline + self.read_timeout)
+                    new_deadline = asyncio.get_running_loop().time() + self.read_timeout
+                    self._read_timeout_object.reschedule(max(current_deadline, new_deadline))
 
             except RuntimeError:
                 # Possible if the timeout has already expired
@@ -591,19 +616,57 @@ class DataConnection(Connection, abc.ABC):
 
 
 class ServerConnection(DataConnection):
+    """Connection to the server. Reading from the server never times out as the
+    server does not need to send anything, not even in response to a ping. TCP
+    keepalive is used to detect that the connection is broken
+    """
+
     def __init__(
         self,
         hostname: str,
         port: int,
         network: Network,
         obfuscated: bool = False,
-        read_timeout: float = SERVER_READ_TIMEOUT,
     ):
 
-        super().__init__(hostname, port, network, obfuscated=obfuscated, read_timeout=read_timeout)
+        super().__init__(hostname, port, network, obfuscated=obfuscated, read_timeout=None)
 
     async def connect(self, timeout: float = SERVER_CONNECT_TIMEOUT):
         await super().connect(timeout=timeout)
+        self._enable_keepalive()
+
+    def _enable_keepalive(self):
+        """Lets the operating system check whether the connection is still
+        alive. The connection is closed with an error if it is not
+        """
+        if not self._writer:
+            return
+
+        sock = self._writer.get_extra_info('socket')
+        options = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)]
+        # Not all options exist on each platform
+        for name, value in (
+            ('TCP_KEEPIDLE', SERVER_KEEPALIVE_IDLE),
+            # Name of TCP_KEEPIDLE on macOS
+            ('TCP_KEEPALIVE', SERVER_KEEPALIVE_IDLE),
+            ('TCP_KEEPINTVL', SERVER_KEEPALIVE_INTERVAL),
+            ('TCP_KEEPCNT', SERVER_KEEPALIVE_COUNT),
+            # No checks are sent while waiting for sent data to be acknowledged,
+            # this is the maximum time to wait for that (in milliseconds)
+            (
+                'TCP_USER_TIMEOUT',
+                (SERVER_KEEPALIVE_IDLE + SERVER_KEEPALIVE_INTERVAL * SERVER_KEEPALIVE_COUNT) * 1000,
+            ),
+        ):
+            if hasattr(socket, name):
+                options.append((socket.IPPROTO_TCP, getattr(socket, name), value))
+
+        for option in options:
+            try:
+                sock.setsockopt(*option)
+
+            except OSError as exc:
+                adapter.warning("failed to set keepalive option %r : %r", option, exc, extra=self.__dict__)
 
     def deserialize_message(self, message_data: bytes) -> MessageDataclass:
         return ServerMessage.deserialize_response(message_data)

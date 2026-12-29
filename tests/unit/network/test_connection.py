@@ -1,4 +1,10 @@
-from aioslsk.constants import MAX_MESSAGE_SIZE, MAX_SMALL_MESSAGE_SIZE
+from aioslsk.constants import (
+    MAX_MESSAGE_SIZE,
+    MAX_SMALL_MESSAGE_SIZE,
+    SERVER_KEEPALIVE_COUNT,
+    SERVER_KEEPALIVE_IDLE,
+    SERVER_KEEPALIVE_INTERVAL,
+)
 from aioslsk.exceptions import (
     ConnectionFailedError,
     ConnectionReadError,
@@ -23,10 +29,22 @@ from aioslsk.network.connection import (
     PeerConnection,
     PeerConnectionState,
     PeerConnectionType,
+    READ_CHUNK_SIZE,
+    ServerConnection,
 )
 from aioslsk.network.network import Network
 
-from asyncio import IncompleteReadError, TimeoutError
+from asyncio import (
+    IncompleteReadError,
+    StreamReader,
+    TimeoutError,
+    create_task,
+    get_running_loop,
+    sleep,
+    start_server,
+    timeout,
+)
+import socket
 import pytest
 from unittest.mock import AsyncMock, call, Mock, patch
 
@@ -195,6 +213,71 @@ class TestDataConnection:
         actual_message = await connection.receive_message()
         assert expected_message == actual_message
 
+    @pytest.mark.parametrize('size', [0, 1, READ_CHUNK_SIZE, READ_CHUNK_SIZE + 1, 3 * READ_CHUNK_SIZE])
+    @pytest.mark.asyncio
+    async def test_receiveMessage_shouldReadAllChunks(self, network: Network, size: int):
+        data = size.to_bytes(4, 'little') + bytes(i % 251 for i in range(size))
+
+        connection = self._create_connection(network)
+        connection._reader = StreamReader()
+        connection._reader.feed_data(data + b'next message')
+
+        assert await connection.receive_message() == data
+        assert await connection._reader.read(100) == b'next message'
+
+    @pytest.mark.asyncio
+    async def test_receiveMessage_eofAfterChunk_shouldDisconnectAndRaise(self, network: Network):
+        connection = self._create_connection(network)
+        connection.disconnect = AsyncMock()
+        connection._reader = StreamReader()
+        connection._reader.feed_data((2 * READ_CHUNK_SIZE).to_bytes(4, 'little') + bytes(READ_CHUNK_SIZE))
+        connection._reader.feed_eof()
+
+        with pytest.raises(ConnectionReadError):
+            await connection.receive_message()
+
+        connection.disconnect.assert_awaited_once_with(CloseReason.READ_ERROR)
+
+    @pytest.mark.asyncio
+    async def test_receiveMessage_receivingChunks_shouldExtendTimeout(self, network: Network):
+        connection = self._create_connection(network)
+        connection.read_timeout = 0.4
+        connection._reader = StreamReader()
+        connection._reader.feed_data((4 * READ_CHUNK_SIZE).to_bytes(4, 'little'))
+
+        # Takes longer in total than the timeout
+        task = create_task(connection.receive_message())
+        for _ in range(4):
+            await sleep(0.15)
+            connection._reader.feed_data(bytes(READ_CHUNK_SIZE))
+
+        message = await task
+        assert message is not None
+        assert len(message) == 4 + 4 * READ_CHUNK_SIZE
+
+    @pytest.mark.asyncio
+    async def test_extendReadTimeout_shouldNotAccumulate(self, network: Network):
+        connection = self._create_connection(network)
+        connection.read_timeout = 60
+
+        async with timeout(60) as connection._read_timeout_object:
+            for _ in range(10):
+                connection._extend_read_timeout()
+
+            deadline = connection._read_timeout_object.when()
+            assert deadline is not None
+            assert 0 < deadline - get_running_loop().time() <= 60
+
+    @pytest.mark.asyncio
+    async def test_extendReadTimeout_shouldNotShorten(self, network: Network):
+        connection = self._create_connection(network)
+        connection.read_timeout = 60
+
+        async with timeout(180) as connection._read_timeout_object:
+            deadline = connection._read_timeout_object.when()
+            connection._extend_read_timeout()
+            assert connection._read_timeout_object.when() == deadline
+
     @pytest.mark.asyncio
     async def test_receiveMessage_exception_shouldDisconnectAndRaise(
         self,
@@ -361,6 +444,48 @@ class TestDataConnection:
         assert connection._reader_task == None
 
 
+class TestServerConnection:
+    @pytest.mark.asyncio
+    async def test_connect_shouldEnableKeepalive(self, network: Network):
+        server = await start_server(lambda reader, writer: writer.close(), '127.0.0.1', 0)
+        connection = ServerConnection('127.0.0.1', server.sockets[0].getsockname()[1], network)
+
+        async with server:
+            await connection.connect()
+            assert connection._writer is not None
+            sock = connection._writer.get_extra_info('socket')
+
+            assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE) != 0
+            for name, value in (
+                ('TCP_KEEPIDLE', SERVER_KEEPALIVE_IDLE),
+                ('TCP_KEEPINTVL', SERVER_KEEPALIVE_INTERVAL),
+                ('TCP_KEEPCNT', SERVER_KEEPALIVE_COUNT),
+            ):
+                if hasattr(socket, name):
+                    assert sock.getsockopt(socket.IPPROTO_TCP, getattr(socket, name)) == value
+
+            await connection.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_receiveMessage_shouldNotHaveTimeout(self, network: Network):
+        message = LeaveRoom.Response('room').serialize()
+        connection = ServerConnection('1.2.3.4', 1234, network)
+        connection.state = ConnectionState.CONNECTED
+        connection._writer = Mock(drain=AsyncMock())
+        connection._reader = StreamReader()
+
+        task = create_task(connection.receive_message())
+        await sleep(0)
+        assert connection._read_timeout_object is None
+
+        # Sending a message should not start a timeout either
+        await connection.send_message(b'message')
+        assert connection._read_timeout_object is None
+
+        connection._reader.feed_data(message)
+        assert await task == message
+
+
 class TestPeerConnection:
     def test_createPeerConnection_verifyInitialState(self, network: Network):
         ip, port = '1.2.3.4', 1234
@@ -447,6 +572,7 @@ class TestPeerConnection:
         peer_type: PeerConnectionType,
         max_size: int,
         obfuscated: bool,
+        monkeypatch: pytest.MonkeyPatch,
     ):
         def create_header(size: int) -> bytes:
             header = size.to_bytes(4, 'little')
@@ -460,6 +586,7 @@ class TestPeerConnection:
         conn._reader = Mock()
 
         # Exactly the maximum size is allowed
+        monkeypatch.setattr('aioslsk.network.connection.READ_CHUNK_SIZE', max_size)
         header = create_header(max_size)
         conn._reader.readexactly = AsyncMock(side_effect=(header, b'content'))
         assert await conn.receive_message() == header + b'content'
