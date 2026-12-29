@@ -117,6 +117,9 @@ from aioslsk.protocol.messages import (
     PrivilegedUsers,
     PrivilegesNotification,
     PrivilegesNotificationAck,
+    DeliveryReport,
+    DeprecatedCannotCreateRoom,
+    Flood,
     RemoveHatedInterest,
     RemoveInterest,
     RemoveUser,
@@ -1593,17 +1596,37 @@ class TestPrivilegesNotification:
         data = bytes.fromhex('110000007c000000e8030000050000007573657230')
         assert PrivilegesNotification.Request.deserialize(0, data) == message
 
+    def test_PrivilegesNotification_Response_serialize(self):
+        message = PrivilegesNotification.Response(notification_id=1000, username='user0')
+        data = bytes.fromhex('110000007c000000e8030000050000007573657230')
+        assert message.serialize() == data
+
+    def test_PrivilegesNotification_Response_deserialize(self):
+        message = PrivilegesNotification.Response(notification_id=1000, username='user0')
+        data = bytes.fromhex('110000007c000000e8030000050000007573657230')
+        assert ServerMessage.deserialize_response(data) == message
+
 
 class TestPrivilegesNotificationAck:
     def test_PrivilegesNotificationAck_Request_serialize(self):
-        message = PrivilegesNotificationAck.Request(1000)
-        data = bytes.fromhex('080000007d000000e8030000')
+        message = PrivilegesNotificationAck.Request(notification_id=1000, username='user0')
+        data = bytes.fromhex('110000007d000000e8030000050000007573657230')
         assert message.serialize() == data
 
     def test_PrivilegesNotificationAck_Request_deserialize(self):
-        message = PrivilegesNotificationAck.Request(1000)
+        message = PrivilegesNotificationAck.Request(notification_id=1000, username='user0')
+        data = bytes.fromhex('110000007d000000e8030000050000007573657230')
+        assert ServerMessage.deserialize_request(data) == message
+
+    def test_PrivilegesNotificationAck_Response_serialize(self):
+        message = PrivilegesNotificationAck.Response(notification_id=1000)
         data = bytes.fromhex('080000007d000000e8030000')
-        assert PrivilegesNotificationAck.Request.deserialize(0, data) == message
+        assert message.serialize() == data
+
+    def test_PrivilegesNotificationAck_Response_deserialize(self):
+        message = PrivilegesNotificationAck.Response(notification_id=1000)
+        data = bytes.fromhex('080000007d000000e8030000')
+        assert ServerMessage.deserialize_response(data) == message
 
 
 class TestBranchLevel:
@@ -1630,6 +1653,28 @@ class TestBranchRoot:
         assert BranchRoot.Request.deserialize(0, data) == message
 
 
+class TestDeliveryReport:
+    def test_DeliveryReport_Request_serialize(self):
+        message = DeliveryReport.Request(report_id=1000)
+        data = bytes.fromhex('0800000080000000e8030000')
+        assert message.serialize() == data
+
+    def test_DeliveryReport_Request_deserialize(self):
+        message = DeliveryReport.Request(report_id=1000)
+        data = bytes.fromhex('0800000080000000e8030000')
+        assert ServerMessage.deserialize_request(data) == message
+
+    def test_DeliveryReport_Response_serialize(self):
+        message = DeliveryReport.Response(report_id=1000)
+        data = bytes.fromhex('0800000080000000e8030000')
+        assert message.serialize() == data
+
+    def test_DeliveryReport_Response_deserialize(self):
+        message = DeliveryReport.Response(report_id=1000)
+        data = bytes.fromhex('0800000080000000e8030000')
+        assert ServerMessage.deserialize_response(data) == message
+
+
 class TestChildDepth:
     def test_ChildDepth_Request_serialize(self):
         message = ChildDepth.Request(5)
@@ -1652,6 +1697,18 @@ class TestResetDistributed:
         message = ResetDistributed.Response()
         data = bytes.fromhex('0400000082000000')
         assert ResetDistributed.Response.deserialize(0, data) == message
+
+
+class TestFlood:
+    def test_Flood_Response_serialize(self):
+        message = Flood.Response(value=1000)
+        data = bytes.fromhex('0800000083000000e8030000')
+        assert message.serialize() == data
+
+    def test_Flood_Response_deserialize(self):
+        message = Flood.Response(value=1000)
+        data = bytes.fromhex('0800000083000000e8030000')
+        assert ServerMessage.deserialize_response(data) == message
 
 
 class TestBanUser:
@@ -1813,6 +1870,23 @@ class TestNewPassword:
         assert message.password == password
         assert password.encode('utf-8') in message.serialize()
         assert NewPassword.Request.deserialize(0, message.serialize()) == message
+
+    def test_NewPassword_Response_serialize(self):
+        message = NewPassword.Response('password0')
+        data = bytes.fromhex('110000008e0000000900000070617373776f726430')
+        assert message.serialize() == data
+
+    def test_NewPassword_Response_deserialize(self):
+        message = NewPassword.Response('password0')
+        data = bytes.fromhex('110000008e0000000900000070617373776f726430')
+        assert ServerMessage.deserialize_response(data) == message
+
+    def test_NewPassword_Response_repr_omitsPassword(self):
+        password = 'password0'
+        message = NewPassword.Response(password)
+
+        assert password not in repr(message)
+        assert message.password == password
 
 
 class TestPrivateRoomGrantOperator:
@@ -2018,6 +2092,18 @@ class TestCannotConnect:
         message = CannotConnect.Response(ticket=1234)
         data = bytes.fromhex('08000000e9030000d2040000')
         assert CannotConnect.Response.deserialize(0, data) == message
+
+
+class TestDeprecatedCannotCreateRoom:
+    def test_DeprecatedCannotCreateRoom_Response_serialize(self):
+        message = DeprecatedCannotCreateRoom.Response(room='room0')
+        data = bytes.fromhex('0d000000ea03000005000000726f6f6d30')
+        assert message.serialize() == data
+
+    def test_DeprecatedCannotCreateRoom_Response_deserialize(self):
+        message = DeprecatedCannotCreateRoom.Response(room='room0')
+        data = bytes.fromhex('0d000000ea03000005000000726f6f6d30')
+        assert ServerMessage.deserialize_response(data) == message
 
 
 class TestCannotCreateRoom:
