@@ -244,13 +244,7 @@ class MockServer:
             await asyncio.sleep(interval)
 
             ticket = next(generator)
-            message = ServerSearchRequest.Response(
-                0x03, 0x31, 'searching_user', ticket, f"dummy search request {ticket}"
-            )
-
-            await asyncio.gather(
-                *[peer.send_message(message) for peer in self.distributed_strategy.get_roots()], return_exceptions=True
-            )
+            await self.send_distributed_search_request('searching_user', ticket, f"dummy search request {ticket}")
 
     async def connect(self, start_serving: bool = False):
         tasks = [self.connect_port(port, start_serving) for port in self.ports]
@@ -401,6 +395,14 @@ class MockServer:
         message = ServerSearchRequest.Response(0x03, 0x31, sender, ticket, query)
 
         await peer.send_message(message)
+
+    async def send_distributed_search_request(self, sender: str, ticket: int, query: str):
+        """Sends a search request to all roots of the distributed network"""
+        message = ServerSearchRequest.Response(0x03, 0x31, sender, ticket, query)
+
+        await asyncio.gather(
+            *[peer.send_message(message) for peer in self.distributed_strategy.get_roots()], return_exceptions=True
+        )
 
     async def send_potential_parents(
         self,
@@ -957,15 +959,11 @@ class MockServer:
 
     @on_message(FileSearch.Request)
     async def on_file_search(self, message: FileSearch.Request, peer: Peer):
-        response = ServerSearchRequest.Response(0x03, 0x31, peer.user.name, message.ticket, message.query)
-
-        await asyncio.gather(
-            *[peer.send_message(response) for peer in self.distributed_strategy.get_roots()], return_exceptions=True
-        )
+        await self.send_distributed_search_request(peer.user.name, message.ticket, message.query)
 
     @on_message(WishlistSearch.Request)
     async def on_wishlist_search(self, message: WishlistSearch.Request, peer: Peer):
-        await self.on_file_search(FileSearch.Request(message.ticket, message.query), peer)
+        await self.send_distributed_search_request(peer.user.name, message.ticket, message.query)
 
     @on_message(GetSearchCorrelations.Request)
     async def on_get_search_correlations(
