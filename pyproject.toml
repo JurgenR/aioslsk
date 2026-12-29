@@ -79,6 +79,7 @@ ignore = [
 "src/aioslsk/protocol/messages.py" = ["RUF045"]
 # The e2e tests import pytest fixtures, which look unused (F401) and redefined (F811) to ruff
 "tests/e2e/*.py" = ["F401", "F811"]
+"tests/interop/*.py" = ["F401", "F811"]
 
 [tool.ruff.lint.flake8-bugbear]
 # Flag enums are immutable, so `flags: TrackingFlag = TrackingFlag(0)` is a safe dataclass default (RUF009).
