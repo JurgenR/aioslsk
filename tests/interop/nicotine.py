@@ -1,5 +1,7 @@
+from collections.abc import Sequence
 from pathlib import Path
 import asyncio
+import json
 import os
 import shutil
 import sys
@@ -28,6 +30,7 @@ server = ('127.0.0.1', {server_port})
 login = {username}
 passw = {password}
 portrange = ({port}, {port})
+autosearch = {wishlist!r}
 upnp = False
 
 [transfers]
@@ -55,6 +58,8 @@ class Nicotine:
         self.nicotine_path: Path = nicotine_path
         self.directory: Path = directory
         self.shared_dir: Path = directory / 'shared'
+        self.download_dir: Path = directory / 'downloads'
+        self.data_dir: Path = directory / 'data'
         self.log_path: Path = directory / 'nicotine.log'
         self._process: asyncio.subprocess.Process | None = None
 
@@ -69,13 +74,29 @@ class Nicotine:
     def read_log(self) -> str:
         return self.log_path.read_text(encoding='utf-8', errors='replace')
 
-    async def start(self, mock_server: MockServer) -> User:
+    async def start(
+        self,
+        mock_server: MockServer,
+        downloads: Sequence[tuple[str, str]] = (),
+        wishlist: Sequence[str] = (),
+    ) -> User:
         """Starts the process and waits until it is logged in and has scanned
         its shares
 
+        Commands can only be given using a terminal in headless mode. Downloads
+        and searches are started by storing them before starting the process
+
+        :param downloads: username and remote path of the files to download
+        :param wishlist: queries to search for at each wishlist interval
         :return: user on the mock server
         """
         shutil.copytree(FILE_SHARES, self.shared_dir)
+        self.data_dir.mkdir()
+        # The empty value is the directory, the default is used in that case
+        (self.data_dir / 'downloads.json').write_text(
+            json.dumps([[username, remote_path, '', 'Queued'] for username, remote_path in downloads]),
+            encoding='utf-8',
+        )
         config_path = self.directory / 'config'
         config_path.write_text(
             CONFIG_TEMPLATE.format(
@@ -85,9 +106,10 @@ class Nicotine:
                 port=LISTENING_PORT,
                 share_name=SHARE_NAME,
                 shared_dir=str(self.shared_dir),
-                download_dir=self.directory / 'downloads',
+                download_dir=self.download_dir,
                 incomplete_dir=self.directory / 'incomplete',
                 upload_slots=UPLOAD_SLOTS,
+                wishlist=list(wishlist),
                 # Nicotine+ stores the description as a Python string
                 description=repr(DESCRIPTION),
             ),
@@ -106,7 +128,7 @@ class Nicotine:
                 '--config',
                 str(config_path),
                 '--user-data',
-                str(self.directory / 'data'),
+                str(self.data_dir),
                 env={**os.environ, 'PYTHONPATH': str(self.nicotine_path), 'LC_ALL': 'C.UTF-8'},
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=log_file,

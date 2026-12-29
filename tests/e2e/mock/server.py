@@ -97,6 +97,7 @@ from aioslsk.protocol.messages import (
     UserLeftRoom,
     UserSearch,
     WishlistInterval,
+    WishlistSearch,
 )
 from tests.e2e.mock.constants import (
     DEFAULT_EXCLUDED_SEARCH_PHRASES,
@@ -961,6 +962,10 @@ class MockServer:
         await asyncio.gather(
             *[peer.send_message(response) for peer in self.distributed_strategy.get_roots()], return_exceptions=True
         )
+
+    @on_message(WishlistSearch.Request)
+    async def on_wishlist_search(self, message: WishlistSearch.Request, peer: Peer):
+        await self.on_file_search(FileSearch.Request(message.ticket, message.query), peer)
 
     @on_message(GetSearchCorrelations.Request)
     async def on_get_search_correlations(

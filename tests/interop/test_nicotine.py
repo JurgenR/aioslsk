@@ -21,7 +21,7 @@ from aioslsk.network.network import PeerConnectMode
 from aioslsk.protocol.primitives import DirectoryData
 from aioslsk.transfer.model import FailReason, Transfer, TransferState
 from tests.e2e.fixtures import client_1, mock_server
-from tests.e2e.mock.model import User
+from tests.e2e.mock.model import Settings, User
 from tests.e2e.mock.server import MockServer
 from tests.e2e.utils import wait_for_search_results, wait_for_transfer_state
 from .nicotine import (
@@ -40,24 +40,32 @@ ALBUM_FILE = f'{SHARE_NAME}\\Cool_Test_Album\\Strange_Drone_Impact.mp3'
 SMALL_FILE = f'{SHARE_NAME}\\Hot_Test_Album\\CD01\\01-Hot_Artist-Hot_Test_Song.mp3'
 LARGE_FILE = f'{SHARE_NAME}\\Kevin_MacLeod-Galway.flac'
 INDIRECT = 'indirect'
+WISHLIST_INTERVAL = 1
 
 pytestmark = pytest.mark.skipif(not NICOTINE_PATH, reason=f"{NICOTINE_PATH_VARIABLE} is not set")
 
 
 @pytest_asyncio.fixture
-async def nicotine(tmp_path: Path, mock_server: MockServer) -> AsyncGenerator[Nicotine, None]:
+async def stopped_nicotine(tmp_path: Path, mock_server: MockServer) -> AsyncGenerator[Nicotine, None]:
+    """Nicotine+ process which should be started by the test"""
     directory = tmp_path / 'nicotine'
     directory.mkdir()
     process = Nicotine(Path(NICOTINE_PATH).resolve(), directory)
 
     try:
-        await process.start(mock_server)
         yield process
 
     finally:
         await process.stop()
         # Shown by pytest if the test failed
-        print(process.read_log())
+        if process.log_path.exists():
+            print(process.read_log())
+
+
+@pytest_asyncio.fixture
+async def nicotine(stopped_nicotine: Nicotine, mock_server: MockServer) -> Nicotine:
+    await stopped_nicotine.start(mock_server)
+    return stopped_nicotine
 
 
 @pytest.fixture(params=[PeerConnectMode.RACE, PeerConnectMode.FALLBACK, INDIRECT])
@@ -101,6 +109,23 @@ def assert_connect_mode(client: SoulSeekClient, connect_mode: PeerConnectMode | 
 async def assert_downloaded(nicotine: Nicotine, transfer: Transfer):
     await wait_for_transfer_state(transfer, TransferState.COMPLETE)
     assert filecmp.cmp(transfer.local_path, nicotine.get_shared_files()[transfer.remote_path], shallow=False)
+
+
+def get_shared_file(client: SoulSeekClient, filename: str) -> tuple[str, Path]:
+    """Returns the remote path and the local path of a file shared by the client"""
+    for directory in client.shares.shared_directories:
+        for item in directory.items:
+            if item.filename == filename:
+                return item.get_remote_path(), Path(item.get_absolute_path())
+
+    raise ValueError(f"file is not shared : {filename}")
+
+
+async def wait_for_log(nicotine: Nicotine, *values: str, timeout: float = 10):
+    """Waits for a line containing all values in the log of Nicotine+"""
+    async with asyncio.timeout(timeout):
+        while not any(all(value in line for value in values) for line in nicotine.read_log().splitlines()):
+            await asyncio.sleep(0.05)
 
 
 async def wait_for_bytes_transfered(transfer: Transfer, timeout: float = 10):
@@ -200,10 +225,69 @@ class TestNicotine:
         await wait_for_transfer_state(transfer, TransferState.FAILED, reason=FailReason.FILE_NOT_SHARED)
 
     @pytest.mark.asyncio
-    async def test_download_multiple(self, nicotine: Nicotine, client_1: SoulSeekClient):
+    async def test_download_multiple(
+        self,
+        nicotine: Nicotine,
+        client_1: SoulSeekClient,
+        connect_mode: PeerConnectMode | str,
+    ):
+        """Downloads files at the same time while there is no connection yet.
+        Nicotine+ only keeps a single peer (P) connection per user
+        """
         transfers = [
-            await client_1.transfers.download(USERNAME, remote_path) for remote_path in (LARGE_FILE, SMALL_FILE)
+            await client_1.transfers.download(USERNAME, remote_path)
+            for remote_path in (LARGE_FILE, SMALL_FILE, ALBUM_FILE)
         ]
 
         for transfer in transfers:
             await assert_downloaded(nicotine, transfer)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('is_reachable', [True, False], ids=['direct', 'indirect'])
+    async def test_upload(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        stopped_nicotine: Nicotine,
+        is_reachable: bool,
+    ):
+        """Nicotine+ downloads multiple files from the client"""
+        if not is_reachable:
+            user: User = mock_server.find_user_by_name(client_1.session.user.name)
+            user.port = UNUSED_PORT
+            user.obfuscated_port = 0
+
+        files = [
+            get_shared_file(client_1, remote_path.rpartition('\\')[2])
+            for remote_path in (LARGE_FILE, SMALL_FILE, ALBUM_FILE)
+        ]
+        await stopped_nicotine.start(
+            mock_server, downloads=[(client_1.session.user.name, remote_path) for remote_path, _ in files]
+        )
+
+        async with asyncio.timeout(10):
+            while len(client_1.transfers.transfers) < len(files):
+                await asyncio.sleep(0.05)
+
+        for transfer in client_1.transfers.transfers:
+            await wait_for_transfer_state(transfer, TransferState.COMPLETE)
+
+        for _, local_path in files:
+            await wait_for_log(stopped_nicotine, 'Download finished', local_path.name)
+            assert filecmp.cmp(stopped_nicotine.download_dir / local_path.name, local_path, shallow=False)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('mock_server', [Settings(wishlist_interval=WISHLIST_INTERVAL)], indirect=True)
+    async def test_search_received(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        stopped_nicotine: Nicotine,
+    ):
+        """Nicotine+ searches the files of the client"""
+        await stopped_nicotine.start(mock_server, wishlist=['Strange Drone'])
+
+        # Only logged like this if Nicotine+ could decode the reply
+        await wait_for_log(stopped_nicotine, 'IN: <P - FileSearchResponse>', "'freeulslots': True")
+        search = client_1.searches.received_searches[0]
+        assert (search.username, search.query, search.result_count) == (USERNAME, 'Strange Drone', 1)
