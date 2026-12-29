@@ -41,6 +41,7 @@ SMALL_FILE = f'{SHARE_NAME}\\Hot_Test_Album\\CD01\\01-Hot_Artist-Hot_Test_Song.m
 LARGE_FILE = f'{SHARE_NAME}\\Kevin_MacLeod-Galway.flac'
 INDIRECT = 'indirect'
 WISHLIST_INTERVAL = 1
+PICTURE = bytes(range(256))
 
 pytestmark = pytest.mark.skipif(not NICOTINE_PATH, reason=f"{NICOTINE_PATH_VARIABLE} is not set")
 
@@ -88,6 +89,19 @@ def connect_mode(
     return request.param
 
 
+@pytest.fixture(params=[True, False], ids=['direct', 'indirect'])
+def is_reachable(request: pytest.FixtureRequest, mock_server: MockServer, client_1: SoulSeekClient) -> bool:
+    """Runs the test with and without Nicotine+ being able to connect to the
+    client
+    """
+    if not request.param:
+        user: User = mock_server.find_user_by_name(client_1.session.user.name)
+        user.port = UNUSED_PORT
+        user.obfuscated_port = 0
+
+    return request.param
+
+
 def flatten(directories: list[DirectoryData]) -> dict[str, int]:
     """Returns the remote path and size of all files in the directories"""
     return {
@@ -104,6 +118,17 @@ def assert_connect_mode(client: SoulSeekClient, connect_mode: PeerConnectMode | 
 
     if connect_mode != PeerConnectMode.RACE:
         assert all(connection.incoming is (connect_mode == INDIRECT) for connection in connections)
+
+
+def assert_reachable(client: SoulSeekClient, is_reachable: bool):
+    """Verifies that we made the connection if Nicotine+ cannot connect to the
+    client. Either is possible if it can
+    """
+    connections = client.network.get_active_peer_connections(USERNAME, PeerConnectionType.PEER)
+    assert connections
+
+    if not is_reachable:
+        assert not any(connection.incoming for connection in connections)
 
 
 async def assert_downloaded(nicotine: Nicotine, transfer: Transfer):
@@ -244,7 +269,6 @@ class TestNicotine:
             await assert_downloaded(nicotine, transfer)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('is_reachable', [True, False], ids=['direct', 'indirect'])
     async def test_upload(
         self,
         mock_server: MockServer,
@@ -253,11 +277,6 @@ class TestNicotine:
         is_reachable: bool,
     ):
         """Nicotine+ downloads multiple files from the client"""
-        if not is_reachable:
-            user: User = mock_server.find_user_by_name(client_1.session.user.name)
-            user.port = UNUSED_PORT
-            user.obfuscated_port = 0
-
         files = [
             get_shared_file(client_1, remote_path.rpartition('\\')[2])
             for remote_path in (LARGE_FILE, SMALL_FILE, ALBUM_FILE)
@@ -292,3 +311,38 @@ class TestNicotine:
         await wait_for_log(stopped_nicotine, 'IN: <P - FileSearchResponse>', "'freeulslots': True")
         search = client_1.searches.received_searches[0]
         assert (search.username, search.query, search.result_count) == (USERNAME, 'Strange Drone', 1)
+
+    @pytest.mark.asyncio
+    async def test_browse_received(self, nicotine: Nicotine, client_1: SoulSeekClient, is_reachable: bool):
+        """Nicotine+ requests the shares of the client"""
+        reply = await nicotine.run_command('browse', client_1.session.user.name)
+
+        assert reply == {
+            'username': client_1.session.user.name,
+            'files': {
+                item.get_remote_path(): Path(item.get_absolute_path()).stat().st_size
+                for directory in client_1.shares.shared_directories
+                for item in directory.items
+            },
+            'locked_files': {},
+        }
+        assert len(reply['files']) == len(nicotine.get_shared_files())
+        assert_reachable(client_1, is_reachable)
+
+    @pytest.mark.asyncio
+    async def test_user_info_received(self, nicotine: Nicotine, client_1: SoulSeekClient, is_reachable: bool):
+        """Nicotine+ requests the user info of the client"""
+        client_1.settings.credentials.info.description = DESCRIPTION
+        client_1.settings.credentials.info.picture = PICTURE
+
+        reply = await nicotine.run_command('user_info', client_1.session.user.name)
+
+        assert reply == {
+            'username': client_1.session.user.name,
+            'description': DESCRIPTION,
+            'picture': PICTURE.hex(),
+            'upload_slots': client_1.transfers.get_upload_slots(),
+            'queue_size': 0,
+            'has_slots_free': True,
+        }
+        assert_reachable(client_1, is_reachable)

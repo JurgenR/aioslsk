@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import sys
+from typing import Any
 
 from tests.e2e.fixtures import DEFAULT_PASSWORD, DEFAULT_SERVER_PORT, FILE_SHARES
 from tests.e2e.mock.model import User
@@ -20,7 +21,10 @@ LISTENING_PORT = 24000
 UNUSED_PORT = 24010
 """Port nothing is listening on"""
 SHARE_NAME = 'music'
+PLUGIN_DIR = Path(__file__).parent / 'plugin'
+PLUGIN_NAME = 'aioslsk_interop'
 START_TIMEOUT = 20
+REPLY_TIMEOUT = 10
 STOP_TIMEOUT = 10
 
 RUN_CODE = 'import sys; from pynicotine import run; sys.exit(run())'
@@ -41,6 +45,9 @@ uploadslots = {upload_slots}
 
 [userinfo]
 descr = {description}
+
+[plugins]
+enabled = [{plugin_name!r}]
 
 [logging]
 debug = True
@@ -83,8 +90,8 @@ class Nicotine:
         """Starts the process and waits until it is logged in and has scanned
         its shares
 
-        Commands can only be given using a terminal in headless mode. Downloads
-        and searches are started by storing them before starting the process
+        Downloads and searches are started by storing them before starting the
+        process
 
         :param downloads: username and remote path of the files to download
         :param wishlist: queries to search for at each wishlist interval
@@ -92,6 +99,7 @@ class Nicotine:
         """
         shutil.copytree(FILE_SHARES, self.shared_dir)
         self.data_dir.mkdir()
+        shutil.copytree(PLUGIN_DIR, self.data_dir / 'plugins' / PLUGIN_NAME)
         # The empty value is the directory, the default is used in that case
         (self.data_dir / 'downloads.json').write_text(
             json.dumps([[username, remote_path, '', 'Queued'] for username, remote_path in downloads]),
@@ -109,6 +117,7 @@ class Nicotine:
                 download_dir=self.download_dir,
                 incomplete_dir=self.directory / 'incomplete',
                 upload_slots=UPLOAD_SLOTS,
+                plugin_name=PLUGIN_NAME,
                 wishlist=list(wishlist),
                 # Nicotine+ stores the description as a Python string
                 description=repr(DESCRIPTION),
@@ -130,7 +139,7 @@ class Nicotine:
                 '--user-data',
                 str(self.data_dir),
                 env={**os.environ, 'PYTHONPATH': str(self.nicotine_path), 'LC_ALL': 'C.UTF-8'},
-                stdin=asyncio.subprocess.DEVNULL,
+                stdin=asyncio.subprocess.PIPE,
                 stdout=log_file,
                 stderr=asyncio.subprocess.STDOUT,
             )
@@ -153,6 +162,22 @@ class Nicotine:
                 return peer.user
 
             await asyncio.sleep(0.05)
+
+    async def run_command(self, command: str, username: str) -> dict[str, Any]:
+        """Runs a command of the plugin and waits for the reply of the user
+
+        :param command: ``browse`` or ``user_info``
+        :param username: user to send the request to
+        """
+        self._process.stdin.write(json.dumps([command, username]).encode() + b'\n')
+        await self._process.stdin.drain()
+
+        reply_path = self.data_dir / 'replies' / f'{command}.json'
+        async with asyncio.timeout(REPLY_TIMEOUT):
+            while not reply_path.exists():
+                await asyncio.sleep(0.05)
+
+        return json.loads(reply_path.read_text(encoding='utf-8'))
 
     async def stop(self):
         if self._process is None or self._process.returncode is not None:
