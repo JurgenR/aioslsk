@@ -427,6 +427,9 @@ class DataConnection(Connection, abc.ABC):
             )
             raise ConnectionReadError(f"{self.hostname}:{self.port} : message is too large")
 
+        # The other end started sending a message, allow more time to receive it
+        self._extend_read_timeout()
+
         # Read large messages in chunks, extending the timeout after each chunk.
         # Otherwise the timeout expires for messages that take long to receive
         chunks = [header]
@@ -547,6 +550,9 @@ class DataConnection(Connection, abc.ABC):
             adapter.exception("failed to serialize message : %s", message)
             return
 
+        # Extend before sending as well, otherwise the connection could be closed
+        # while the message is still being sent
+        self._extend_read_timeout()
         await self._send(data, timeout=10)
         self._extend_read_timeout()
 
@@ -746,6 +752,11 @@ class PeerConnection(DataConnection):
         """
         if self.connection_state != PeerConnectionState.AWAITING_INIT:
             self._is_used = True
+
+    def _extend_read_timeout(self):
+        # The initialization message should be received within the init_timeout
+        if self.connection_state != PeerConnectionState.AWAITING_INIT:
+            super()._extend_read_timeout()
 
     def _get_read_timeout(self) -> Optional[float]:
         if self.connection_state == PeerConnectionState.AWAITING_INIT:
