@@ -500,6 +500,7 @@ class TestNetworkManager:
                         await task
 
         assert network._peer_connection_attempts == {}
+        assert network._direct_connection_parents == {}
         await self._wait_for_connection_tasks(network)
 
     @pytest.mark.asyncio
@@ -534,3 +535,4 @@ class TestNetworkManager:
 
         connection.disconnect.assert_awaited_once_with(CloseReason.REQUESTED)
         assert network._peer_connection_attempts == {}
+        assert network._direct_connection_parents == {}

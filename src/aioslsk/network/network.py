@@ -1,7 +1,6 @@
 from __future__ import annotations
 import asyncio
 from async_upnp_client.profiles.igd import PortMappingEntry
-from contextvars import ContextVar
 from dataclasses import dataclass
 import enum
 from functools import partial
@@ -169,12 +168,6 @@ class PeerFuture(asyncio.Future, Generic[PeerConnectionT]):
         self.typ: str = typ
 
 
-_current_attempt_task: ContextVar[Optional[asyncio.Task]] = ContextVar('current_attempt_task', default=None)
-"""Task of the connection attempt the current code is running in. The tasks
-created by the attempt inherit this value
-"""
-
-
 @dataclass
 class PeerConnectionAttempt:
     """Attempt to connect to a peer, shared by everyone needing the connection"""
@@ -218,6 +211,8 @@ class Network:
         # Operational
         self._create_peer_connection_tasks: list[asyncio.Task] = []
         self._peer_connection_attempts: dict[tuple[str, str], PeerConnectionAttempt] = {}
+        # Tasks making a direct connection and the task that is waiting for it
+        self._direct_connection_parents: dict[asyncio.Task, Optional[asyncio.Task]] = {}
         self._log_connections_task: BackgroundTask = BackgroundTask(
             interval=10, task_coro=self._log_connections_job, preempt_wait=True, name='log-connections-task'
         )
@@ -610,6 +605,8 @@ class Network:
             self._make_direct_connection(ticket, username, typ, ip=ip, port=port, obfuscate=obfuscate),
             name=f"direct-connect-{username}-{typ}-{ticket}",
         )
+        self._direct_connection_parents[direct_task] = asyncio.current_task()
+        direct_task.add_done_callback(self._direct_connection_parents.pop)
         indirect_task = asyncio.create_task(
             self._make_indirect_connection(ticket, username, typ), name=f"indirect-connect-{username}-{typ}-{ticket}"
         )
@@ -716,7 +713,7 @@ class Network:
         attempt = self._peer_connection_attempts.get(key)
         if attempt is None:
             attempt = PeerConnectionAttempt(
-                asyncio.create_task(self._run_peer_connection_attempt(username, typ), name=f"connect-{username}-{typ}")
+                asyncio.create_task(self.create_peer_connection(username, typ), name=f"connect-{username}-{typ}")
             )
             self._peer_connection_attempts[key] = attempt
             attempt.task.add_done_callback(lambda _: self._remove_peer_connection_attempt(key, attempt))
@@ -743,10 +740,6 @@ class Network:
             raise PeerConnectionError(f"connection attempt was cancelled ({username=}, {typ=})")
 
         return attempt.task.result()
-
-    async def _run_peer_connection_attempt(self, username: str, typ: str) -> PeerConnection:
-        _current_attempt_task.set(asyncio.current_task())
-        return await self.create_peer_connection(username, typ)
 
     def _remove_peer_connection_attempt(self, key: tuple[str, str], attempt: PeerConnectionAttempt):
         if self._peer_connection_attempts.get(key) is attempt:
@@ -1317,20 +1310,22 @@ class Network:
             self._create_peer_connection_tasks.remove(task)
 
     def _cancel_all_tasks(self) -> list[asyncio.Task]:
-        """Cancels all tasks except for the current task: an event listener that
-        is called from a connection task could be disconnecting the network.
-        For the same reason the connection attempt that is waiting for the
-        current task is not cancelled
+        """Cancels all tasks except for the current task and the task waiting for
+        it: an event listener that is called from a connection task could be
+        disconnecting the network
 
         :return: list of connection tasks that were cancelled
         """
         current_task = asyncio.current_task()
-        connection_tasks = [task for task in self._create_peer_connection_tasks if task is not current_task]
-        connection_tasks.extend(
-            attempt.task
-            for attempt in self._peer_connection_attempts.values()
-            if attempt.task is not _current_attempt_task.get()
-        )
+        excluded_tasks = {current_task}
+        if current_task in self._direct_connection_parents:
+            excluded_tasks.add(self._direct_connection_parents[current_task])
+
+        all_tasks = [
+            *self._create_peer_connection_tasks,
+            *(attempt.task for attempt in self._peer_connection_attempts.values()),
+        ]
+        connection_tasks = [task for task in all_tasks if task not in excluded_tasks]
         for task in connection_tasks:
             task.cancel()
 
