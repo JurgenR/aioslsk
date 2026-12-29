@@ -41,6 +41,7 @@ from .primitives import (
     SimilarUser,
     Recommendation,
     RoomTicker,
+    SearchCorrelation,
 )
 
 
@@ -157,7 +158,9 @@ class Login(ServerMessage):
         greeting: Optional[str] = field(default=None, metadata={'type': string, 'if_true': 'success'})
         ip: Optional[str] = field(default=None, metadata={'type': ipaddr, 'if_true': 'success'})
         md5hash: Optional[str] = field(default=None, repr=False, metadata={'type': string, 'if_true': 'success'})
-        is_supporter: Optional[bool] = field(default=None, metadata={'type': boolean, 'if_true': 'success'})
+        is_supporter: Optional[bool] = field(
+            default=None, metadata={'type': boolean, 'if_true': 'success', 'optional': True}
+        )
         reason: Optional[str] = field(default=None, metadata={'type': string, 'if_false': 'success'})
 
         @property
@@ -978,7 +981,9 @@ class GetUserList(ServerMessage):
         users_status: list[int] = field(metadata={'type': array, 'subtype': uint32})
         users_stats: list[UserStats] = field(metadata={'type': array, 'subtype': UserStats})
         users_slots_free: list[int] = field(metadata={'type': array, 'subtype': uint32})
-        users_countries: list[str] = field(metadata={'type': array, 'subtype': string})
+        users_countries: list[str] = field(
+            default_factory=list, metadata={'type': array, 'subtype': string, 'optional': True}
+        )
 
 
 class TunneledMessage(ServerMessage):
@@ -1850,10 +1855,12 @@ class PublicChatMessage(ServerMessage):
         message: str = field(metadata={'type': string})
 
 
-class GetRelatedSearches(ServerMessage):
+class GetSearchCorrelations(ServerMessage):
     """Usually this is sent by the client right after the :ref:`FileSearch`
-    message using the same `query` to retrieve the related searches for that
-    query
+    message using the same ``query`` to retrieve the search terms related to
+    that query
+
+    The server is known to return an empty list since at least 2018
 
     :status: USED
     """
@@ -1867,7 +1874,7 @@ class GetRelatedSearches(ServerMessage):
     class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x99)
         query: str = field(metadata={'type': string})
-        related_searches: list[str] = field(metadata={'type': array, 'subtype': string})
+        correlations: list[SearchCorrelation] = field(metadata={'type': array, 'subtype': SearchCorrelation})
 
 
 class ExcludedSearchPhrases(ServerMessage):
@@ -2024,7 +2031,7 @@ class PeerSharesReply(PeerMessage):
         MESSAGE_ID = uint32(0x05)
         directories: list[DirectoryData] = field(metadata={'type': array, 'subtype': DirectoryData})
         attribute_translation_table: list[AttributeTranslationTableEntry] = field(
-            default_factory=list, metadata={'type': array, 'subtype': AttributeTranslationTableEntry}
+            default_factory=list, metadata={'type': array, 'subtype': AttributeTranslationTableEntry, 'optional': True}
         )
         locked_directories: Optional[list[DirectoryData]] = field(
             default=None, metadata={'type': array, 'subtype': DirectoryData, 'optional': True}
@@ -2073,7 +2080,7 @@ class PeerSearchReply(PeerMessage):
         avg_speed: int = field(metadata={'type': uint32})
         queue_size: int = field(metadata={'type': uint32})
         attribute_translation_table: list[AttributeTranslationTableEntry] = field(
-            default_factory=list, metadata={'type': array, 'subtype': AttributeTranslationTableEntry}
+            default_factory=list, metadata={'type': array, 'subtype': AttributeTranslationTableEntry, 'optional': True}
         )
         locked_results: Optional[list[FileData]] = field(
             default=None, metadata={'type': array, 'subtype': FileData, 'optional': True}
