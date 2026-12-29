@@ -715,7 +715,7 @@ class PeerConnection(DataConnection):
         self.transfer_read_timeout: float = transfer_read_timeout
         self.init_timeout: float = init_timeout
         self.first_message_timeout: float = first_message_timeout
-        self._has_exchanged_messages: bool = False
+        self._is_used: bool = False
 
         self.incoming: bool = incoming
         self.connection_state = PeerConnectionState.AWAITING_INIT
@@ -732,25 +732,27 @@ class PeerConnection(DataConnection):
     async def receive_message(self) -> Optional[bytes]:
         message = await super().receive_message()
         if message:
-            self._set_message_exchanged()
+            self._mark_as_used()
 
         return message
 
     async def send_message(self, message: bytes | MessageDataclass):
-        self._set_message_exchanged()
+        self._mark_as_used()
         await super().send_message(message)
 
-    def _set_message_exchanged(self):
-        # Initialization messages do not count
+    def _mark_as_used(self):
+        """Marks that a message was sent or received after the connection was
+        initialized. Until then the ``first_message_timeout`` applies
+        """
         if self.connection_state != PeerConnectionState.AWAITING_INIT:
-            self._has_exchanged_messages = True
+            self._is_used = True
 
     def _get_read_timeout(self) -> Optional[float]:
         if self.connection_state == PeerConnectionState.AWAITING_INIT:
             return self.init_timeout
 
         # Distributed connections can be silent for a longer time
-        if self.connection_type == PeerConnectionType.PEER and not self._has_exchanged_messages:
+        if self.connection_type == PeerConnectionType.PEER and not self._is_used:
             return self.first_message_timeout
 
         return super()._get_read_timeout()

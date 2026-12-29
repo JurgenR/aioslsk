@@ -169,7 +169,7 @@ class TestNetwork:
         monkeypatch.setattr(
             PeerConnection,
             '_get_read_timeout',
-            lambda connection: connection.read_timeout if connection._has_exchanged_messages else 0.5,
+            lambda connection: connection.read_timeout if connection._is_used else 0.5,
         )
         client_1.settings.network.peer.connect_mode = PeerConnectMode.RACE
         await wait_until_clients_initialized(mock_server, amount=2)
