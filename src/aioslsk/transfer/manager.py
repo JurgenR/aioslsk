@@ -829,7 +829,8 @@ class TransferManager(BaseManager):
     async def _queue_remotely(self, transfer: Transfer):
         """Remotely queue the given transfer. If the message was successfully
         delivered the ``remotely_queued`` flag will be set for the transfer,
-        otherwise it is requested again after a delay
+        otherwise it is placed back in the queue and requested again after a
+        delay
         """
         logger.debug("attempting to queue transfer remotely : %s", transfer)
         try:
@@ -837,6 +838,13 @@ class TransferManager(BaseManager):
 
         except (ConnectionWriteError, PeerConnectionError) as exc:
             logger.debug("failed to queue transfer remotely : %s : %r", transfer, exc)
+            # The peer could already have denied the download or started the
+            # transfer
+            is_waiting = transfer.queue_denied_reason is None and _should_be_remotely_queued(transfer)
+            if is_waiting and transfer.state.VALUE != TransferState.QUEUED:
+                await transfer.state.queue()
+
+            # Do this last, changing the state to queued resets the attempts
             transfer.increase_queue_attempts()
 
         else:

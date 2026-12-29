@@ -1354,13 +1354,31 @@ class TestFailedDownloadRequests(DownloadRequestTests):
         download.state = TransferState.init_from_state(state, download)
         assert await self._fail(manager, exception) == ['file0.mp3']
 
-        assert download.state.VALUE == state
+        assert download.state.VALUE == TransferState.QUEUED
+        assert download.queue_attempts == 1
         assert await self._manage(manager) == []
 
         self._pass_time(manager, QUEUE_RETRY_MIN_DELAY + 1)
         assert await self._manage(manager) == ['file0.mp3']
         assert download.remotely_queued is True
         assert download.queue_attempts == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('state', [TransferState.INITIALIZING, TransferState.DOWNLOADING, TransferState.COMPLETE])
+    async def test_requestFailed_transferStarted_shouldKeepState(
+        self, manager: TransferManager, state: TransferState.State
+    ):
+        """The uploader started the transfer while the request was being sent"""
+        (download,) = await self._add_downloads(manager, 1)
+
+        async def start_transfer(*args):
+            download.state = TransferState.init_from_state(state, download)
+            raise PeerConnectionError("failed")
+
+        manager._network.send_peer_messages.side_effect = start_transfer
+        assert await self._manage(manager) == ['file0.mp3']
+
+        assert download.state.VALUE == state
 
     @pytest.mark.asyncio
     async def test_requestRepeatedlyFailed_shouldIncreaseDelay(self, manager: TransferManager):
