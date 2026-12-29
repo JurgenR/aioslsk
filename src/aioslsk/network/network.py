@@ -11,6 +11,7 @@ from typing import Any, Generic, Optional, TypeVar, TYPE_CHECKING
 from ..constants import (
     DEFAULT_LISTENING_HOST,
     PEER_INDIRECT_CONNECT_TIMEOUT,
+    PEER_LATE_CONNECT_TIMEOUT,
 )
 from .connection import (
     Connection,
@@ -89,8 +90,17 @@ class PeerConnectMode(enum.Enum):
     FALLBACK = 'fallback'
     """Attempt direct connection first, fallback on indirect connection"""
     RACE = 'race'
-    """Attempt both direct and indirect connection at the same time. First to
-    connect will be used and the other will be disconnected
+    """Attempt both direct and indirect connection at the same time. The first
+    to connect will be used, the direct connection is preferred if both connect
+    at the same time
+
+    For peer (P) connections the indirect attempt continues for a limited time
+    if the direct connection was first. The additional connection is kept
+    because the peer could use it to send its messages, it is closed if it is
+    not used
+
+    In all other cases the remaining attempt is cancelled or the additional
+    connection is disconnected
     """
 
 
@@ -290,7 +300,8 @@ class Network:
         """Cancels all connection creation tasks and disconnects all current
         open connections
         """
-        self._cancel_all_tasks()
+        connection_tasks = self._cancel_all_tasks()
+        await asyncio.gather(*connection_tasks, return_exceptions=True)
 
         connections: list[Connection] = [self.server_connection]
         connections.extend(self.peer_connections)
@@ -571,7 +582,14 @@ class Network:
         port: Optional[int] = None,
         obfuscate: bool = False,
     ) -> PeerConnection:
+        """Attempts the direct and indirect connection at the same time and
+        returns the first one to succeed
 
+        The request for the indirect connection cannot be taken back: the peer
+        can still connect to us and send its messages over that connection. For
+        peer (P) connections the attempt continues in the background and the
+        additional connection is kept open to not lose those messages
+        """
         direct_task = asyncio.create_task(
             self._make_direct_connection(ticket, username, typ, ip=ip, port=port, obfuscate=obfuscate),
             name=f"direct-connect-{username}-{typ}-{ticket}",
@@ -601,13 +619,18 @@ class Network:
 
             # Collect all created connections, ignoring failures
             connections = []
-            for done_task in done:
+            # Direct connection first, the indirect connection is the additional one
+            for done_task in (task for task in (direct_task, indirect_task) if task in done):
                 try:
                     connections.append(done_task.result())
                 except Exception:
                     pass
 
             if connections:
+                if typ == PeerConnectionType.PEER and indirect_task in pending:
+                    pending.remove(indirect_task)
+                    self._continue_indirect_connection(indirect_task)
+
                 if pending:
                     for pending_task in pending:
                         logger.debug("cancelling connect task : %s", pending_task.get_name())
@@ -615,12 +638,20 @@ class Network:
 
                     await asyncio.gather(*pending, return_exceptions=True)
 
-                if len(connections) > 1:
+                if len(connections) > 1 and typ != PeerConnectionType.PEER:
                     await connections[1].disconnect(CloseReason.REQUESTED)
 
                 return connections[0]
 
         raise PeerConnectionError(f"failed to connect to peer {username} ({typ=}, {ticket=})")
+
+    def _continue_indirect_connection(self, task: asyncio.Task[PeerConnection]):
+        """Continues an attempt to make an indirect connection in the background
+        for a limited amount of time
+        """
+        timeout_handle = asyncio.get_running_loop().call_later(PEER_LATE_CONNECT_TIMEOUT, task.cancel)
+        self._create_peer_connection_tasks.append(task)
+        task.add_done_callback(partial(self._continue_indirect_connection_callback, timeout_handle))
 
     async def _get_peer_address(self, username: str) -> tuple[str, int, int]:
         """Requests the peer address for the given ``username`` from the server.
@@ -671,7 +702,8 @@ class Network:
     ):
 
         logger.debug("removing expected incoming connection with ticket : %d", ticket)
-        self._expected_connection_futures.pop(ticket)
+        if self._expected_connection_futures.get(ticket) is connection_future:
+            del self._expected_connection_futures[ticket]
 
     def create_server_response_future(
         self,
@@ -1093,7 +1125,8 @@ class Network:
         waiting for it to be completed (see ``_make_indirect_connection``). Full
         initialization of the connection should be done in that method.
 
-        In any other case we disconnect the connection.
+        In any other case we disconnect the connection. This includes not
+        receiving the message in time
 
         :param connection: the accepted :class:`.PeerConnection`
         """
@@ -1123,13 +1156,15 @@ class Network:
 
         elif isinstance(peer_init_message, PeerPierceFirewall.Request):
             ticket = peer_init_message.ticket
-            try:
-                connection_future = self._expected_connection_futures[ticket]
-            except KeyError:
+            # Remove the ticket before doing anything else, it can be used once
+            connection_future = self._expected_connection_futures.pop(ticket, None)
+
+            if connection_future is None or connection_future.done():
                 logger.warning(
                     "%s:%d : unknown pierce firewall ticket : %d", connection.hostname, connection.port, ticket
                 )
                 await connection.disconnect(CloseReason.REQUESTED)
+
             else:
                 connection.username = connection_future.username
                 connection.connection_type = connection_future.typ
@@ -1137,7 +1172,12 @@ class Network:
 
                 await self._event_bus.emit(PeerInitializedEvent(connection, requested=True))
 
-                connection_future.set_result(connection)
+                # The attempt could have been cancelled in the meantime
+                if connection_future.done():
+                    await connection.disconnect(CloseReason.REQUESTED)
+
+                else:
+                    connection_future.set_result(connection)
 
         else:
             logger.warning(
@@ -1194,9 +1234,39 @@ class Network:
         finally:
             self._create_peer_connection_tasks.remove(task)
 
-    def _cancel_all_tasks(self):
-        for task in self._create_peer_connection_tasks:
+    def _continue_indirect_connection_callback(
+        self,
+        timeout_handle: asyncio.TimerHandle,
+        task: asyncio.Task[PeerConnection],
+    ):
+        """Callback for an indirect connection attempt that continued in the
+        background
+        """
+        timeout_handle.cancel()
+        try:
+            task.result()
+
+        except asyncio.CancelledError:
+            logger.debug("stopped waiting for additional connection : %s", task.get_name())
+
+        except Exception as exc:
+            logger.debug("additional connection failed : %s : %r", task.get_name(), exc)
+
+        finally:
+            self._create_peer_connection_tasks.remove(task)
+
+    def _cancel_all_tasks(self) -> list[asyncio.Task]:
+        """Cancels all tasks except for the current task: an event listener that
+        is called from a connection task could be disconnecting the network
+
+        :return: list of connection tasks that were cancelled
+        """
+        current_task = asyncio.current_task()
+        connection_tasks = [task for task in self._create_peer_connection_tasks if task is not current_task]
+        for task in connection_tasks:
             task.cancel()
 
         self._log_connections_task.cancel()
         self._upnp_task.cancel()
+
+        return connection_tasks

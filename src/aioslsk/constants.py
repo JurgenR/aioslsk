@@ -10,8 +10,19 @@ PEER_CONNECT_TIMEOUT: float = 10
 """Direct connection timeout"""
 PEER_INDIRECT_CONNECT_TIMEOUT: float = 60
 """Indirect connection timeout"""
+PEER_LATE_CONNECT_TIMEOUT: float = 10
+"""Timeout for the indirect connection after the direct connection to the same
+peer was successful
+"""
 PEER_INIT_TIMEOUT: float = 5
-"""Timeout waiting for Peer Initialization message"""
+"""Timeout waiting for the initialization message (PeerInit or PeerPierceFirewall)
+on an accepted connection
+"""
+PEER_FIRST_MESSAGE_TIMEOUT: float = 10
+"""Timeout waiting for the first message on a peer (P) connection after it has
+been initialized. Once a message is sent or received the PEER_READ_TIMEOUT is
+used
+"""
 PEER_READ_TIMEOUT: float = 60
 """Timeout waiting for message on a peer or distributed connection"""
 TRANSFER_TIMEOUT: float = 180

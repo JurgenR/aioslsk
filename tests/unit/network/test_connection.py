@@ -1,6 +1,9 @@
 from aioslsk.constants import (
     MAX_MESSAGE_SIZE,
     MAX_SMALL_MESSAGE_SIZE,
+    PEER_FIRST_MESSAGE_TIMEOUT,
+    PEER_INIT_TIMEOUT,
+    PEER_READ_TIMEOUT,
     SERVER_KEEPALIVE_COUNT,
     SERVER_KEEPALIVE_IDLE,
     SERVER_KEEPALIVE_INTERVAL,
@@ -266,7 +269,9 @@ class TestDataConnection:
 
             deadline = connection._read_timeout_object.when()
             assert deadline is not None
-            assert 0 < deadline - get_running_loop().time() <= 60
+            # Do not subtract, the result can be slightly larger due to rounding
+            now = get_running_loop().time()
+            assert now < deadline <= now + 60
 
     @pytest.mark.asyncio
     async def test_extendReadTimeout_shouldNotShorten(self, network: Network):
@@ -492,6 +497,87 @@ class TestPeerConnection:
         conn = PeerConnection(hostname=ip, port=port, network=network)
         assert conn.state == ConnectionState.UNINITIALIZED
         assert conn.connection_state == PeerConnectionState.AWAITING_INIT
+
+    async def _start_reader(self, network: Network, typ: str = PeerConnectionType.PEER) -> PeerConnection:
+        network.on_message_received = AsyncMock()
+        connection = self._create_connection(network)
+        connection.obfuscated = False
+        connection.connection_type = typ
+        connection._reader = StreamReader()
+        connection._writer = Mock(drain=AsyncMock())
+        connection.set_connection_state(PeerConnectionState.ESTABLISHED)
+        await sleep(0.01)
+
+        return connection
+
+    def _assert_time_left(self, connection: PeerConnection, expected: float):
+        time_left = connection._read_timeout_object.when() - get_running_loop().time()
+        assert time_left == pytest.approx(expected, abs=1)
+
+    @pytest.mark.parametrize(
+        'typ,expected',
+        [
+            (PeerConnectionType.PEER, PEER_FIRST_MESSAGE_TIMEOUT),
+            (PeerConnectionType.DISTRIBUTED, PEER_READ_TIMEOUT),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_firstMessageTimeout(self, network: Network, typ: str, expected: float):
+        connection = await self._start_reader(network, typ)
+
+        self._assert_time_left(connection, expected)
+        connection.stop_reader_task()
+
+    @pytest.mark.asyncio
+    async def test_initTimeout(self, network: Network):
+        connection = self._create_connection(network)
+        connection._reader = StreamReader()
+        task = create_task(connection.receive_message())
+        await sleep(0.01)
+
+        self._assert_time_left(connection, PEER_INIT_TIMEOUT)
+
+        # The initialization message is not the first message
+        connection._reader.feed_data(PeerInit.Request('user', 'P', 1).serialize())
+        await task
+        connection.connection_state = PeerConnectionState.ESTABLISHED
+        assert connection._get_read_timeout() == PEER_FIRST_MESSAGE_TIMEOUT
+
+    @pytest.mark.asyncio
+    async def test_firstMessageTimeout_sendMessageBeforeReading_shouldUseReadTimeout(self, network: Network):
+        connection = self._create_connection(network)
+        connection._reader = StreamReader()
+        connection._writer = Mock(drain=AsyncMock())
+        await connection.send_message(PeerInit.Request('user', 'P', 1))
+        connection.set_connection_state(PeerConnectionState.ESTABLISHED)
+
+        # The reader task has not started reading yet
+        assert connection._read_timeout_object is None
+        await connection.send_message(PeerPlaceInQueueRequest.Request('myfile.mp3'))
+        await sleep(0.01)
+
+        self._assert_time_left(connection, PEER_READ_TIMEOUT)
+        connection.stop_reader_task()
+
+    @pytest.mark.asyncio
+    async def test_firstMessageTimeout_sendMessage_shouldUseReadTimeout(self, network: Network):
+        connection = await self._start_reader(network)
+
+        await connection.send_message(PeerPlaceInQueueRequest.Request('myfile.mp3'))
+
+        self._assert_time_left(connection, PEER_READ_TIMEOUT)
+        connection.stop_reader_task()
+
+    @pytest.mark.asyncio
+    async def test_firstMessageTimeout_receiveMessage_shouldUseReadTimeout(self, network: Network):
+        connection = await self._start_reader(network)
+
+        connection._reader.feed_data(PeerPlaceInQueueRequest.Request('myfile.mp3').serialize())
+        await sleep(0.01)
+
+        network.on_message_received.assert_awaited_once()
+        self._assert_time_left(connection, PEER_READ_TIMEOUT)
+        connection.stop_reader_task()
 
     @pytest.mark.parametrize(
         "peer_state,peer_type,message",

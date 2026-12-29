@@ -17,6 +17,8 @@ from ..constants import (
     MAX_MESSAGE_SIZE,
     MAX_SMALL_MESSAGE_SIZE,
     PEER_CONNECT_TIMEOUT,
+    PEER_FIRST_MESSAGE_TIMEOUT,
+    PEER_INIT_TIMEOUT,
     PEER_READ_TIMEOUT,
     SERVER_CONNECT_TIMEOUT,
     SERVER_KEEPALIVE_COUNT,
@@ -315,6 +317,12 @@ class DataConnection(Connection, abc.ABC):
 
     # Read/write methods
 
+    def _get_read_timeout(self) -> Optional[float]:
+        """Returns the timeout for receiving a message in the current state of
+        the connection
+        """
+        return self.read_timeout
+
     async def _message_reader_loop(self):
         """Message reader loop. This will loop until the connection is closed or
         the network is closed
@@ -444,7 +452,7 @@ class DataConnection(Connection, abc.ABC):
         :return: The message as a ``bytes`` object. ``None`` if the connection
             returned EOF
         """
-        return await self._read(self._read_message(), timeout=self.read_timeout)
+        return await self._read(self._read_message(), timeout=self._get_read_timeout())
 
     async def receive_message_object(self) -> Optional[MessageDataclass]:
         """Receives a single message and parses it to a :class:`.MessageDataclass`
@@ -673,6 +681,20 @@ class ServerConnection(DataConnection):
 
 
 class PeerConnection(DataConnection):
+    """Connection to another peer. Different timeouts are used for reading
+    depending on what the connection is waiting for:
+
+    * The initialization message (:class:`.PeerInit` or
+      :class:`.PeerPierceFirewall`) on an accepted connection:
+      ``init_timeout``
+    * The first message after a peer (P) connection has been initialized:
+      ``first_message_timeout``. This closes connections that are not being used,
+      for example when both the direct and indirect connection were made
+    * Any message after the first message was sent or received, and all messages
+      on distributed (D) connections: ``read_timeout``
+    * Data on file (F) connections: ``transfer_read_timeout``
+    """
+
     def __init__(
         self,
         hostname: str,
@@ -684,11 +706,16 @@ class PeerConnection(DataConnection):
         incoming: bool = False,
         read_timeout: float = PEER_READ_TIMEOUT,
         transfer_read_timeout: float = TRANSFER_TIMEOUT,
+        init_timeout: float = PEER_INIT_TIMEOUT,
+        first_message_timeout: float = PEER_FIRST_MESSAGE_TIMEOUT,
     ):
 
         super().__init__(hostname, port, network, obfuscated=obfuscated, read_timeout=read_timeout)
 
         self.transfer_read_timeout: float = transfer_read_timeout
+        self.init_timeout: float = init_timeout
+        self.first_message_timeout: float = first_message_timeout
+        self._is_used: bool = False
 
         self.incoming: bool = incoming
         self.connection_state = PeerConnectionState.AWAITING_INIT
@@ -701,6 +728,34 @@ class PeerConnection(DataConnection):
 
     async def connect(self, timeout: float = PEER_CONNECT_TIMEOUT):
         await super().connect(timeout=timeout)
+
+    async def receive_message(self) -> Optional[bytes]:
+        message = await super().receive_message()
+        if message:
+            self._mark_as_used()
+
+        return message
+
+    async def send_message(self, message: bytes | MessageDataclass):
+        self._mark_as_used()
+        await super().send_message(message)
+
+    def _mark_as_used(self):
+        """Marks that a message was sent or received after the connection was
+        initialized. Until then the ``first_message_timeout`` applies
+        """
+        if self.connection_state != PeerConnectionState.AWAITING_INIT:
+            self._is_used = True
+
+    def _get_read_timeout(self) -> Optional[float]:
+        if self.connection_state == PeerConnectionState.AWAITING_INIT:
+            return self.init_timeout
+
+        # Distributed connections can be silent for a longer time
+        if self.connection_type == PeerConnectionType.PEER and not self._is_used:
+            return self.first_message_timeout
+
+        return super()._get_read_timeout()
 
     def _get_max_message_size(self) -> int:
         if (
