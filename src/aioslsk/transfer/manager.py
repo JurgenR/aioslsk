@@ -764,7 +764,10 @@ class TransferManager(BaseManager):
                 download.reset_queue_attempts()
 
     async def _retry_downloads_job(self):
-        if self._denied_downloads or any(download.queue_attempts for download in self.get_downloads()):
+        has_failed_requests = any(
+            download.queue_attempts and _should_be_remotely_queued(download) for download in self.get_downloads()
+        )
+        if self._denied_downloads or has_failed_requests:
             self.request_management_cycle(_RequestFlag.TRANSFER_CHANGE)
 
     def _get_accepted_downloads(self, username: str) -> list[Transfer]:

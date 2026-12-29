@@ -1386,6 +1386,19 @@ class TestFailedDownloadRequests(DownloadRequestTests):
         assert manager._management_queue.qsize() == 1
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('stop', ['pause', 'abort'])
+    async def test_job_stoppedDownload_shouldNotRequestCycle(self, manager: TransferManager, stop: str):
+        (download,) = await self._add_downloads(manager, 1)
+        await self._fail(manager)
+        await getattr(manager, stop)(download)
+        while not manager._management_queue.empty():
+            manager._management_queue.get_nowait()
+
+        await manager._retry_downloads_job()
+
+        assert manager._management_queue.empty()
+
+    @pytest.mark.asyncio
     async def test_otherRequestSucceeds_shouldRetryForSameUser(self, manager: TransferManager):
         await self._add_downloads(manager, 1)
         await self._add_downloads(manager, 1, username='other')
