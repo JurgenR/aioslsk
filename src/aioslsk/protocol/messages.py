@@ -1467,16 +1467,48 @@ class GiveUserPrivileges(ServerMessage):
 
 
 class PrivilegesNotification(ServerMessage):
+    """Informs a user of privileges. SoulSeek NS 157 sends this after logging in
+    with its own username and an increasing ``notification_id``
+
+    When SoulSeek NS 157 receives this message it marks the user as privileged
+    and responds with :ref:`PrivilegesNotificationAck` using the same parameters
+
+    It is not known which users the server sends this message to. SoulSeekQt
+    does not send or handle this message
+
+    :status: DEPRECATED
+    """
+
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x7C)
         notification_id: int = field(metadata={'type': uint32})
         username: str = field(metadata={'type': string})
 
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x7C)
+        notification_id: int = field(metadata={'type': uint32})
+        username: str = field(metadata={'type': string})
+
 
 class PrivilegesNotificationAck(ServerMessage):
+    """Acknowledges a :ref:`PrivilegesNotification`, ``notification_id`` is the
+    value from that message. The response does not contain the username
+
+    SoulSeekQt does not send or handle this message
+
+    :status: DEPRECATED
+    """
+
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x7D)
+        notification_id: int = field(metadata={'type': uint32})
+        username: str = field(metadata={'type': string})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x7D)
         notification_id: int = field(metadata={'type': uint32})
 
@@ -1505,6 +1537,28 @@ class BranchRoot(ServerMessage):
         username: str = field(metadata={'type': string})
 
 
+class DeliveryReport(ServerMessage):
+    """Used by the server to measure the delivery of messages in the distributed
+    network
+
+    When SoulSeek NS 157 receives a ``report_id`` higher than the previous one
+    it sends the same value back to the server and passes it on to its children.
+    SoulSeekQt only logs this message
+
+    :status: DEPRECATED
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x80)
+        report_id: int = field(metadata={'type': uint32})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x80)
+        report_id: int = field(metadata={'type': uint32})
+
+
 class ChildDepth(ServerMessage):
     """Notify the server of the depth of the distributed tree below us. See
     :ref:`DistributedChildDepth` for how the ``depth`` is determined
@@ -1531,6 +1585,20 @@ class ResetDistributed(ServerMessage):
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x82)
+
+
+class Flood(ServerMessage):
+    """The purpose of this message is unknown. SoulSeek NS 157 only increases a
+    counter when receiving this message and ignores the ``value``. SoulSeekQt
+    does not handle this message
+
+    :status: DEPRECATED
+    """
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x83)
+        value: int = field(metadata={'type': uint32})
 
 
 class BanUser(ServerMessage):
@@ -1699,10 +1767,19 @@ class TogglePrivateRoomInvites(ServerMessage):
 class NewPassword(ServerMessage):
     """Modifies the user's password
 
-    :status: USED"""
+    The response contains a password as well. When exactly the server sends it
+    has not been verified
+
+    :status: USED
+    """
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x8E)
+        password: str = field(repr=False, metadata={'type': string})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x8E)
         password: str = field(repr=False, metadata={'type': string})
 
@@ -1918,6 +1995,23 @@ class CannotConnect(ServerMessage):
         ticket: int = field(metadata={'type': uint32})
 
 
+class DeprecatedCannotCreateRoom(ServerMessage):
+    """Sent by the server when a room could not be created. SoulSeekQt does not
+    handle this message, see :ref:`CannotCreateRoom` for the message currently
+    in use
+
+    Client versions 115 and below expect different parameters: an unused
+    ``uint32``, the name of the room and a reason
+
+    :status: DEPRECATED
+    """
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x03EA)
+        room: str = field(metadata={'type': string})
+
+
 class CannotCreateRoom(ServerMessage):
     """Sent by the server when attempting to create/join a private room which
     already exists or the user is not a member of
@@ -2004,8 +2098,9 @@ class PeerSharesReply(PeerMessage):
     """Response to PeerSharesRequest. The response should include empty parent
     directories.
 
-    The ``attribute_translation_table`` is no longer filled or used by any
-    client, for more information see: :ref:`attribute-information`
+    The ``attribute_translation_table`` was used by SoulSeek NS 156 and 157.
+    SoulSeekQt always sends an empty table and ignores the table it receives,
+    for more information see: :ref:`attribute-information`
 
     The content of the payload is compressed using zlib
 
@@ -2048,8 +2143,9 @@ class PeerSharesReply(PeerMessage):
 class PeerSearchReply(PeerMessage):
     """Response to a search request
 
-    The ``attribute_translation_table`` is no longer filled or used by any
-    client, for more information see: :ref:`attribute-information`
+    The ``attribute_translation_table`` was used by SoulSeek NS 156 and 157.
+    SoulSeekQt always sends an empty table and ignores the table it receives,
+    for more information see: :ref:`attribute-information`
 
     The content of the payload is compressed using zlib
 
