@@ -696,11 +696,38 @@ class PeerConnection(DataConnection):
 
         self.username: Optional[str] = username
 
+        self._original_read_timeout: Optional[float] = None
+
         self.download_rate_limiter: RateLimiter = UnlimitedRateLimiter()
         self.upload_rate_limiter: RateLimiter = UnlimitedRateLimiter()
 
     async def connect(self, timeout: float = PEER_CONNECT_TIMEOUT):
         await super().connect(timeout=timeout)
+
+    def shorten_read_timeout(self, timeout: float):
+        """Uses a shorter read timeout until the first message is sent or
+        received, starting from now
+
+        :param timeout: read timeout in seconds
+        """
+        if self._original_read_timeout is None:
+            self._original_read_timeout = self.read_timeout
+
+        self.read_timeout = timeout
+        if self._read_timeout_object:
+            try:
+                self._read_timeout_object.reschedule(asyncio.get_running_loop().time() + timeout)
+
+            except RuntimeError:
+                # Possible if there is currently no active read
+                pass
+
+    def _extend_read_timeout(self):
+        if self._original_read_timeout is not None:
+            self.read_timeout = self._original_read_timeout
+            self._original_read_timeout = None
+
+        super()._extend_read_timeout()
 
     def _get_max_message_size(self) -> int:
         if (

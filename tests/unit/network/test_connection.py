@@ -493,6 +493,58 @@ class TestPeerConnection:
         assert conn.state == ConnectionState.UNINITIALIZED
         assert conn.connection_state == PeerConnectionState.AWAITING_INIT
 
+    @pytest.mark.asyncio
+    async def test_shortenReadTimeout_shouldApplyToCurrentRead(self, network: Network):
+        connection = self._create_connection(network)
+
+        async with timeout(60) as connection._read_timeout_object:
+            connection.shorten_read_timeout(10)
+
+            deadline = connection._read_timeout_object.when()
+            assert deadline == pytest.approx(get_running_loop().time() + 10, abs=1)
+
+        assert connection.read_timeout == 10
+
+    @pytest.mark.asyncio
+    async def test_shortenReadTimeout_noActiveRead(self, network: Network):
+        connection = self._create_connection(network)
+        async with timeout(60) as connection._read_timeout_object:
+            pass
+
+        connection.shorten_read_timeout(10)
+
+        assert connection.read_timeout == 10
+
+    @pytest.mark.asyncio
+    async def test_shortenReadTimeout_sendMessage_shouldRestore(self, network: Network):
+        connection = self._create_connection(network)
+        connection._writer = Mock(drain=AsyncMock())
+        original_timeout = connection.read_timeout
+
+        async with timeout(60) as connection._read_timeout_object:
+            connection.shorten_read_timeout(10)
+            await connection.send_message(PeerPlaceInQueueRequest.Request('myfile.mp3'))
+
+            deadline = connection._read_timeout_object.when()
+            assert deadline == pytest.approx(get_running_loop().time() + original_timeout, abs=1)
+
+        assert connection.read_timeout == original_timeout
+
+    @pytest.mark.asyncio
+    async def test_shortenReadTimeout_receiveMessage_shouldRestore(self, network: Network):
+        connection = self._create_connection(network)
+        connection.obfuscated = False
+        connection.connection_state = PeerConnectionState.ESTABLISHED
+        connection._reader = StreamReader()
+        original_timeout = connection.read_timeout
+        connection.shorten_read_timeout(10)
+
+        message = PeerPlaceInQueueRequest.Request('myfile.mp3')
+        connection._reader.feed_data(message.serialize())
+
+        assert await connection.receive_message_object() == message
+        assert connection.read_timeout == original_timeout
+
     @pytest.mark.parametrize(
         "peer_state,peer_type,message",
         [

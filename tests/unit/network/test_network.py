@@ -3,11 +3,12 @@ import pytest
 from unittest.mock import AsyncMock, Mock
 from typing import Optional
 
+from aioslsk.constants import PEER_UNUSED_READ_TIMEOUT
 from aioslsk.events import EventBus, PeerInitializedEvent
 from aioslsk.exceptions import ConnectionFailedError, ListeningConnectionFailedError
 from aioslsk.network.connection import CloseReason, PeerConnectionState, PeerConnectionType
 from aioslsk.network.network import ListeningConnectionErrorMode, Network, PeerFuture
-from aioslsk.protocol.messages import PeerPierceFirewall
+from aioslsk.protocol.messages import CannotConnect, PeerPierceFirewall
 from aioslsk.settings import Settings
 
 
@@ -130,8 +131,11 @@ class TestNetworkManager:
         connection.disconnect = AsyncMock()
         return connection
 
-    async def _race_direct_first(self, network: Network, typ: str) -> tuple[int, Mock]:
-        """Performs a race in which only the direct connection succeeds"""
+    async def _race_direct_first(self, network: Network, typ: str) -> int:
+        """Performs a race in which the direct connection succeeds first
+
+        :return: ticket of the indirect connection
+        """
         network.server_connection.send_message = AsyncMock()
         direct_connection = Mock()
 
@@ -144,9 +148,16 @@ class TestNetworkManager:
         ticket = 100
 
         assert await network._create_peer_connection_race(ticket, 'user1', typ) is direct_connection
-        assert network._expected_connection_futures == {}
 
-        return ticket, direct_connection
+        return ticket
+
+    async def _wait_for_connection_tasks(self, network: Network):
+        async with asyncio.timeout(2):
+            while network._create_peer_connection_tasks:
+                await asyncio.sleep(0.001)
+
+        assert network._expected_connection_futures == {}
+        assert network._expected_response_futures == []
 
     @pytest.mark.asyncio
     async def test_race_lateIndirectConnection_shouldKeepPeerConnection(self):
@@ -154,52 +165,89 @@ class TestNetworkManager:
         listener = AsyncMock()
         network._event_bus.register(PeerInitializedEvent, listener)
 
-        ticket, _ = await self._race_direct_first(network, PeerConnectionType.PEER)
+        ticket = await self._race_direct_first(network, PeerConnectionType.PEER)
+        assert len(network._create_peer_connection_tasks) == 1
+
         connection = self._create_pierce_connection(ticket)
         await network.on_peer_accepted(connection)
+        await self._wait_for_connection_tasks(network)
 
         connection.disconnect.assert_not_awaited()
         connection.set_connection_state.assert_called_once_with(PeerConnectionState.ESTABLISHED)
+        connection.shorten_read_timeout.assert_called_once_with(PEER_UNUSED_READ_TIMEOUT)
         assert connection.username == 'user1'
         assert connection.connection_type == PeerConnectionType.PEER
         listener.assert_awaited_once()
-
-        # Ticket can only be used once
-        second_connection = self._create_pierce_connection(ticket)
-        await network.on_peer_accepted(second_connection)
-        second_connection.disconnect.assert_awaited_once_with(CloseReason.REQUESTED)
 
     @pytest.mark.parametrize('typ', [PeerConnectionType.FILE, PeerConnectionType.DISTRIBUTED])
     @pytest.mark.asyncio
     async def test_race_lateIndirectConnection_otherTypes_shouldDisconnect(self, typ: str):
         network = self._create_network()
 
-        ticket, _ = await self._race_direct_first(network, typ)
+        ticket = await self._race_direct_first(network, typ)
+        assert network._create_peer_connection_tasks == []
+
         connection = self._create_pierce_connection(ticket)
         await network.on_peer_accepted(connection)
 
         connection.disconnect.assert_awaited_once_with(CloseReason.REQUESTED)
 
     @pytest.mark.asyncio
-    async def test_race_lateIndirectConnection_expired_shouldDisconnect(self, monkeypatch: pytest.MonkeyPatch):
-        monkeypatch.setattr('aioslsk.network.network.PEER_LATE_CONNECT_TIMEOUT', 0)
+    async def test_race_lateIndirectConnection_timeout_shouldDisconnect(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr('aioslsk.network.network.PEER_LATE_CONNECT_TIMEOUT', 0.01)
         network = self._create_network()
 
-        ticket, _ = await self._race_direct_first(network, PeerConnectionType.PEER)
+        ticket = await self._race_direct_first(network, PeerConnectionType.PEER)
+        await self._wait_for_connection_tasks(network)
+
         connection = self._create_pierce_connection(ticket)
         await network.on_peer_accepted(connection)
 
         connection.disconnect.assert_awaited_once_with(CloseReason.REQUESTED)
-        assert network._late_connection_tickets == {}
 
     @pytest.mark.asyncio
-    async def test_addLateConnectionTicket_shouldRemoveExpired(self):
+    async def test_race_lateIndirectConnection_cannotConnect(self):
         network = self._create_network()
-        network._late_connection_tickets = {1: ('user1', 0.0)}
 
-        network._add_late_connection_ticket(2, 'user2')
+        ticket = await self._race_direct_first(network, PeerConnectionType.PEER)
+        network._expected_response_futures[0].set_result((Mock(), CannotConnect.Response(ticket)))
 
-        assert list(network._late_connection_tickets) == [2]
+        await self._wait_for_connection_tasks(network)
+
+    @pytest.mark.asyncio
+    async def test_disconnect_shouldStopLateIndirectConnection(self):
+        network = self._create_network()
+        network.listening_connections = (None, None)
+        network.server_connection.disconnect = AsyncMock()
+
+        await self._race_direct_first(network, PeerConnectionType.PEER)
+        task = network._create_peer_connection_tasks[0]
+
+        await network.disconnect()
+
+        assert task.cancelled()
+        await self._wait_for_connection_tasks(network)
+
+    @pytest.mark.asyncio
+    async def test_onPeerAccepted_ticketShouldBeUsedOnce(self):
+        """A second connection uses the ticket while the listeners are still
+        being notified of the first
+        """
+        network = self._create_network()
+        future = PeerFuture(100, 'user1', PeerConnectionType.PEER)
+        network._expected_connection_futures[100] = future
+        second_connection = self._create_pierce_connection(100)
+
+        async def connect_again(event):
+            await network.on_peer_accepted(second_connection)
+
+        network._event_bus.register(PeerInitializedEvent, connect_again)
+        connection = self._create_pierce_connection(100)
+        await network.on_peer_accepted(connection)
+
+        assert future.result() is connection
+        connection.disconnect.assert_not_awaited()
+        second_connection.disconnect.assert_awaited_once_with(CloseReason.REQUESTED)
 
     @pytest.mark.parametrize(
         'typ,should_disconnect',
@@ -223,21 +271,13 @@ class TestNetworkManager:
         connection.disconnect.assert_not_awaited()
         connections.remove(connection)
         assert connections[0].disconnect.await_count == int(should_disconnect)
+        assert connections[0].shorten_read_timeout.call_count == int(not should_disconnect)
 
-    @pytest.mark.parametrize(
-        'typ,should_disconnect',
-        [
-            (PeerConnectionType.PEER, False),
-            (PeerConnectionType.FILE, True),
-        ],
-    )
     @pytest.mark.asyncio
-    async def test_onPeerAccepted_cancelledDuringEvent(self, typ: str, should_disconnect: bool):
-        """The direct connection succeeds while the indirect connection is being
-        initialized
-        """
+    async def test_onPeerAccepted_cancelledDuringEvent_shouldDisconnect(self):
+        """The attempt is cancelled while the connection is being initialized"""
         network = self._create_network()
-        future = PeerFuture(100, 'user1', typ)
+        future = PeerFuture(100, 'user1', PeerConnectionType.FILE)
         network._expected_connection_futures[100] = future
 
         async def cancel_future(event):
@@ -247,4 +287,4 @@ class TestNetworkManager:
         connection = self._create_pierce_connection(100)
         await network.on_peer_accepted(connection)
 
-        assert connection.disconnect.await_count == int(should_disconnect)
+        connection.disconnect.assert_awaited_once_with(CloseReason.REQUESTED)

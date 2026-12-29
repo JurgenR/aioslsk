@@ -154,3 +154,42 @@ class TestNetwork:
         user_info = await client_1(PeerGetUserInfoCommand(username_2), response=True, timeout=5)
 
         assert user_info.description == 'late'
+
+    @pytest.mark.asyncio
+    async def test_create_peer_connection_race_close_unused_connection(
+        self,
+        mock_server: MockServer,
+        client_1: SoulSeekClient,
+        client_2: SoulSeekClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """The additional connection is closed when it is not used, the first
+        connection is kept
+        """
+        monkeypatch.setattr('aioslsk.network.network.PEER_UNUSED_READ_TIMEOUT', 0.5)
+        client_1.settings.network.peer.connect_mode = PeerConnectMode.RACE
+        await wait_until_clients_initialized(mock_server, amount=2)
+
+        username_2 = client_2.session.user.name
+        direct_connected = asyncio.Event()
+        connect_to_peer = client_2.network._handle_connect_to_peer
+
+        async def connect_late(message):
+            await direct_connected.wait()
+            await connect_to_peer(message)
+
+        client_2.network._handle_connect_to_peer = connect_late
+
+        connection = await client_1.network.create_peer_connection(username_2, PeerConnectionType.PEER)
+        direct_connected.set()
+
+        async def wait_for_amount(amount: int):
+            async with asyncio.timeout(5):
+                while len(client_1.network.get_active_peer_connections(username_2, PeerConnectionType.PEER)) != amount:
+                    await asyncio.sleep(0.01)
+
+        await wait_for_amount(2)
+        await wait_for_amount(1)
+
+        assert client_1.network.get_active_peer_connections(username_2, PeerConnectionType.PEER) == [connection]
+        assert client_1.network._create_peer_connection_tasks == []

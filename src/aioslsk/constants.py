@@ -11,13 +11,17 @@ PEER_CONNECT_TIMEOUT: float = 10
 PEER_INDIRECT_CONNECT_TIMEOUT: float = 60
 """Indirect connection timeout"""
 PEER_LATE_CONNECT_TIMEOUT: float = 10
-"""Time during which an indirect connection is still accepted after the direct
-connection to the same peer was successful
+"""Timeout for the indirect connection after the direct connection to the same
+peer was successful
 """
 PEER_INIT_TIMEOUT: float = 5
 """Timeout waiting for Peer Initialization message"""
 PEER_READ_TIMEOUT: float = 60
 """Timeout waiting for message on a peer or distributed connection"""
+PEER_UNUSED_READ_TIMEOUT: float = 10
+"""Timeout waiting for the first message on an additional connection to a peer
+to which there already is a connection
+"""
 TRANSFER_TIMEOUT: float = 180
 """Timeout waiting for new data on a file connection"""
 TRANSFER_REPLY_TIMEOUT = 30
