@@ -421,7 +421,7 @@ class ProtocolDataclass:
         return value
 
 
-def decompress_data(data: bytes, max_size: int) -> bytes:
+def decompress_data(data: bytes | memoryview, max_size: int) -> bytes:
     """Decompresses ``data`` without using more memory than needed to determine
     that the result is larger than ``max_size``
 
@@ -506,7 +506,7 @@ class MessageDataclass(ProtocolDataclass):
 
         # Parametered super call due to issue: https://github.com/python/cpython/issues/90562
         if decompress:
-            message = decompress_data(message[pos:], cls.MAX_DECOMPRESSED_SIZE)
+            message = decompress_data(memoryview(message)[pos:], cls.MAX_DECOMPRESSED_SIZE)
             pos, obj = super(MessageDataclass, cls).deserialize(0, message)
         else:
             pos, obj = super(MessageDataclass, cls).deserialize(pos, message)
