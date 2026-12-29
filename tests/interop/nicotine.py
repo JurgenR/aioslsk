@@ -1,0 +1,146 @@
+from pathlib import Path
+import asyncio
+import os
+import shutil
+import sys
+
+from tests.e2e.fixtures import DEFAULT_PASSWORD, DEFAULT_SERVER_PORT, FILE_SHARES
+from tests.e2e.mock.model import User
+from tests.e2e.mock.server import MockServer
+
+
+NICOTINE_PATH_VARIABLE = 'NICOTINE_PATH'
+"""Environment variable with the directory in which Nicotine+ is installed"""
+USERNAME = 'nicotine'
+DESCRIPTION = 'Nicotine+ interoperability test'
+UPLOAD_SLOTS = 4
+LISTENING_PORT = 24000
+UNUSED_PORT = 24010
+"""Port nothing is listening on"""
+SHARE_NAME = 'music'
+START_TIMEOUT = 20
+STOP_TIMEOUT = 10
+
+RUN_CODE = 'import sys; from pynicotine import run; sys.exit(run())'
+CONFIG_TEMPLATE = """\
+[server]
+server = ('127.0.0.1', {server_port})
+login = {username}
+passw = {password}
+portrange = ({port}, {port})
+upnp = False
+
+[transfers]
+shared = [({share_name!r}, {shared_dir!r})]
+downloaddir = {download_dir}
+incompletedir = {incomplete_dir}
+uploadslots = {upload_slots}
+
+[userinfo]
+descr = {description}
+
+[logging]
+debug = True
+debugmodes = ['connection', 'message', 'transfer']
+"""
+
+
+class Nicotine:
+    """Nicotine+ process running in headless mode
+
+    All files, including the configuration, are stored in the ``directory``
+    """
+
+    def __init__(self, nicotine_path: Path, directory: Path):
+        self.nicotine_path: Path = nicotine_path
+        self.directory: Path = directory
+        self.shared_dir: Path = directory / 'shared'
+        self.log_path: Path = directory / 'nicotine.log'
+        self._process: asyncio.subprocess.Process | None = None
+
+    def get_shared_files(self) -> dict[str, Path]:
+        """Returns the remote path and the local path of all shared files"""
+        return {
+            '\\'.join([SHARE_NAME, *path.relative_to(self.shared_dir).parts]): path
+            for path in self.shared_dir.rglob('*')
+            if path.is_file()
+        }
+
+    def read_log(self) -> str:
+        return self.log_path.read_text(encoding='utf-8', errors='replace')
+
+    async def start(self, mock_server: MockServer) -> User:
+        """Starts the process and waits until it is logged in and has scanned
+        its shares
+
+        :return: user on the mock server
+        """
+        shutil.copytree(FILE_SHARES, self.shared_dir)
+        config_path = self.directory / 'config'
+        config_path.write_text(
+            CONFIG_TEMPLATE.format(
+                server_port=DEFAULT_SERVER_PORT,
+                username=USERNAME,
+                password=DEFAULT_PASSWORD,
+                port=LISTENING_PORT,
+                share_name=SHARE_NAME,
+                shared_dir=str(self.shared_dir),
+                download_dir=self.directory / 'downloads',
+                incomplete_dir=self.directory / 'incomplete',
+                upload_slots=UPLOAD_SLOTS,
+                # Nicotine+ stores the description as a Python string
+                description=repr(DESCRIPTION),
+            ),
+            encoding='utf-8',
+        )
+
+        with open(self.log_path, 'wb') as log_file:
+            self._process = await asyncio.create_subprocess_exec(
+                sys.executable,
+                '-c',
+                RUN_CODE,
+                '--headless',
+                # By default only the address of the local network is used
+                '--bindip',
+                '127.0.0.1',
+                '--config',
+                str(config_path),
+                '--user-data',
+                str(self.directory / 'data'),
+                env={**os.environ, 'PYTHONPATH': str(self.nicotine_path), 'LC_ALL': 'C.UTF-8'},
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=log_file,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+
+        try:
+            async with asyncio.timeout(START_TIMEOUT):
+                return await self._wait_until_ready(mock_server)
+
+        except TimeoutError as exc:
+            raise RuntimeError(f"Nicotine+ was not ready in {START_TIMEOUT}s :\n{self.read_log()}") from exc
+
+    async def _wait_until_ready(self, mock_server: MockServer) -> User:
+        file_count = len(self.get_shared_files())
+        while True:
+            if self._process.returncode is not None:
+                raise RuntimeError(f"Nicotine+ stopped unexpectedly :\n{self.read_log()}")
+
+            peer = mock_server.find_peer_by_name(USERNAME)
+            if peer and peer.user.port and peer.user.shared_file_count == file_count:
+                return peer.user
+
+            await asyncio.sleep(0.05)
+
+    async def stop(self):
+        if self._process is None or self._process.returncode is not None:
+            return
+
+        self._process.terminate()
+        try:
+            async with asyncio.timeout(STOP_TIMEOUT):
+                await self._process.wait()
+
+        except TimeoutError:
+            self._process.kill()
+            await self._process.wait()

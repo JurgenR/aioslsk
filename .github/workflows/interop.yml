@@ -1,0 +1,53 @@
+name: interoperability
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  # Tests the latest version of the other clients
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nicotine:
+    name: Nicotine+ (${{ matrix.version }})
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        version:
+          - ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'latest' || 'pinned' }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv and set up Python
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: |
+          uv sync --locked
+
+      - name: Install Nicotine+ (pinned)
+        if: matrix.version == 'pinned'
+        run: |
+          uv pip install --no-deps --target build/nicotine -r tests/interop/requirements.txt
+
+      - name: Install Nicotine+ (latest)
+        if: matrix.version == 'latest'
+        run: |
+          uv pip install --no-deps --target build/nicotine nicotine-plus
+
+      - name: Test with pytest
+        env:
+          NICOTINE_PATH: build/nicotine
+        run: |
+          uv run pytest tests/interop
