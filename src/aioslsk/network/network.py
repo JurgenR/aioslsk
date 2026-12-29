@@ -11,8 +11,8 @@ from typing import Any, Generic, Optional, TypeVar, TYPE_CHECKING
 from ..constants import (
     DEFAULT_LISTENING_HOST,
     PEER_INDIRECT_CONNECT_TIMEOUT,
+    PEER_INIT_TIMEOUT,
     PEER_LATE_CONNECT_TIMEOUT,
-    PEER_UNUSED_READ_TIMEOUT,
 )
 from .connection import (
     Connection,
@@ -614,7 +614,8 @@ class Network:
 
             # Collect all created connections, ignoring failures
             connections = []
-            for done_task in done:
+            # Direct connection first, the indirect connection is the additional one
+            for done_task in (task for task in (direct_task, indirect_task) if task in done):
                 try:
                     connections.append(done_task.result())
                 except Exception:
@@ -632,12 +633,8 @@ class Network:
 
                     await asyncio.gather(*pending, return_exceptions=True)
 
-                if len(connections) > 1:
-                    if typ == PeerConnectionType.PEER:
-                        connections[1].shorten_read_timeout(PEER_UNUSED_READ_TIMEOUT)
-
-                    else:
-                        await connections[1].disconnect(CloseReason.REQUESTED)
+                if len(connections) > 1 and typ != PeerConnectionType.PEER:
+                    await connections[1].disconnect(CloseReason.REQUESTED)
 
                 return connections[0]
 
@@ -1123,14 +1120,15 @@ class Network:
         waiting for it to be completed (see ``_make_indirect_connection``). Full
         initialization of the connection should be done in that method.
 
-        In any other case we disconnect the connection.
+        In any other case we disconnect the connection. This includes not
+        receiving the message within ``PEER_INIT_TIMEOUT`` seconds
 
         :param connection: the accepted :class:`.PeerConnection`
         """
         self.peer_connections.append(connection)
 
         try:
-            peer_init_message = await connection.receive_message_object()
+            peer_init_message = await connection.receive_message_object(timeout=PEER_INIT_TIMEOUT)
             if not peer_init_message:
                 # EOF reached before receiving a message. Connection should've
                 # been automatically closed
@@ -1241,16 +1239,13 @@ class Network:
         """
         timeout_handle.cancel()
         try:
-            connection = task.result()
+            task.result()
 
         except asyncio.CancelledError:
             logger.debug("stopped waiting for additional connection : %s", task.get_name())
 
         except Exception as exc:
             logger.debug("additional connection failed : %s : %r", task.get_name(), exc)
-
-        else:
-            connection.shorten_read_timeout(PEER_UNUSED_READ_TIMEOUT)
 
         finally:
             self._create_peer_connection_tasks.remove(task)

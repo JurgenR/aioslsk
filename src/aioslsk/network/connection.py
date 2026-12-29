@@ -17,6 +17,7 @@ from ..constants import (
     MAX_MESSAGE_SIZE,
     MAX_SMALL_MESSAGE_SIZE,
     PEER_CONNECT_TIMEOUT,
+    PEER_INITIAL_READ_TIMEOUT,
     PEER_READ_TIMEOUT,
     SERVER_CONNECT_TIMEOUT,
     SERVER_KEEPALIVE_COUNT,
@@ -315,13 +316,18 @@ class DataConnection(Connection, abc.ABC):
 
     # Read/write methods
 
+    def _get_initial_read_timeout(self) -> Optional[float]:
+        """Returns the timeout for the first message read by the reader task"""
+        return self.read_timeout
+
     async def _message_reader_loop(self):
         """Message reader loop. This will loop until the connection is closed or
         the network is closed
         """
+        timeout = self._get_initial_read_timeout()
         while not self._is_closing:
             try:
-                message = await self.receive_message_object()
+                message = await self.receive_message_object(timeout=timeout)
 
             except ConnectionReadError:
                 adapter.warning("read error", extra=self.__dict__)
@@ -344,6 +350,8 @@ class DataConnection(Connection, abc.ABC):
                     )
                 else:
                     await self._perform_message_callback(message)
+
+            timeout = self.read_timeout
 
     async def _read(
         self,
@@ -438,20 +446,22 @@ class DataConnection(Connection, abc.ABC):
 
         return b''.join(chunks)
 
-    async def receive_message(self) -> Optional[bytes]:
+    async def receive_message(self, timeout: Optional[float] = None) -> Optional[bytes]:
         """Receives a single raw message
 
+        :param timeout: overrides the read timeout of the connection
         :return: The message as a ``bytes`` object. ``None`` if the connection
             returned EOF
         """
-        return await self._read(self._read_message(), timeout=self.read_timeout)
+        return await self._read(self._read_message(), timeout=timeout or self.read_timeout)
 
-    async def receive_message_object(self) -> Optional[MessageDataclass]:
+    async def receive_message_object(self, timeout: Optional[float] = None) -> Optional[MessageDataclass]:
         """Receives a single message and parses it to a :class:`.MessageDataclass`
 
+        :param timeout: overrides the read timeout of the connection
         :return: The parsed message, ``None`` if the connection returned EOF
         """
-        message_data = await self.receive_message()
+        message_data = await self.receive_message(timeout=timeout)
 
         if message_data:
             message = self.decode_message_data(message_data)
@@ -673,6 +683,20 @@ class ServerConnection(DataConnection):
 
 
 class PeerConnection(DataConnection):
+    """Connection to another peer. Different timeouts are used for reading
+    depending on what the connection is waiting for:
+
+    * The initialization message (:class:`.PeerInit` or
+      :class:`.PeerPierceFirewall`) on an accepted connection:
+      ``PEER_INIT_TIMEOUT``, see :meth:`.Network.on_peer_accepted`
+    * The first message after a peer (P) connection has been initialized:
+      ``initial_read_timeout``. This closes connections that are not being used,
+      for example when both the direct and indirect connection were made
+    * Any message after the first message was sent or received, and all messages
+      on distributed (D) connections: ``read_timeout``
+    * Data on file (F) connections: ``transfer_read_timeout``
+    """
+
     def __init__(
         self,
         hostname: str,
@@ -684,11 +708,13 @@ class PeerConnection(DataConnection):
         incoming: bool = False,
         read_timeout: float = PEER_READ_TIMEOUT,
         transfer_read_timeout: float = TRANSFER_TIMEOUT,
+        initial_read_timeout: float = PEER_INITIAL_READ_TIMEOUT,
     ):
 
         super().__init__(hostname, port, network, obfuscated=obfuscated, read_timeout=read_timeout)
 
         self.transfer_read_timeout: float = transfer_read_timeout
+        self.initial_read_timeout: float = initial_read_timeout
 
         self.incoming: bool = incoming
         self.connection_state = PeerConnectionState.AWAITING_INIT
@@ -696,38 +722,18 @@ class PeerConnection(DataConnection):
 
         self.username: Optional[str] = username
 
-        self._original_read_timeout: Optional[float] = None
-
         self.download_rate_limiter: RateLimiter = UnlimitedRateLimiter()
         self.upload_rate_limiter: RateLimiter = UnlimitedRateLimiter()
 
     async def connect(self, timeout: float = PEER_CONNECT_TIMEOUT):
         await super().connect(timeout=timeout)
 
-    def shorten_read_timeout(self, timeout: float):
-        """Uses a shorter read timeout until the first message is sent or
-        received, starting from now
+    def _get_initial_read_timeout(self) -> Optional[float]:
+        # Distributed connections can be silent for a longer time
+        if self.connection_type == PeerConnectionType.PEER:
+            return self.initial_read_timeout
 
-        :param timeout: read timeout in seconds
-        """
-        if self._original_read_timeout is None:
-            self._original_read_timeout = self.read_timeout
-
-        self.read_timeout = timeout
-        if self._read_timeout_object:
-            try:
-                self._read_timeout_object.reschedule(asyncio.get_running_loop().time() + timeout)
-
-            except RuntimeError:
-                # Possible if there is currently no active read
-                pass
-
-    def _extend_read_timeout(self):
-        if self._original_read_timeout is not None:
-            self.read_timeout = self._original_read_timeout
-            self._original_read_timeout = None
-
-        super()._extend_read_timeout()
+        return super()._get_initial_read_timeout()
 
     def _get_max_message_size(self) -> int:
         if (

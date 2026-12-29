@@ -3,10 +3,9 @@ import pytest
 from unittest.mock import AsyncMock, Mock
 from typing import Optional
 
-from aioslsk.constants import PEER_UNUSED_READ_TIMEOUT
 from aioslsk.events import EventBus, PeerInitializedEvent
 from aioslsk.exceptions import ConnectionFailedError, ListeningConnectionFailedError
-from aioslsk.network.connection import CloseReason, PeerConnectionState, PeerConnectionType
+from aioslsk.network.connection import CloseReason, PeerConnection, PeerConnectionState, PeerConnectionType
 from aioslsk.network.network import ListeningConnectionErrorMode, Network, PeerFuture
 from aioslsk.protocol.messages import CannotConnect, PeerPierceFirewall
 from aioslsk.settings import Settings
@@ -174,7 +173,6 @@ class TestNetworkManager:
 
         connection.disconnect.assert_not_awaited()
         connection.set_connection_state.assert_called_once_with(PeerConnectionState.ESTABLISHED)
-        connection.shorten_read_timeout.assert_called_once_with(PEER_UNUSED_READ_TIMEOUT)
         assert connection.username == 'user1'
         assert connection.connection_type == PeerConnectionType.PEER
         listener.assert_awaited_once()
@@ -229,6 +227,19 @@ class TestNetworkManager:
         await self._wait_for_connection_tasks(network)
 
     @pytest.mark.asyncio
+    async def test_onPeerAccepted_noInitMessage_shouldDisconnect(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr('aioslsk.network.network.PEER_INIT_TIMEOUT', 0.01)
+        network = self._create_network()
+        connection = PeerConnection('1.2.3.4', 1234, network, incoming=True)
+        connection._reader = asyncio.StreamReader()
+        connection.disconnect = AsyncMock()
+
+        async with asyncio.timeout(2):
+            await network.on_peer_accepted(connection)
+
+        connection.disconnect.assert_awaited_once_with(CloseReason.TIMEOUT)
+
+    @pytest.mark.asyncio
     async def test_onPeerAccepted_ticketShouldBeUsedOnce(self):
         """A second connection uses the ticket while the listeners are still
         being notified of the first
@@ -267,11 +278,9 @@ class TestNetworkManager:
 
         connection = await network._create_peer_connection_race(100, 'user1', typ)
 
-        assert connection in connections
+        assert connection is connections[0]
         connection.disconnect.assert_not_awaited()
-        connections.remove(connection)
-        assert connections[0].disconnect.await_count == int(should_disconnect)
-        assert connections[0].shorten_read_timeout.call_count == int(not should_disconnect)
+        assert connections[1].disconnect.await_count == int(should_disconnect)
 
     @pytest.mark.asyncio
     async def test_onPeerAccepted_cancelledDuringEvent_shouldDisconnect(self):

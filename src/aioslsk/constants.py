@@ -15,13 +15,16 @@ PEER_LATE_CONNECT_TIMEOUT: float = 10
 peer was successful
 """
 PEER_INIT_TIMEOUT: float = 5
-"""Timeout waiting for Peer Initialization message"""
+"""Timeout waiting for the initialization message (PeerInit or PeerPierceFirewall)
+on an accepted connection
+"""
+PEER_INITIAL_READ_TIMEOUT: float = 10
+"""Timeout waiting for the first message on a peer (P) connection after it has
+been initialized. Once a message is sent or received the PEER_READ_TIMEOUT is
+used
+"""
 PEER_READ_TIMEOUT: float = 60
 """Timeout waiting for message on a peer or distributed connection"""
-PEER_UNUSED_READ_TIMEOUT: float = 10
-"""Timeout waiting for the first message on an additional connection to a peer
-to which there already is a connection
-"""
 TRANSFER_TIMEOUT: float = 180
 """Timeout waiting for new data on a file connection"""
 TRANSFER_REPLY_TIMEOUT = 30

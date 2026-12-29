@@ -1,7 +1,7 @@
 from aioslsk.client import SoulSeekClient
 from aioslsk.commands import PeerGetUserInfoCommand
 from aioslsk.events import PeerInitializedEvent
-from aioslsk.network.connection import PeerConnectionType, PeerConnectionState
+from aioslsk.network.connection import PeerConnection, PeerConnectionType, PeerConnectionState
 from aioslsk.network.network import PeerConnectMode
 from aioslsk.protocol.messages import PeerUserInfoReply, PeerUserInfoRequest
 from .mock.server import MockServer
@@ -166,7 +166,7 @@ class TestNetwork:
         """The additional connection is closed when it is not used, the first
         connection is kept
         """
-        monkeypatch.setattr('aioslsk.network.network.PEER_UNUSED_READ_TIMEOUT', 0.5)
+        monkeypatch.setattr(PeerConnection, '_get_initial_read_timeout', lambda connection: 0.5)
         client_1.settings.network.peer.connect_mode = PeerConnectMode.RACE
         await wait_until_clients_initialized(mock_server, amount=2)
 
@@ -181,6 +181,7 @@ class TestNetwork:
         client_2.network._handle_connect_to_peer = connect_late
 
         connection = await client_1.network.create_peer_connection(username_2, PeerConnectionType.PEER)
+        await connection.send_message(PeerUserInfoRequest.Request())
         direct_connected.set()
 
         async def wait_for_amount(amount: int):
