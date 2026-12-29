@@ -35,6 +35,9 @@ String
 
 ``string`` datatype consists of a ``uint32`` denoting its length followed by the list of bytes. Strings will be UTF-8 encoded / decoded before sending
 
+Older clients can send strings in another encoding. When a received string is not valid UTF-8 it is decoded using
+cp1252 and, if that fails, latin-1
+
 Array
 -----
 
@@ -44,6 +47,11 @@ Bytearr
 -------
 
 ``bytearr`` datatype consists of a ``uint32`` denoting its length followed by the list of bytes.
+
+Rawbytes
+--------
+
+``rawbytes`` datatype consists of the remaining bytes of the message, the length is not included
 
 
 Data Structures

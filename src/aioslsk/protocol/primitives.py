@@ -204,6 +204,22 @@ class bytearr(bytes):
         return pos_after_len + length, value
 
 
+class rawbytes(bytes):
+    """Bytes without a length, contains everything until the end of the message.
+    Can only be used for the last field of a message
+    """
+
+    def serialize(self) -> bytes:
+        return bytes(self)
+
+    def serialize_into(self, buffer: bytearray):
+        buffer.extend(self)
+
+    @classmethod
+    def deserialize(cls, pos: int, data: bytes) -> tuple[int, bytes]:
+        return len(data), data[pos:]
+
+
 class ipaddr(str):
     STRUCT = struct.Struct('<4s')
 
@@ -524,6 +540,36 @@ class SearchCorrelation(ProtocolDataclass):
 class RoomTicker(ProtocolDataclass):
     username: str = field(metadata={'type': string})
     ticker: str = field(metadata={'type': string})
+
+
+@dataclass(frozen=True, order=True, slots=True)
+class RoomInfo(ProtocolDataclass):
+    """Room as used by client versions 115 and below, rooms had a numeric ID and
+    could contain other rooms
+    """
+
+    parent_id: int = field(metadata={'type': uint32})
+    id: int = field(metadata={'type': uint32})
+    name: str = field(metadata={'type': string})
+    is_temporary: bool = field(metadata={'type': boolean})
+    permanent_rooms: int = field(metadata={'type': uint32})
+    temporary_rooms: int = field(metadata={'type': uint32})
+    user_count: int = field(metadata={'type': uint32})
+
+
+@dataclass(frozen=True, order=True, slots=True)
+class DistributedNode(ProtocolDataclass):
+    username: str = field(metadata={'type': string})
+    ip: str = field(metadata={'type': ipaddr})
+    port: int = field(metadata={'type': uint32})
+    parent_ip: str = field(metadata={'type': ipaddr})
+
+
+@dataclass(frozen=True, order=True, slots=True)
+class DistributedPathEntry(ProtocolDataclass):
+    ip: str = field(metadata={'type': ipaddr})
+    port: int = field(metadata={'type': uint32})
+    accept_children: bool = field(metadata={'type': boolean})
 
 
 @dataclass(frozen=True, order=True, slots=True)

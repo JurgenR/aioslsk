@@ -42,6 +42,11 @@ from .primitives import (
     Recommendation,
     RoomTicker,
     SearchCorrelation,
+    RoomInfo,
+    DistributedNode,
+    DistributedPathEntry,
+    int32,
+    rawbytes,
 )
 
 
@@ -279,6 +284,63 @@ class GetUserStatus(ServerMessage):
         privileged: bool = field(metadata={'type': boolean})
 
 
+class GetChildRooms(ServerMessage):
+    """Get the rooms below another room, used when rooms had a numeric ID and
+    could contain other rooms. Use 0 as ``room_id`` for the root
+
+    The response contains the permanent rooms, see
+    :ref:`GetTemporaryChildRooms` for the rooms created by users
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x08)
+        room_id: int = field(metadata={'type': uint32})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x08)
+        room_id: int = field(metadata={'type': uint32})
+        rooms: list[RoomInfo] = field(metadata={'type': array, 'subtype': RoomInfo})
+
+
+class GetTemporaryChildRooms(ServerMessage):
+    """Get the rooms created by users below another room, used when rooms had a
+    numeric ID. See :ref:`GetChildRooms`
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x09)
+        room_id: int = field(metadata={'type': uint32})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x09)
+        room_id: int = field(metadata={'type': uint32})
+        rooms: list[RoomInfo] = field(metadata={'type': array, 'subtype': RoomInfo})
+
+
+class CreateRoom(ServerMessage):
+    """Create a room below another room, used when rooms had a numeric ID. Use
+    0 as ``parent_id`` to create a room that can be joined using
+    :ref:`JoinRoomByName`
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x0A)
+        parent_id: int = field(metadata={'type': uint32})
+        name: str = field(metadata={'type': string})
+        password: str = field(repr=False, metadata={'type': string})
+
+
 class IgnoreUser(ServerMessage):
     """Sent when we want to ignore a user. Received when another user ignores us
 
@@ -504,6 +566,26 @@ class PrivateChatMessageAck(ServerMessage):
         chat_id: int = field(metadata={'type': uint32})
 
 
+class RegisterAccount(ServerMessage):
+    """Create an account, only used by client versions 043 and 061. Newer
+    clients create an account by logging in with a username that does not exist
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x18)
+        username: str = field(metadata={'type': string})
+        password: str = field(repr=False, metadata={'type': string})
+        client_version: int = field(metadata={'type': uint32})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x18)
+        success: bool = field(metadata={'type': boolean})
+
+
 class FileSearchRoom(ServerMessage):
     """Deprecated message for searching a room
 
@@ -551,6 +633,39 @@ class SetStatus(ServerMessage):
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x1C)
         status: int = field(metadata={'type': uint32})
+
+
+class GetRoomInfo(ServerMessage):
+    """Get information on a single room, used when rooms had a numeric ID.
+    ``room`` is only present when the room was found
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x1D)
+        room_id: int = field(metadata={'type': uint32})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x1D)
+        room_id: int = field(metadata={'type': uint32})
+        is_found: bool = field(metadata={'type': boolean})
+        room: Optional[RoomInfo] = field(default=None, metadata={'type': RoomInfo, 'if_true': 'is_found'})
+
+
+class JoinRoomByName(ServerMessage):
+    """Join a room using its name, used when rooms had a numeric ID
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x1F)
+        name: str = field(metadata={'type': string})
+        password: str = field(repr=False, metadata={'type': string})
 
 
 class Ping(ServerMessage):
@@ -643,6 +758,44 @@ class GetUserStats(ServerMessage):
         user_stats: UserStats = field(metadata={'type': UserStats})
 
 
+class DeprecatedRoomTicker(ServerMessage):
+    """The ticker of a user in a room was changed, used when rooms had a
+    numeric ID. The ticker is removed when ``ticker`` is empty. Replaced by
+    :ref:`RoomTickerAdded` and :ref:`RoomTickerRemoved`
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x25)
+        room_id: int = field(metadata={'type': uint32})
+        username: str = field(metadata={'type': string})
+        ticker: str = field(metadata={'type': string})
+
+
+class UploadSlotsFull(ServerMessage):
+    """Notify the server whether all upload slots are in use: 1 if they are, 0
+    if a slot is available. The response is received for users in the same room
+
+    Client versions 126 and 127 use the opposite values and different
+    parameters
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x28)
+        slots_full: int = field(metadata={'type': uint32})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x28)
+        username: str = field(metadata={'type': string})
+        slots_full: int = field(metadata={'type': uint32})
+
+
 class Kicked(ServerMessage):
     """You were kicked from the server. This message is currently only known to
     be sent when the user was logged into at another location
@@ -692,6 +845,9 @@ class AddInterest(ServerMessage):
     """Adds an interest. This is used when requesting recommendations
     (eg.: :ref:`GetRecommendations`, ...)
 
+    Old servers sent a response when the interest was added. Clients ignore it
+    since version 108
+
     :status: USED
     """
 
@@ -700,15 +856,28 @@ class AddInterest(ServerMessage):
         MESSAGE_ID = uint32(0x33)
         interest: str = field(metadata={'type': string})
 
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x33)
+        interest: str = field(metadata={'type': string})
+
 
 class RemoveInterest(ServerMessage):
     """Removes an interest previously added with :ref:`AddInterest` message
+
+    Old servers sent a response when the interest was removed. Clients ignore it
+    since version 108
 
     :status: USED
     """
 
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x34)
+        interest: str = field(metadata={'type': string})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x34)
         interest: str = field(metadata={'type': string})
 
@@ -885,6 +1054,99 @@ class ExecuteCommand(ServerMessage):
     class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x3A)
         result: str = field(metadata={'type': string})
+
+
+class PlaceInQueueRequest(ServerMessage):
+    """Request the place in the queue of a user through the server, only used
+    by client version 115. ``transfer_id`` is the ID the downloader gave to the
+    transfer. Replaced by :ref:`PeerPlaceInQueueRequest`
+
+    ``username`` is the user to send the message to in the request and the user
+    who sent it in the response
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x3B)
+        username: str = field(metadata={'type': string})
+        transfer_id: int = field(metadata={'type': uint32})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x3B)
+        username: str = field(metadata={'type': string})
+        transfer_id: int = field(metadata={'type': uint32})
+
+
+class PlaceInQueueReply(ServerMessage):
+    """Reply to :ref:`PlaceInQueueRequest`. ``place`` is -1 if the transfer is
+    not in the queue
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x3C)
+        username: str = field(metadata={'type': string})
+        transfer_id: int = field(metadata={'type': uint32})
+        place: int = field(metadata={'type': int32})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x3C)
+        username: str = field(metadata={'type': string})
+        transfer_id: int = field(metadata={'type': uint32})
+        place: int = field(metadata={'type': int32})
+
+
+class RoomUsers(ServerMessage):
+    """List of users in a room, only used by client version 115.
+    ``users_slots_full`` is 1 for users that have all their upload slots in use
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x3D)
+        room_id: int = field(metadata={'type': uint32})
+        users: list[str] = field(metadata={'type': array, 'subtype': string})
+        users_status: list[int] = field(metadata={'type': array, 'subtype': uint32})
+        users_stats: list[UserStats] = field(metadata={'type': array, 'subtype': UserStats})
+        users_slots_full: list[int] = field(metadata={'type': array, 'subtype': uint32})
+
+
+class RoomAdded(ServerMessage):
+    """Only the name of this message is known, it is listed in SoulSeekQt but no
+    client was found that sends or handles it. It is presumed to be sent by the
+    server
+
+    The parameters of this message are unknown
+
+    :status: UNKNOWN
+    """
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x3E)
+
+
+class RoomRemoved(ServerMessage):
+    """Only the name of this message is known, it is listed in SoulSeekQt but no
+    client was found that sends or handles it. It is presumed to be sent by the
+    server
+
+    The parameters of this message are unknown
+
+    :status: UNKNOWN
+    """
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x3F)
 
 
 class RoomList(ServerMessage):
@@ -1071,6 +1333,24 @@ class Unknown80(ServerMessage):
         MESSAGE_ID = uint32(0x50)
 
 
+class GetDistributedNodes(ServerMessage):
+    """Get all users in the distributed network. This was used by SoulSeek NS
+    to display the network as a tree. ``parent_ip`` is 0.0.0.0 for users
+    without a parent
+
+    :status: DEPRECATED
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x52)
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x52)
+        nodes: list[DistributedNode] = field(metadata={'type': array, 'subtype': DistributedNode})
+
+
 class ParentMinSpeed(ServerMessage):
     """Used for calculating the maximum amount of children we can have in the
     distributed network. If our average upload speed is below this value then
@@ -1097,6 +1377,19 @@ class ParentSpeedRatio(ServerMessage):
     class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x54)
         ratio: int = field(metadata={'type': uint32})
+
+
+class SearchRoutingMode(ServerMessage):
+    """Determines how searches are sent and answered, only used by client
+    versions 136 to 139. The meaning of all values is not known
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x55)
+        mode: int = field(metadata={'type': uint32})
 
 
 class ParentInactivityTimeout(ServerMessage):
@@ -1971,6 +2264,18 @@ class ExcludedSearchPhrases(ServerMessage):
         phrases: list[str] = field(metadata={'type': array, 'subtype': string})
 
 
+class RoomNotFound(ServerMessage):
+    """The room does not exist (anymore), used when rooms had a numeric ID
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x03E8)
+        room_id: int = field(metadata={'type': uint32})
+
+
 class CannotConnect(ServerMessage):
     """Indicates an indirect connection attempt failed
 
@@ -2075,6 +2380,19 @@ class PeerInit(PeerInitializationMessage):
 # Peer messages
 
 
+class PeerChatMessage(PeerMessage):
+    """Chat message sent directly to another user. Replaced by
+    :ref:`PrivateChatMessage`
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x01)
+        message: str = field(metadata={'type': string})
+
+
 class PeerSharesRequest(PeerMessage):
     """Request all shared files/directories from a peer
 
@@ -2140,6 +2458,52 @@ class PeerSharesReply(PeerMessage):
             return super(cls, cls).deserialize(pos, message, decompress)
 
 
+class DeprecatedPeerTransferRequest(PeerMessage):
+    """Transfer request of a client older than version 043. The clients that
+    were examined always reject it using :ref:`PeerUnsupportedProtocol`, the
+    meaning of the parameters is mostly unknown. The value of ``ticket`` is
+    used in the response
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x06)
+        unknown: int = field(metadata={'type': uint32})
+        ticket: int = field(metadata={'type': uint32})
+
+
+class PeerUnsupportedProtocol(PeerMessage):
+    """Response to :ref:`DeprecatedPeerTransferRequest`. ``allowed`` is always
+    false and ``reason`` is always ``Unsupported protocol``
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x07)
+        ticket: int = field(metadata={'type': uint32})
+        allowed: bool = field(metadata={'type': boolean})
+        reason: str = field(metadata={'type': string})
+
+
+class PeerSearchRequest(PeerMessage):
+    """Search for files on another user, the response is a
+    :ref:`PeerSearchReply`. No longer sent since client version 154, version 156
+    still responds to it
+
+    :status: DEPRECATED
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x08)
+        ticket: int = field(metadata={'type': uint32})
+        query: str = field(metadata={'type': string})
+
+
 class PeerSearchReply(PeerMessage):
     """Response to a search request
 
@@ -2190,6 +2554,48 @@ class PeerSearchReply(PeerMessage):
             return super(cls, cls).deserialize(pos, message, decompress)
 
 
+class PeerRoomInvitation(PeerMessage):
+    """Invite another user to a room, used when rooms had a numeric ID.
+    ``password`` is the password of the room
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x0A)
+        room_id: int = field(metadata={'type': uint32})
+        password: str = field(repr=False, metadata={'type': string})
+
+
+class PeerCancelTransfer(PeerMessage):
+    """Remove a transfer from the queue of the other user. ``is_upload`` is
+    true if the transfer is an upload for the receiver of this message
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x0D)
+        is_upload: bool = field(metadata={'type': boolean})
+        filename: str = field(metadata={'type': string})
+
+
+class PeerTransferCancelled(PeerMessage):
+    """Notify the other user that a queued transfer was cancelled. The value of
+    ``selector`` indicates in which queue the transfer should be
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x0E)
+        selector: int = field(metadata={'type': uint8})
+        filename: str = field(metadata={'type': string})
+
+
 class PeerUserInfoRequest(PeerMessage):
     """Request information from the peer
 
@@ -2218,6 +2624,32 @@ class PeerUserInfoReply(PeerMessage):
         queue_size: int = field(default=0, metadata={'type': uint32})
         has_slots_free: bool = field(default=False, metadata={'type': boolean})
         upload_permissions: Optional[int] = field(default=None, metadata={'type': uint32, 'optional': True})
+
+
+class PeerMoveDownloadToTop(PeerMessage):
+    """Used by client versions 090 to 115 when moving a download to the top.
+    SoulSeekQt only lists the name of this message
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x22)
+        filename: str = field(metadata={'type': string})
+
+
+class DeprecatedPeerUploadFailed(PeerMessage):
+    """Sent when uploading failed, used by client versions 090 to 115. Replaced
+    by :ref:`PeerUploadFailed`
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x23)
+        filename: str = field(metadata={'type': string})
 
 
 class PeerDirectoryContentsRequest(PeerMessage):
@@ -2271,6 +2703,33 @@ class PeerDirectoryContentsReply(PeerMessage):
         @classmethod
         def deserialize(cls, pos: int, message: bytes, decompress: bool = True):
             return super(cls, cls).deserialize(pos, message, decompress)
+
+
+class DeprecatedPeerPlaceInQueueRequest(PeerMessage):
+    """Request the place in the queue, only used by client version 109.
+    Replaced by :ref:`PeerPlaceInQueueRequest`
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x26)
+        filename: str = field(metadata={'type': string})
+
+
+class DeprecatedPeerPlaceInQueueReply(PeerMessage):
+    """Response to :ref:`DeprecatedPeerPlaceInQueueRequest`. ``place`` is -1 if
+    the transfer is not in the queue
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x27)
+        filename: str = field(metadata={'type': string})
+        place: int = field(metadata={'type': int32})
 
 
 class PeerTransferRequest(PeerMessage):
@@ -2453,7 +2912,16 @@ class DistributedPing(DistributedMessage):
 
 
 class DistributedInit(DistributedMessage):
-    """Deprecated distributed network related message
+    """Broadcasts a message through the distributed network, only used by client
+    versions 136 to 139. The message is passed on to the parent and children,
+    except to the user it was received from
+
+    * ``path`` : Users that passed on the message. The user we received the
+      message from is not included
+    * ``code`` : Type of the message in ``payload``. Known values are 0 (empty
+      payload), 8 (search), 47 (exact file search) and 49 (search)
+    * ``accept_children`` : Whether the sender has room for more children
+    * ``port`` : Port on which the sender accepts distributed connections
 
     :status: DEPRECATED, DEFUNCT
     """
@@ -2461,10 +2929,34 @@ class DistributedInit(DistributedMessage):
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
         MESSAGE_ID = uint8(0x01)
-        unknown1: int = field(metadata={'type': uint32})
-        unknown2: int = field(metadata={'type': uint32})
-        unknown3: str = field(metadata={'type': uint8})
+        path: list[DistributedPathEntry] = field(metadata={'type': array, 'subtype': DistributedPathEntry})
+        code: int = field(metadata={'type': uint32})
+        accept_children: bool = field(metadata={'type': boolean})
         port: int = field(metadata={'type': uint32})
+        payload: bytes = field(default=b'', metadata={'type': rawbytes})
+
+
+class DistributedDirectMessage(DistributedMessage):
+    """Sends a message to a specific user through the distributed network, only
+    used by client versions 136 to 139. The parameters are the same as for
+    :ref:`DistributedInit` except for ``destination_ip``. This is the user that
+    should receive the message or 0.0.0.0 if it arrived
+
+    The only known ``code`` is 9, ``payload`` then contains a compressed search
+    result similar to :ref:`PeerSearchReply`
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint8(0x02)
+        path: list[DistributedPathEntry] = field(metadata={'type': array, 'subtype': DistributedPathEntry})
+        code: int = field(metadata={'type': uint32})
+        accept_children: bool = field(metadata={'type': boolean})
+        port: int = field(metadata={'type': uint32})
+        destination_ip: str = field(metadata={'type': ipaddr})
+        payload: bytes = field(metadata={'type': rawbytes})
 
 
 class DistributedSearchRequest(DistributedMessage):
@@ -2505,6 +2997,19 @@ class DistributedBranchRoot(DistributedMessage):
     class Request(MessageDataclass):
         MESSAGE_ID = uint8(0x05)
         username: str = field(metadata={'type': string})
+
+
+class DistributedDeliveryReport(DistributedMessage):
+    """Passed on to our children after receiving a :ref:`DeliveryReport` or
+    this message from our parent
+
+    :status: DEPRECATED
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint8(0x06)
+        report_id: int = field(metadata={'type': uint32})
 
 
 class DistributedChildDepth(DistributedMessage):
