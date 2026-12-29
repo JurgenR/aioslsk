@@ -221,15 +221,15 @@ class GetPeerAddress(ServerMessage):
 
 class AddUser(ServerMessage):
     """When a user is added with this message the server will automatically send
-    user status updates using the :ref:`GetUserStatus` message.
+    user status updates using the :ref:`GetUserStatus` message
 
     When a user sends a message to multiple users using the
     :ref:`PrivateChatMessageUsers` message then this message will only be
-    received if the sender was added first using this message.
+    received if the sender was added first using this message
 
     To remove a user use the :ref:`RemoveUser` message. Keep in mind that you
     will still receive status updates in case you are joined in the same room
-    with the user.
+    with the user
 
     :status: USED
     """
@@ -253,7 +253,7 @@ class AddUser(ServerMessage):
 
 class RemoveUser(ServerMessage):
     """Remove the tracking of user status which was previously added with the
-    :ref:`AddUser` message.
+    :ref:`AddUser` message
 
     :status: USED
     """
@@ -266,7 +266,7 @@ class RemoveUser(ServerMessage):
 
 class GetUserStatus(ServerMessage):
     """Get the user status. The server will automatically send updates for users
-    that we have added with :ref:`AddUser` or which we share a room with.
+    that we have added with :ref:`AddUser` or which we share a room with
 
     :status: USED
     """
@@ -400,7 +400,13 @@ class RoomChatMessage(ServerMessage):
 class JoinRoom(ServerMessage):
     """Used when we want to join a chat room. If the chat room does not exist
     it will be created. Upon successfully joining the room the server will send
-    the response message
+    the response message, otherwise :ref:`CannotCreateRoom` can be sent
+
+    The ``is_private`` parameter should be ``1`` to create a private room, it can
+    be omitted for public rooms
+
+    The lists of the response describe the users in the room and have the same
+    order. The ``owner`` and ``operators`` are only sent for private rooms
 
     :status: USED
     """
@@ -409,7 +415,7 @@ class JoinRoom(ServerMessage):
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x0E)
         room: str = field(metadata={'type': string})
-        is_private: bool = field(default=False, metadata={'type': uint32, 'optional': True})
+        is_private: int = field(default=0, metadata={'type': uint32, 'optional': True})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
@@ -478,7 +484,7 @@ class ConnectToPeer(ServerMessage):
     """Used for making an indirect connection to another peer. If an indirect
     connection is needed the request should be sent to the server who will pass
     on the message to the other peer. The peer should try to make a connection
-    with the information (IP, port) provided by the server.
+    with the information (IP, port) provided by the server
 
     Likewise if the response is received an attempt should be made to connect
     to the requesting peer
@@ -514,7 +520,7 @@ class PrivateChatMessage(ServerMessage):
     """Send or receive a private message. The ``chat_id`` should be used in the
     :ref:`PrivateChatMessageAck` message to acknowledge the message has been
     received. If the acknowledgement is not sent the server will repeat the
-    message on the next logon.
+    message on the next logon
 
     The ``is_direct`` boolean indicates whether it is the first attempt to send
     the message, if the server retries then this parameter will be false
@@ -589,7 +595,7 @@ class RegisterAccount(ServerMessage):
 class FileSearchRoom(ServerMessage):
     """Deprecated message for searching a room
 
-    :Status: DEPRECATED, DEFUNCT
+    :status: DEPRECATED, DEFUNCT
     """
 
     @dataclass(order=True, slots=True)
@@ -601,9 +607,12 @@ class FileSearchRoom(ServerMessage):
 
 
 class FileSearch(ServerMessage):
-    """This message is received when another user performed a :ref:`RoomSearch`
-    or :ref:`UserSearch` request and we are part of the room or we are the user
-    the user would like to search in
+    """Search for files on the entire network. The users who have matching files
+    respond with a :ref:`PeerSearchReply` containing the same ``ticket``
+
+    The response is received when another user performed a :ref:`RoomSearch` or
+    :ref:`UserSearch` request and we are part of the room or we are the user the
+    user would like to search in
 
     :status: USED
     """
@@ -692,7 +701,7 @@ class SendConnectTicket(ServerMessage):
     the server would then pass to this to the targeted peer
 
     The value of the ``ticket`` parameter would be used in the :ref:`PeerInit`
-    message.
+    message
 
     :status: DEPRECATED, DEFUNCT
     """
@@ -885,7 +894,7 @@ class RemoveInterest(ServerMessage):
 class GetRecommendations(ServerMessage):
     """Request the server to send a list of recommendations and
     unrecommendations. A maximum of 100 each will be returned. The score can be
-    negative.
+    negative
 
     :status: USED
     """
@@ -944,6 +953,8 @@ class GetGlobalRecommendations(ServerMessage):
 
 class GetUserInterests(ServerMessage):
     """Get the interests and hated interests of a particular user
+
+    Used by SoulSeek NS clients, SoulSeekQt does not have this message
 
     :status: DEPRECATED
     """
@@ -1153,7 +1164,7 @@ class RoomList(ServerMessage):
     """Request or receive the list of rooms. This message will be initially sent
     after logging on but can also be manually requested afterwards. The initial
     message after logon will only return a limited number of public rooms (only
-    the rooms with 5 or more users).
+    the rooms with 5 or more users)
 
     Parameter ``rooms_private`` excludes private rooms of which we are owner
 
@@ -1182,7 +1193,7 @@ class RoomList(ServerMessage):
 
 class ExactFileSearch(ServerMessage):
     """Used by older clients but doesn't return anything. The ``pathname`` is
-    optional but is still required to be sent.
+    optional but is still required to be sent
 
     For the message sending: The first 4 parameters are verified, the meaning
     of the final 5 bytes is unknown
@@ -1353,10 +1364,11 @@ class GetDistributedNodes(ServerMessage):
 
 
 class ParentMinSpeed(ServerMessage):
-    """Used for calculating the maximum amount of children we can have in the
-    distributed network. If our average upload speed is below this value then
-    we should accept no children. The average upload speed should be determined
-    by the upload speed returned by :ref:`GetUserStats` (with our own username)
+    """Minimum average upload speed, in kibibytes per second, needed to accept
+    children in the distributed network. The average upload speed is the speed
+    returned by :ref:`GetUserStats` for our own username
+
+    See :ref:`max-children` for how the maximum amount of children is calculated
 
     :status: USED
     """
@@ -1368,8 +1380,10 @@ class ParentMinSpeed(ServerMessage):
 
 
 class ParentSpeedRatio(ServerMessage):
-    """Used for calculating the maximum amount of children we can have in the
+    """Determines how much average upload speed is needed for each child in the
     distributed network
+
+    See :ref:`max-children` for how the maximum amount of children is calculated
 
     :status: USED
     """
@@ -1405,9 +1419,11 @@ class ParentInactivityTimeout(ServerMessage):
         timeout: int = field(metadata={'type': uint32})
 
 
-class SearchInactivityTimeout(ServerMessage):
-    """Presumably indicates after how much time search responses should no
-    longer be accepted
+class ServerInactivityTimeout(ServerMessage):
+    """Amount of seconds without activity from the server after which the client
+    should disconnect from it
+
+    Versions 136 until 154 read the value, version 156 ignores the message
 
     :status: DEPRECATED
     """
@@ -1432,7 +1448,11 @@ class MinParentsInCache(ServerMessage):
 
 
 class DistributedDistributeInterval(ServerMessage):
-    """Deprecated distributed network related message
+    """Amount of seconds a client should wait before announcing with a
+    :ref:`DistributedBroadcast` that it has room for more children. Clients used
+    600 seconds by default
+
+    Used by client versions 135 until 139
 
     :status: DEPRECATED, DEFUNCT"""
 
@@ -1456,7 +1476,10 @@ class DistributedAliveInterval(ServerMessage):
 
 
 class AddPrivilegedUser(ServerMessage):
-    """Usage unknown
+    """Sent by the server to mark a single user as privileged, in addition to the
+    users in the :ref:`PrivilegedUsers` list
+
+    Handled by SoulSeek NS 157 and older clients, not handled by SoulSeekQt
 
     :status: UNKNOWN
     """
@@ -1635,7 +1658,7 @@ class RoomTickerAdded(ServerMessage):
 
 
 class RoomTickerRemoved(ServerMessage):
-    """A ticker has been removed to the room (room wall)
+    """A ticker has been removed from the room (room wall)
 
     :status: USED
     """
@@ -1652,8 +1675,8 @@ class SetRoomTicker(ServerMessage):
 
     .. note::
 
-        An empty ``ticker`` value is not allowed in most clients. However, the server does accept
-        it and clears the ticker from the room
+        An empty ``ticker`` value is not allowed in most clients. However, the
+        server does accept it and clears the ticker from the room
 
     :status: USED
     """
@@ -1666,7 +1689,7 @@ class SetRoomTicker(ServerMessage):
 
 
 class AddHatedInterest(ServerMessage):
-    """Adds an hated interest. This is used when requesting recommendations
+    """Adds a hated interest. This is used when requesting recommendations
     (eg.: :ref:`GetRecommendations`, ...)
 
     :status: USED
@@ -1712,11 +1735,11 @@ class SendUploadSpeed(ServerMessage):
     should be in bytes per second. This should not be the global average upload
     speed but rather the upload speed for that particular transfer. After this
     message has been sent the server will recalculate the average speed and
-    increase the amount of uploads for your user.
+    increase the amount of uploads for your user
 
     In exception cases, for example if a transfer was failed midway then
     resumed, only the speed of the resumed part is taken into account. However
-    this might be client dependent.
+    this might be client dependent
 
     :status: USED
     """
@@ -1873,6 +1896,9 @@ class ChildDepth(ServerMessage):
 class ResetDistributed(ServerMessage):
     """Server requests to reset our parent and children
 
+    SoulSeek NS 157 only disconnects from its parent when receiving this message
+    and SoulSeekQt ignores it
+
     :status: USED
     """
 
@@ -1930,7 +1956,7 @@ class PrivateRoomMembers(ServerMessage):
 
 class PrivateRoomGrantMembership(ServerMessage):
     """Add another user to the private room. Only operators and the owner can
-    add members to a private room.
+    add members to a private room
 
     This message is also received by all other members in the private room
 
@@ -1953,7 +1979,7 @@ class PrivateRoomGrantMembership(ServerMessage):
 class PrivateRoomRevokeMembership(ServerMessage):
     """Remove another user from the private room. Operators can remove regular
     members but not other operators or the owner. The owner can remove anyone
-    aside from himself (see :ref:`PrivateRoomDropOwnership`).
+    aside from himself (see :ref:`PrivateRoomDropOwnership`)
 
     This message is also received by all other members in the private room
 
@@ -1987,7 +2013,7 @@ class PrivateRoomDropMembership(ServerMessage):
 
 
 class PrivateRoomDropOwnership(ServerMessage):
-    """Drops ownership of a private room, this disbands the entire room.
+    """Drops ownership of a private room, this disbands the entire room
 
     :status: USED
     """
@@ -2102,7 +2128,7 @@ class PrivateRoomGrantOperator(ServerMessage):
 class PrivateRoomRevokeOperator(ServerMessage):
     """Revoke operator privileges from a member in a private room. This message
     will also be received by all other members in the room (irrelevant of if
-    they are online or not).
+    they are online or not)
 
     :status: USED
     """
@@ -2213,7 +2239,7 @@ class DisablePublicChat(ServerMessage):
 class PublicChatMessage(ServerMessage):
     """When public chat is enabled all messages sent to public rooms will also
     be sent to us using this message. Use :ref:`EnablePublicChat` and
-    :ref:`DisablePublicChat` to disable or enable receiving these messages.
+    :ref:`DisablePublicChat` to disable or enable receiving these messages
 
     :status: USED
     """
@@ -2251,7 +2277,7 @@ class GetSearchCorrelations(ServerMessage):
 class ExcludedSearchPhrases(ServerMessage):
     """Optionally sent by the server after logging on. Search results containing
     at least one of the phrases (exact match, case insensitive) should be
-    filtered out before being sent.
+    filtered out before being sent
 
     It is highly recommended to take this filtering into account as not doing so
     could jeopardize the network
@@ -2293,7 +2319,7 @@ class CannotConnect(ServerMessage):
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x03E9)
         ticket: int = field(metadata={'type': uint32})
-        username: Optional[str] = field(metadata={'type': string})
+        username: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
@@ -2415,7 +2441,7 @@ class PeerSharesRequest(PeerMessage):
 
 class PeerSharesReply(PeerMessage):
     """Response to PeerSharesRequest. The response should include empty parent
-    directories.
+    directories
 
     The ``attribute_translation_table`` was used by SoulSeek NS 156 and 157.
     SoulSeekQt always sends an empty table and ignores the table it receives,
@@ -2667,7 +2693,7 @@ class PeerDirectoryContentsRequest(PeerMessage):
 
 
 class PeerDirectoryContentsReply(PeerMessage):
-    """Reply to :ref:`PeerDirectoryContentsRequest`.
+    """Reply to :ref:`PeerDirectoryContentsRequest`
 
     Although the returned directories is an array it will only contain one
     element and will not list files from subdirectories
@@ -2734,8 +2760,19 @@ class DeprecatedPeerPlaceInQueueReply(PeerMessage):
 
 
 class PeerTransferRequest(PeerMessage):
-    """``filesize`` can be omitted if the direction==1 however a value of ``0``
-    can be used in this case as well
+    """Request to start transferring a file, the other peer responds with a
+    :ref:`PeerTransferReply`. Possible values for ``direction``, from the point
+    of view of the sender of the message:
+
+    * ``0`` : The sender wants to download the file. Used by older clients,
+      :ref:`PeerTransferQueue` should be used instead
+    * ``1`` : The sender is ready to upload the file
+
+    The ``ticket`` identifies the transfer and is sent again over the file
+    connection
+
+    The ``filesize`` can be omitted if the ``direction`` is ``0``, a value of
+    ``0`` can be used in this case as well
 
     :status: USED
     """
@@ -2752,7 +2789,10 @@ class PeerTransferRequest(PeerMessage):
 class PeerTransferReply(PeerMessage):
     """Response message to :ref:`PeerTransferRequest`
 
-    See :ref:`table-transfer-fail-reasons` for the known values of ``reason``
+    * If ``allowed`` is true the transfer can start. The ``filesize`` is included
+      if the uploader is the one responding, otherwise it can be omitted
+    * If ``allowed`` is false the ``reason`` is included. See
+      :ref:`table-transfer-fail-reasons` for the known values
 
     :status: USED
     """
@@ -2823,7 +2863,13 @@ class PeerPlaceInQueueReply(PeerMessage):
 
 
 class PeerUploadFailed(PeerMessage):
-    """Sent when uploading failed
+    """Sent by the uploader when an upload failed or was aborted after it was
+    accepted
+
+    The message does not contain a reason and, unlike
+    :ref:`PeerTransferQueueFailed`, does not mean that the file is denied: the
+    downloader can attempt to download the file again. SoulSeek NS 157 and
+    SoulSeekQt limit the number of attempts
 
     :status: USED
     """
@@ -2857,7 +2903,7 @@ class PeerTransferQueueFailed(PeerMessage):
 
 
 class PeerPlaceInQueueRequest(PeerMessage):
-    """Request the place of the transfer in the queue.
+    """Request the place of the transfer in the queue
 
     :status: USED
     """
@@ -2869,7 +2915,11 @@ class PeerPlaceInQueueRequest(PeerMessage):
 
 
 class PeerUploadQueueNotification(PeerMessage):
-    """Deprecated message
+    """Sent before manually uploading a file to a user, the message is followed by
+    a :ref:`PeerTransferRequest`. It appears to be used to test whether a
+    connection to the user can be made, no response is needed
+
+    Sent by SoulSeek NS 156 and 157, not sent by SoulSeekQt
 
     :status: DEPRECATED
     """
@@ -2902,7 +2952,7 @@ class PeerUploadOffer(PeerMessage):
 
 
 class DistributedPing(DistributedMessage):
-    """Ping request from the parent. Most clients do not send this.
+    """Ping request from the parent. Most clients do not send this
 
     :status: DEPRECATED
     """
@@ -2977,7 +3027,12 @@ class DistributedSearchRequest(DistributedMessage):
 
 
 class DistributedBranchLevel(DistributedMessage):
-    """Distributed branch level
+    """Sent to a child to let it know our level in the distributed network. The
+    branch root has ``level`` 0, the level of the child is the received
+    ``level`` increased by 1
+
+    Sent when a child connects to us and when our level changes. The
+    :ref:`BranchLevel` message is used to notify the server
 
     :status: USED
     """
@@ -2989,7 +3044,12 @@ class DistributedBranchLevel(DistributedMessage):
 
 
 class DistributedBranchRoot(DistributedMessage):
-    """Distributed branch root
+    """Sent to a child to let it know the username of the branch root. The child
+    passes on this ``username`` to its own children as-is
+
+    Sent when a child connects to us and when our branch root changes. The
+    message can be omitted if our level is 0 as we are the branch root in that
+    case. The :ref:`BranchRoot` message is used to notify the server
 
     :status: USED
     """
@@ -3040,7 +3100,7 @@ class DistributedServerSearchRequest(DistributedMessage):
     client: the branch root used to pass the ServerSearchRequest as-is to
     all its children instead of unpacking it first; meaning we used to get this
     message if we were at level 1. If we get this message we should translate it
-    to a proper DistributedSearchRequest message.
+    to a proper DistributedSearchRequest message
 
     :status: DEPRECATED
     """

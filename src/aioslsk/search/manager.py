@@ -26,7 +26,7 @@ from ..protocol.messages import (
     FileSearch,
     PeerSearchReply,
     RoomSearch,
-    SearchInactivityTimeout,
+    ServerInactivityTimeout,
     ServerSearchRequest,
     UserSearch,
     WishlistInterval,
@@ -79,7 +79,7 @@ class SearchManager(BaseManager):
         self.requests: dict[int, SearchRequest] = {}
 
         # Server variables
-        self.search_inactivity_timeout: Optional[int] = None
+        self.server_inactivity_timeout: Optional[int] = None
         self.wishlist_interval: Optional[int] = None
         self.excluded_search_phrases: list[str] = []
 
@@ -293,14 +293,14 @@ class SearchManager(BaseManager):
         if message.__class__ in self._MESSAGE_MAP:
             await self._MESSAGE_MAP[message.__class__](message, event.connection)
 
-    @on_message(SearchInactivityTimeout.Response)
-    async def _on_search_inactivity_timeout(
+    @on_message(ServerInactivityTimeout.Response)
+    async def _on_server_inactivity_timeout(
         self,
-        message: SearchInactivityTimeout.Response,
+        message: ServerInactivityTimeout.Response,
         connection,
     ):
 
-        self.search_inactivity_timeout = message.timeout
+        self.server_inactivity_timeout = message.timeout
 
     @on_message(DistributedSearchRequest.Request)
     async def _on_distributed_search_request(

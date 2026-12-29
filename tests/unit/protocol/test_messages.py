@@ -31,6 +31,13 @@ from aioslsk.protocol.messages import (
     PlaceInQueueReply,
     RoomUsers,
     GetDistributedNodes,
+    DeprecatedGetItemRecommendations,
+    DistributedDistributeInterval,
+    FileSearchRoom,
+    GetInterests,
+    IgnoreUser,
+    JoinRoom,
+    UnignoreUser,
     InitDistributedConnection,
     SearchRoutingMode,
     RoomNotFound,
@@ -159,7 +166,7 @@ from aioslsk.protocol.messages import (
     RemoveUser,
     ResetDistributed,
     RoomList,
-    SearchInactivityTimeout,
+    ServerInactivityTimeout,
     SendConnectTicket,
     SendDownloadSpeed,
     SendUploadSpeed,
@@ -510,6 +517,50 @@ class TestGetUserStatus:
         assert GetUserStatus.Response.deserialize(0, data) == message
 
 
+class TestIgnoreUser:
+    def test_IgnoreUser_Request_serialize(self):
+        message = IgnoreUser.Request(username='user0')
+        data = bytes.fromhex('0d0000000b000000050000007573657230')
+        assert message.serialize() == data
+
+    def test_IgnoreUser_Request_deserialize(self):
+        message = IgnoreUser.Request(username='user0')
+        data = bytes.fromhex('0d0000000b000000050000007573657230')
+        assert IgnoreUser.Request.deserialize(0, data) == message
+
+    def test_IgnoreUser_Response_serialize(self):
+        message = IgnoreUser.Response(username='user0')
+        data = bytes.fromhex('0d0000000b000000050000007573657230')
+        assert message.serialize() == data
+
+    def test_IgnoreUser_Response_deserialize(self):
+        message = IgnoreUser.Response(username='user0')
+        data = bytes.fromhex('0d0000000b000000050000007573657230')
+        assert IgnoreUser.Response.deserialize(0, data) == message
+
+
+class TestUnignoreUser:
+    def test_UnignoreUser_Request_serialize(self):
+        message = UnignoreUser.Request(username='user0')
+        data = bytes.fromhex('0d0000000c000000050000007573657230')
+        assert message.serialize() == data
+
+    def test_UnignoreUser_Request_deserialize(self):
+        message = UnignoreUser.Request(username='user0')
+        data = bytes.fromhex('0d0000000c000000050000007573657230')
+        assert UnignoreUser.Request.deserialize(0, data) == message
+
+    def test_UnignoreUser_Response_serialize(self):
+        message = UnignoreUser.Response(username='user0')
+        data = bytes.fromhex('0d0000000c000000050000007573657230')
+        assert message.serialize() == data
+
+    def test_UnignoreUser_Response_deserialize(self):
+        message = UnignoreUser.Response(username='user0')
+        data = bytes.fromhex('0d0000000c000000050000007573657230')
+        assert UnignoreUser.Response.deserialize(0, data) == message
+
+
 class TestRoomChatMessage:
     def test_RoomChatMessage_Request_serialize(self):
         message = RoomChatMessage.Request(room='room0', message="Hello")
@@ -533,7 +584,97 @@ class TestRoomChatMessage:
 
 
 class TestJoinRoom:
-    pass
+    def test_JoinRoom_Request_serialize(self):
+        message = JoinRoom.Request(room='room0')
+        data = bytes.fromhex('110000000e00000005000000726f6f6d3000000000')
+        assert message.serialize() == data
+
+    def test_JoinRoom_Request_deserialize(self):
+        message = JoinRoom.Request(room='room0')
+        data = bytes.fromhex('110000000e00000005000000726f6f6d3000000000')
+        assert JoinRoom.Request.deserialize(0, data) == message
+
+    def test_JoinRoom_Request_serialize_private(self):
+        message = JoinRoom.Request(room='room0', is_private=1)
+        data = bytes.fromhex('110000000e00000005000000726f6f6d3001000000')
+        assert message.serialize() == data
+
+    def test_JoinRoom_Request_deserialize_private(self):
+        message = JoinRoom.Request(room='room0', is_private=1)
+        data = bytes.fromhex('110000000e00000005000000726f6f6d3001000000')
+        assert JoinRoom.Request.deserialize(0, data) == message
+
+    def test_JoinRoom_Response_serialize(self):
+        message = JoinRoom.Response(
+            room='room0',
+            users=['user0', 'user1'],
+            users_status=[1, 2],
+            users_stats=[
+                UserStats(avg_speed=1000, uploads=10000, shared_file_count=1000, shared_folder_count=100),
+                UserStats(avg_speed=2000, uploads=20000, shared_file_count=2000, shared_folder_count=200),
+            ],
+            users_slots_free=[0, 1],
+            users_countries=['DE', 'BE'],
+        )
+        data = bytes.fromhex(
+            '770000000e00000005000000726f6f6d300200000005000000757365723005000000757365723102000000010000000200000002000000e80300001027000000000000e803000064000000d0070000204e000000000000d0070000c800000002000000000000000100000002000000020000004445020000004245'
+        )
+        assert message.serialize() == data
+
+    def test_JoinRoom_Response_deserialize(self):
+        message = JoinRoom.Response(
+            room='room0',
+            users=['user0', 'user1'],
+            users_status=[1, 2],
+            users_stats=[
+                UserStats(avg_speed=1000, uploads=10000, shared_file_count=1000, shared_folder_count=100),
+                UserStats(avg_speed=2000, uploads=20000, shared_file_count=2000, shared_folder_count=200),
+            ],
+            users_slots_free=[0, 1],
+            users_countries=['DE', 'BE'],
+        )
+        data = bytes.fromhex(
+            '770000000e00000005000000726f6f6d300200000005000000757365723005000000757365723102000000010000000200000002000000e80300001027000000000000e803000064000000d0070000204e000000000000d0070000c800000002000000000000000100000002000000020000004445020000004245'
+        )
+        assert JoinRoom.Response.deserialize(0, data) == message
+
+    def test_JoinRoom_Response_serialize_private(self):
+        message = JoinRoom.Response(
+            room='room0',
+            users=['user0', 'user1'],
+            users_status=[1, 2],
+            users_stats=[
+                UserStats(avg_speed=1000, uploads=10000, shared_file_count=1000, shared_folder_count=100),
+                UserStats(avg_speed=2000, uploads=20000, shared_file_count=2000, shared_folder_count=200),
+            ],
+            users_slots_free=[0, 1],
+            users_countries=['DE', 'BE'],
+            owner='user0',
+            operators=['user1'],
+        )
+        data = bytes.fromhex(
+            '8d0000000e00000005000000726f6f6d300200000005000000757365723005000000757365723102000000010000000200000002000000e80300001027000000000000e803000064000000d0070000204e000000000000d0070000c80000000200000000000000010000000200000002000000444502000000424505000000757365723001000000050000007573657231'
+        )
+        assert message.serialize() == data
+
+    def test_JoinRoom_Response_deserialize_private(self):
+        message = JoinRoom.Response(
+            room='room0',
+            users=['user0', 'user1'],
+            users_status=[1, 2],
+            users_stats=[
+                UserStats(avg_speed=1000, uploads=10000, shared_file_count=1000, shared_folder_count=100),
+                UserStats(avg_speed=2000, uploads=20000, shared_file_count=2000, shared_folder_count=200),
+            ],
+            users_slots_free=[0, 1],
+            users_countries=['DE', 'BE'],
+            owner='user0',
+            operators=['user1'],
+        )
+        data = bytes.fromhex(
+            '8d0000000e00000005000000726f6f6d300200000005000000757365723005000000757365723102000000010000000200000002000000e80300001027000000000000e803000064000000d0070000204e000000000000d0070000c80000000200000000000000010000000200000002000000444502000000424505000000757365723001000000050000007573657231'
+        )
+        assert JoinRoom.Response.deserialize(0, data) == message
 
 
 class TestLeaveRoom:
@@ -735,6 +876,18 @@ class TestPrivateChatMessageAck:
         assert PrivateChatMessageAck.Request.deserialize(0, data) == message
 
 
+class TestFileSearchRoom:
+    def test_FileSearchRoom_Request_serialize(self):
+        message = FileSearchRoom.Request(ticket=1234, room_id=1, query='Query')
+        data = bytes.fromhex('1500000019000000d204000001000000050000005175657279')
+        assert message.serialize() == data
+
+    def test_FileSearchRoom_Request_deserialize(self):
+        message = FileSearchRoom.Request(ticket=1234, room_id=1, query='Query')
+        data = bytes.fromhex('1500000019000000d204000001000000050000005175657279')
+        assert FileSearchRoom.Request.deserialize(0, data) == message
+
+
 class TestFileSearch:
     def test_FileSearch_Request_serialize(self):
         message = FileSearch.Request(ticket=1234, query="Query")
@@ -801,6 +954,16 @@ class TestPing:
         message = Ping.Request()
         data = bytes.fromhex('0400000020000000')
         assert Ping.Request.deserialize(0, data) == message
+
+    def test_Ping_Response_serialize(self):
+        message = Ping.Response()
+        data = bytes.fromhex('0400000020000000')
+        assert message.serialize() == data
+
+    def test_Ping_Response_deserialize(self):
+        message = Ping.Response()
+        data = bytes.fromhex('0400000020000000')
+        assert Ping.Response.deserialize(0, data) == message
 
 
 class TestSendDownloadSpeed:
@@ -914,7 +1077,35 @@ class TestRoomList:
         data = bytes.fromhex('0400000040000000')
         assert RoomList.Request.deserialize(0, data) == message
 
-    # TODO: Response tests
+    def test_RoomList_Response_serialize(self):
+        message = RoomList.Response(
+            rooms=['room0', 'room1'],
+            rooms_user_count=[5, 6],
+            rooms_private_owned=['room2'],
+            rooms_private_owned_user_count=[1],
+            rooms_private=['room3'],
+            rooms_private_user_count=[2],
+            rooms_private_operated=['room3'],
+        )
+        data = bytes.fromhex(
+            '5d000000400000000200000005000000726f6f6d3005000000726f6f6d310200000005000000060000000100000005000000726f6f6d3201000000010000000100000005000000726f6f6d3301000000020000000100000005000000726f6f6d33'
+        )
+        assert message.serialize() == data
+
+    def test_RoomList_Response_deserialize(self):
+        message = RoomList.Response(
+            rooms=['room0', 'room1'],
+            rooms_user_count=[5, 6],
+            rooms_private_owned=['room2'],
+            rooms_private_owned_user_count=[1],
+            rooms_private=['room3'],
+            rooms_private_user_count=[2],
+            rooms_private_operated=['room3'],
+        )
+        data = bytes.fromhex(
+            '5d000000400000000200000005000000726f6f6d3005000000726f6f6d310200000005000000060000000100000005000000726f6f6d3201000000010000000100000005000000726f6f6d3301000000020000000100000005000000726f6f6d33'
+        )
+        assert RoomList.Response.deserialize(0, data) == message
 
 
 class TestExactFileSearch:
@@ -1142,16 +1333,16 @@ class TestParentInactivityTimeout:
         assert ParentInactivityTimeout.Response.deserialize(0, data) == message
 
 
-class TestSearchInactivityTimeout:
-    def test_SearchInactivityTimeout_Response_serialize(self):
-        message = SearchInactivityTimeout.Response(1000)
+class TestServerInactivityTimeout:
+    def test_ServerInactivityTimeout_Response_serialize(self):
+        message = ServerInactivityTimeout.Response(1000)
         data = bytes.fromhex('0800000057000000e8030000')
         assert message.serialize() == data
 
-    def test_SearchInactivityTimeout_Response_deserialize(self):
-        message = SearchInactivityTimeout.Response(1000)
+    def test_ServerInactivityTimeout_Response_deserialize(self):
+        message = ServerInactivityTimeout.Response(1000)
         data = bytes.fromhex('0800000057000000e8030000')
-        assert SearchInactivityTimeout.Response.deserialize(0, data) == message
+        assert ServerInactivityTimeout.Response.deserialize(0, data) == message
 
 
 class TestMinParentsInCache:
@@ -1164,6 +1355,18 @@ class TestMinParentsInCache:
         message = MinParentsInCache.Response(1000)
         data = bytes.fromhex('0800000058000000e8030000')
         assert MinParentsInCache.Response.deserialize(0, data) == message
+
+
+class TestDistributedDistributeInterval:
+    def test_DistributedDistributeInterval_Response_serialize(self):
+        message = DistributedDistributeInterval.Response(interval=600)
+        data = bytes.fromhex('080000005900000058020000')
+        assert message.serialize() == data
+
+    def test_DistributedDistributeInterval_Response_deserialize(self):
+        message = DistributedDistributeInterval.Response(interval=600)
+        data = bytes.fromhex('080000005900000058020000')
+        assert DistributedDistributeInterval.Response.deserialize(0, data) == message
 
 
 class TestDistributedAliveInterval:
@@ -1342,6 +1545,28 @@ class TestGetItemRecommendations:
         assert GetItemRecommendations.Response.deserialize(0, data) == message
 
 
+class TestDeprecatedGetItemRecommendations:
+    def test_DeprecatedGetItemRecommendations_Request_serialize(self):
+        message = DeprecatedGetItemRecommendations.Request(item='item0')
+        data = bytes.fromhex('0d00000032000000050000006974656d30')
+        assert message.serialize() == data
+
+    def test_DeprecatedGetItemRecommendations_Request_deserialize(self):
+        message = DeprecatedGetItemRecommendations.Request(item='item0')
+        data = bytes.fromhex('0d00000032000000050000006974656d30')
+        assert DeprecatedGetItemRecommendations.Request.deserialize(0, data) == message
+
+    def test_DeprecatedGetItemRecommendations_Response_serialize(self):
+        message = DeprecatedGetItemRecommendations.Response(item='item0', recommendations=['item1', 'item2'])
+        data = bytes.fromhex('2300000032000000050000006974656d3002000000050000006974656d31050000006974656d32')
+        assert message.serialize() == data
+
+    def test_DeprecatedGetItemRecommendations_Response_deserialize(self):
+        message = DeprecatedGetItemRecommendations.Response(item='item0', recommendations=['item1', 'item2'])
+        data = bytes.fromhex('2300000032000000050000006974656d3002000000050000006974656d31050000006974656d32')
+        assert DeprecatedGetItemRecommendations.Response.deserialize(0, data) == message
+
+
 class TestAddInterest:
     def test_AddInterest_Request_serialize(self):
         message = AddInterest.Request('interest0')
@@ -1416,6 +1641,28 @@ class TestGetRecommendations:
             '6c00000036000000020000000f0000007265636f6d6d656e646174696f6e30010000000f0000007265636f6d6d656e646174696f6e31ffffffff0200000011000000756e7265636f6d6d656e646174696f6e300100000011000000756e7265636f6d6d656e646174696f6e31ffffffff'
         )
         assert GetRecommendations.Response.deserialize(0, data) == message
+
+
+class TestGetInterests:
+    def test_GetInterests_Request_serialize(self):
+        message = GetInterests.Request()
+        data = bytes.fromhex('0400000037000000')
+        assert message.serialize() == data
+
+    def test_GetInterests_Request_deserialize(self):
+        message = GetInterests.Request()
+        data = bytes.fromhex('0400000037000000')
+        assert GetInterests.Request.deserialize(0, data) == message
+
+    def test_GetInterests_Response_serialize(self):
+        message = GetInterests.Response(interests=['interest0', 'interest1'])
+        data = bytes.fromhex('22000000370000000200000009000000696e7465726573743009000000696e74657265737431')
+        assert message.serialize() == data
+
+    def test_GetInterests_Response_deserialize(self):
+        message = GetInterests.Response(interests=['interest0', 'interest1'])
+        data = bytes.fromhex('22000000370000000200000009000000696e7465726573743009000000696e74657265737431')
+        assert GetInterests.Response.deserialize(0, data) == message
 
 
 class TestGetGlobalRecommendations:
@@ -1927,6 +2174,16 @@ class TestTogglePrivateRoomInvites:
         message = TogglePrivateRoomInvites.Request(True)
         data = bytes.fromhex('050000008d00000001')
         assert TogglePrivateRoomInvites.Request.deserialize(0, data) == message
+
+    def test_TogglePrivateRoomInvites_Response_serialize(self):
+        message = TogglePrivateRoomInvites.Response(enabled=True)
+        data = bytes.fromhex('050000008d00000001')
+        assert message.serialize() == data
+
+    def test_TogglePrivateRoomInvites_Response_deserialize(self):
+        message = TogglePrivateRoomInvites.Response(enabled=True)
+        data = bytes.fromhex('050000008d00000001')
+        assert TogglePrivateRoomInvites.Response.deserialize(0, data) == message
 
 
 class TestNewPassword:
