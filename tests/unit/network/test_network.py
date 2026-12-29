@@ -4,10 +4,21 @@ from unittest.mock import AsyncMock, Mock, patch
 from typing import Optional
 
 from aioslsk.events import EventBus, PeerInitializedEvent
-from aioslsk.exceptions import ConnectionFailedError, ListeningConnectionFailedError, PeerConnectionError
-from aioslsk.network.connection import CloseReason, PeerConnection, PeerConnectionState, PeerConnectionType
+from aioslsk.exceptions import (
+    ConnectionFailedError,
+    ConnectionWriteError,
+    ListeningConnectionFailedError,
+    PeerConnectionError,
+)
+from aioslsk.network.connection import (
+    CloseReason,
+    PeerConnection,
+    PeerConnectionState,
+    PeerConnectionType,
+    ServerConnection,
+)
 from aioslsk.network.network import ListeningConnectionErrorMode, Network, PeerConnectMode, PeerFuture
-from aioslsk.protocol.messages import CannotConnect, ConnectToPeer, PeerPierceFirewall
+from aioslsk.protocol.messages import CannotConnect, ConnectToPeer, GetPeerAddress, PeerPierceFirewall
 from aioslsk.settings import Settings
 
 
@@ -536,3 +547,68 @@ class TestNetworkManager:
         connection.disconnect.assert_awaited_once_with(CloseReason.REQUESTED)
         assert network._peer_connection_attempts == {}
         assert network._direct_connection_parents == {}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('connect_mode', list(PeerConnectMode))
+    async def test_getPeerConnection_noAddressReturned_shouldRaise(
+        self, monkeypatch: pytest.MonkeyPatch, connect_mode: PeerConnectMode
+    ):
+        """The server does not respond, for example because the connection with
+        the server was lost
+        """
+        monkeypatch.setattr('aioslsk.network.network.PEER_ADDRESS_TIMEOUT', 0.01)
+        monkeypatch.setattr('aioslsk.network.network.PEER_INDIRECT_CONNECT_TIMEOUT', 0.01)
+        network = self._create_network()
+        network._settings.network.peer.connect_mode = connect_mode
+        network.server_connection.send_message = AsyncMock()
+
+        async with asyncio.timeout(2):
+            with pytest.raises(PeerConnectionError):
+                await network.get_peer_connection('user1')
+
+        assert network._peer_connection_attempts == {}
+        await self._wait_for_connection_tasks(network)
+
+    @pytest.mark.asyncio
+    async def test_getPeerAddress_responseBeforeSendReturns(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr('aioslsk.network.network.PEER_ADDRESS_TIMEOUT', 0.05)
+        network = self._create_network()
+        network.server_connection = Mock(spec=ServerConnection)
+
+        async def respond(message):
+            response = GetPeerAddress.Response(
+                message.username, ip='1.2.3.4', port=1234, obfuscated_port_amount=1, obfuscated_port=1235
+            )
+            await network.on_message_received(response, network.server_connection)
+
+        network.server_connection.send_message = respond
+
+        assert await network._get_peer_address('user1') == ('1.2.3.4', 1234, 1235)
+        await asyncio.sleep(0)
+        assert network._expected_response_futures == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('failure', ['send', 'timeout', 'cancel'])
+    async def test_getPeerAddress_failure_shouldRemoveFuture(self, monkeypatch: pytest.MonkeyPatch, failure: str):
+        monkeypatch.setattr('aioslsk.network.network.PEER_ADDRESS_TIMEOUT', 0.01 if failure == 'timeout' else 5)
+        network = self._create_network()
+        network.server_connection.send_message = AsyncMock(
+            side_effect=ConnectionWriteError() if failure == 'send' else None
+        )
+        expected = {
+            'send': ConnectionWriteError,
+            'timeout': PeerConnectionError,
+            'cancel': asyncio.CancelledError,
+        }[failure]
+
+        task = asyncio.create_task(network._get_peer_address('user1'))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        if failure == 'cancel':
+            task.cancel()
+
+        with pytest.raises(expected):
+            await task
+
+        await asyncio.sleep(0)
+        assert network._expected_response_futures == []

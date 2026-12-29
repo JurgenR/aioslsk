@@ -123,7 +123,11 @@ class Transfer:
         """Amount of bytes transfered"""
 
         self.queue_attempts: int = 0
+        """Amount of times requesting the download failed since the last time it
+        succeeded
+        """
         self.last_queue_attempt: float = 0.0
+        """Monotonic time at which requesting the download last failed"""
 
         self.upload_request_attempts: int = 0
         self.last_upload_request_attempt: float = 0.0
@@ -167,6 +171,8 @@ class Transfer:
         # Variables that are not stored in cache
         self.queue_denied_reason = None
         self.last_queue_denied = 0.0
+        # Uses the monotonic time, not valid after a restart
+        self.reset_queue_attempts()
         self._speed_log = deque(maxlen=SPEED_LOG_ENTRIES)
         self._remotely_queue_task = None
         self._transfer_task = None
@@ -251,6 +257,8 @@ class Transfer:
         logger.debug("transitioning transfer state from %s to %s", old_state.VALUE.name, state.VALUE.name)
         self.state = state
         self.queue_denied_reason = None
+        if state.VALUE == TransferState.QUEUED:
+            self.reset_queue_attempts()
 
         for listener in self.state_listeners:
             await listener.on_transfer_state_changed(self, old_state.VALUE, self.state.VALUE)

@@ -169,3 +169,12 @@ class TestTransfer:
         unpickled_transfer = pickle.loads(pickle.dumps(transfer))
 
         assert unpickled_transfer.queue_denied_reason is None
+
+    def test_unpickle_shouldResetQueueAttempts(self):
+        transfer = Transfer('user1', '@abcdef\\file.flac', TransferDirection.DOWNLOAD)
+        transfer.increase_queue_attempts()
+
+        unpickled_transfer = pickle.loads(pickle.dumps(transfer))
+
+        assert unpickled_transfer.queue_attempts == 0
+        assert unpickled_transfer.last_queue_attempt == 0.0
