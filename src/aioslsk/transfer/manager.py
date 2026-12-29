@@ -341,7 +341,6 @@ class TransferManager(BaseManager):
         if transfer not in self.transfers:
             raise TransferNotFoundError("cannot queue transfer: transfer was not added to the manager")
 
-        transfer.reset_queue_attempts()
         has_transitioned = await transfer.state.queue()
         if not has_transitioned:
             raise InvalidStateTransition(
@@ -548,9 +547,12 @@ class TransferManager(BaseManager):
         """Remove or add user tracking based on the list of transfers. This
         method will untrack users for which there are no more unfinished
         transfers and start/keep tracking users for which there are unfinished
-        transfers
+        transfers or failed downloads that will be retried
         """
         unfinished_users = set(transfer.username for transfer in self.get_unfinished_transfers())
+        unfinished_users.update(
+            download.username for download in self.get_downloads() if _should_be_remotely_queued(download)
+        )
         finished_users = set(transfer.username for transfer in self.get_finished_transfers())
 
         for username in unfinished_users:
@@ -1290,6 +1292,9 @@ class TransferManager(BaseManager):
 
         if message.status == UserStatus.OFFLINE.value:
             self._reset_remotely_queued_flags(message.username)
+        else:
+            # Requests could have failed because the user was offline
+            self._reset_queue_attempts(message.username)
 
         self.request_management_cycle(_RequestFlag.TRANSFER_CHANGE)
 

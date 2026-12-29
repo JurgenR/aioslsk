@@ -8,6 +8,7 @@ import pytest
 
 from aioslsk.events import TransferProgressEvent
 from aioslsk.exceptions import (
+    InvalidStateTransition,
     ConnectionWriteError,
     PeerConnectionError,
     RequestPlaceFailedError,
@@ -1418,11 +1419,71 @@ class TestFailedDownloadRequests(DownloadRequestTests):
         assert await self._manage(manager) == ['file0.mp3']
 
     @pytest.mark.asyncio
-    async def test_pausedAndQueued_shouldRetry(self, manager: TransferManager):
+    async def test_failedWhileOffline_shouldRetryWhenOnline(self, manager: TransferManager):
+        """The request was already being sent when the user went offline"""
+        await self._add_downloads(manager, 1)
+        await manager._on_get_user_status(
+            GetUserStatus.Response(DEFAULT_USERNAME, status=UserStatus.OFFLINE.value, privileged=False), Mock()
+        )
+        await self._fail(manager)
+
+        await manager._on_get_user_status(
+            GetUserStatus.Response(DEFAULT_USERNAME, status=UserStatus.ONLINE.value, privileged=False), Mock()
+        )
+
+        assert await self._manage(manager) == ['file0.mp3']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('stop', ['pause', 'abort'])
+    @pytest.mark.parametrize('use_download', [True, False])
+    async def test_stoppedAndQueued_shouldRetry(self, manager: TransferManager, stop: str, use_download: bool):
         (download,) = await self._add_downloads(manager, 1)
         await self._fail(manager)
 
-        await manager.pause(download)
-        await manager.queue(download)
+        await getattr(manager, stop)(download)
+        if use_download:
+            assert await manager.download(download.username, download.remote_path) is download
+        else:
+            await manager.queue(download)
 
         assert await self._manage(manager) == ['file0.mp3']
+
+    @pytest.mark.asyncio
+    async def test_queueAlreadyQueued_shouldStillRetryAfterDelay(self, manager: TransferManager):
+        (download,) = await self._add_downloads(manager, 1)
+        await self._fail(manager)
+        while not manager._management_queue.empty():
+            manager._management_queue.get_nowait()
+
+        with pytest.raises(InvalidStateTransition):
+            await manager.queue(download)
+
+        await manager._retry_downloads_job()
+        assert manager._management_queue.qsize() == 1
+        self._pass_time(manager, QUEUE_RETRY_MIN_DELAY + 1)
+        assert await self._manage(manager) == ['file0.mp3']
+
+    @pytest.mark.asyncio
+    async def test_transferRequestedByUploader_shouldRetry(self, manager: TransferManager):
+        """The uploader contacted us but the transfer did not start"""
+        (download,) = await self._add_downloads(manager, 1)
+        await self._fail(manager)
+
+        await download.state.initialize()
+        await download.state.queue()
+
+        assert await self._manage(manager) == ['file0.mp3']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('fail_reason,is_tracked', [(None, True), (FailReason.CANCELLED, False)])
+    async def test_failedDownload_shouldTrackUserIfRetried(
+        self, manager: TransferManager, fail_reason: Optional[str], is_tracked: bool
+    ):
+        (download,) = await self._add_downloads(manager, 1)
+        await download.state.fail(reason=fail_reason)
+        manager._user_manager.track_user.reset_mock()
+
+        await manager.manage_user_tracking()
+
+        assert bool(manager._user_manager.track_user.await_count) is is_tracked
+        assert bool(manager._user_manager.untrack_user.await_count) is not is_tracked

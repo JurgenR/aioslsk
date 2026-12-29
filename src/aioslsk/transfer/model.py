@@ -257,6 +257,8 @@ class Transfer:
         logger.debug("transitioning transfer state from %s to %s", old_state.VALUE.name, state.VALUE.name)
         self.state = state
         self.queue_denied_reason = None
+        if state.VALUE == TransferState.QUEUED:
+            self.reset_queue_attempts()
 
         for listener in self.state_listeners:
             await listener.on_transfer_state_changed(self, old_state.VALUE, self.state.VALUE)
