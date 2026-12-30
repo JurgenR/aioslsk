@@ -341,12 +341,11 @@ The states of a transfer
 Why a download is queued
 ------------------------
 
-Users send only a few files at the same time. The other files that people want from them are in their
-upload queue. Most downloads are ``QUEUED`` because the file is in the upload queue of the other
-user, and start when that user begins to send it. In this case ``snapshot().queue.waiting_for`` is
+Most ``QUEUED`` downloads are remotely queued: the file is in the upload queue of the other user, and
+the download starts when that user begins to send it. In this case ``snapshot().queue.waiting_for`` is
 ``None``
 
-When the file is not in the upload queue of the other user, ``waiting_for`` tells why:
+When a download is not remotely queued, ``waiting_for`` tells why:
 
 .. list-table::
    :header-rows: 1
@@ -362,7 +361,7 @@ When the file is not in the upload queue of the other user, ``waiting_for`` tell
      - Connecting to the other user failed, or the connection was lost during the download
      - Requests the file again at ``snapshot().retry.next_attempt_at``
    * - ``REFUSED``
-     - The other user does not accept more files in the upload queue for now
+     - The other user does not allow more files to be remotely queued for now
      - Requests the file again when the other downloads from this user are complete, or after about
        10 minutes
 
@@ -374,8 +373,8 @@ is ``FAILED``
 
 **REFUSED**: ``snapshot().queue.remote_reason`` is the reason that the other user gave:
 
-* ``Too many files``: you already have the maximum number of files in the upload queue
-* ``Too many megabytes``: the files that you have in the upload queue are too large in total
+* ``Too many files``: you have the maximum number of files remotely queued
+* ``Too many megabytes``: the files that you have remotely queued are too large in total
 * ``Pending shutdown.``: the client of the other user is closing
 
 With any other reason, such as ``File not shared.``, the download is ``FAILED`` and the file is not
