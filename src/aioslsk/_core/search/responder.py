@@ -38,17 +38,22 @@ __all__ = ['IncomingSearch', 'SearchOutcome', 'SearchResponder', 'SearchSource']
 
 logger = logging.getLogger(__name__)
 
-MAX_WAITING: int = 100
-"""Searches that wait for their turn, more are dropped"""
+MAX_WAITING: int = 5_000
+"""Searches that wait for their turn, more are dropped. There are about a hundred
+a second, with peaks of more than a thousand
+"""
 MAX_WAIT: float = 10
 """Seconds after which a search that waits is not worth answering"""
 MAX_QUERY_LENGTH: int = 500
 MAX_QUERY_TERMS: int = 50
 DUPLICATE_INTERVAL: float = 60
 """Seconds in which the same search is the same one, that came another way"""
-MAX_CONNECTING: int = 100
-"""Answers that make a connection at once, the others wait for them"""
-MAX_ANSWERING: int = 500
+MAX_CONNECTING: int = 500
+"""Answers that make a connection at once, the others wait for them. It can take
+a minute before it is clear that a user cannot be reached. This is never more
+than half of the connections that there can be
+"""
+MAX_ANSWERING: int = 2_000
 """Answers that are on their way, with what was found in memory"""
 LOG_INTERVAL: float = 60
 IDLE: UploadLoad = UploadLoad(has_slots_free=True, average_speed=0, queue_size=0)
@@ -105,6 +110,8 @@ class SearchedShares(Protocol):
 
 
 class PeerConnections(Protocol):
+    @property
+    def limit(self) -> int: ...
     async def get(self, username: str) -> MessageConnection: ...
     def busy(self, connection: MessageConnection) -> AbstractContextManager[None]: ...
 
@@ -157,6 +164,8 @@ class SearchResponder:
     def session_started(self, info: SessionInfo) -> None:
         self._own_name = info.username
         self._session += 1
+        # Here because the pool only knows its limit on a running loop
+        self._connecting = asyncio.Semaphore(max(1, min(MAX_CONNECTING, self._pool.limit // 2)))
 
     def session_ended(self) -> None:
         self._own_name = None

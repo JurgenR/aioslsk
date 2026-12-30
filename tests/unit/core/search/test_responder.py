@@ -36,6 +36,7 @@ class Peers:
     """The pool: remembers what each user was sent"""
 
     def __init__(self) -> None:
+        self.limit = 2048
         self.sent: list[tuple[str, m.PeerSearchReply.Request]] = []
         self.unreachable: set[str] = set()
         self.gate = asyncio.Event()
@@ -249,6 +250,23 @@ class TestAnswering:
         await s.h.settle()
 
         assert sorted(reply.ticket for _, reply in s.peers.sent) == list(range(30))
+
+    async def test_connections_are_left_for_others(self, s: Searched):
+        await s.h.open(shared('/Music'))
+        await s.h.add('/Music', 'song')
+        s.peers.limit = 6
+        s.responder.session_started(INFO)
+        s.peers.gate.clear()
+        for ticket in range(10):
+            s.search('song', ticket)
+
+        while len(s.events) < 10:
+            await asyncio.sleep(0)
+
+        assert s.peers.connecting == 3
+        s.peers.gate.set()
+        await s.h.settle()
+        assert len(s.peers.sent) == 10
 
     async def test_no_more_searches_than_can_be_answered(self, s: Searched, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(responder, 'MAX_WAITING', 3)
