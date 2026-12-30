@@ -29,6 +29,7 @@ from .._model.errors import StoreError
 from .._util.config_view import ConfigView
 from .._util.tasks import Once, run_uninterruptible
 from .lock import DataDirLock
+from .meta import delete_meta, get_meta, set_meta
 from .schema import MIGRATIONS, Migration, migrate
 from .transaction import transaction
 from .workers import Worker
@@ -279,12 +280,7 @@ class Database:
 
     async def note(self, key: str) -> str | None:
         """What :meth:`set_note` stored"""
-
-        def read(connection: sqlite3.Connection) -> str | None:
-            row = connection.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
-            return None if row is None else str(row[0])
-
-        return await self.write(read)
+        return await self.write(lambda connection: get_meta(connection, key))
 
     async def set_note(self, key: str, value: str | None) -> None:
         """Remember something that is not a row of a table, ``None`` forgets
@@ -293,9 +289,9 @@ class Database:
 
         def write(connection: sqlite3.Connection) -> None:
             if value is None:
-                connection.execute("DELETE FROM meta WHERE key = ?", (key,))
+                delete_meta(connection, key)
             else:
-                connection.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
+                set_meta(connection, key, value)
 
         await self.write(write, durable=True)
 

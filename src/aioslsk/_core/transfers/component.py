@@ -145,12 +145,14 @@ class Transfers:
             paused=paused,
         )
 
-    def check_directory(self, directory: StrPath | None) -> None:
-        """Raise what :meth:`download` would raise for this directory"""
+    def check_directory(self, directory: StrPath | None) -> str | None:
+        """Raise what :meth:`download` would raise for this directory
+
+        :return: the directory as it is stored with a transfer
+        """
         self.controller.require_running()
         self._require_destination(directory)
-        if directory is not None:
-            self.planner.override(directory)
+        return None if directory is None else self.planner.override(directory)
 
     async def download_files(
         self,
@@ -170,8 +172,7 @@ class Transfers:
         :param queued: told which are queued, in order. Also of the last ones
             before an error or a cancellation is raised
         """
-        self.check_directory(directory)
-        base = None if directory is None else self.planner.override(directory)
+        base = self.check_directory(directory)
         # Until its transfers are there, the next one does not see the names
         # that this one gives
         async with self._folders.take(username):
