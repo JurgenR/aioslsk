@@ -12,6 +12,7 @@ import logging
 from .._model.errors import PeerError
 from .._util.tasks import ScopeClosedError, TaskScope
 from ..protocol.primitives import MessageDataclass
+from .capacity import max_connections
 from .connection import MessageConnection
 from .connector import IncomingPeer, PeerConnector
 from .constants import MAX_PEER_CONNECTIONS, MAX_POOL_CONNECTIONS
@@ -70,6 +71,11 @@ class PeerPool:
         """Connections and connects in progress, which is empty when idle"""
         return len(self._states) + len(self._connecting)
 
+    @property
+    def limit(self) -> int:
+        """The connections that there can be, which depends on the system"""
+        return max_connections(MAX_POOL_CONNECTIONS)
+
     def connections(self, username: str) -> list[MessageConnection]:
         """The open connections to a user"""
         return [c for c in self._by_user.get(username, ()) if not c.closed.done()]
@@ -88,8 +94,9 @@ class PeerPool:
 
         task = self._connecting.get(username)
         if task is None:
-            if len(self._states) + len(self._connecting) >= MAX_POOL_CONNECTIONS:
-                raise PeerError(f"{MAX_POOL_CONNECTIONS} connections are open or being made")
+            if len(self) >= self.limit:
+                raise PeerError(f"{len(self)} connections are open or being made")
+
             task = self._scope.spawn(self._connect(username), name=f'connect-{username}')
             self._connecting[username] = task
             task.add_done_callback(lambda _: self._connecting.pop(username, None))
@@ -131,7 +138,7 @@ class PeerPool:
             connection.abort(CloseReason.OVERLOADED)
             return
 
-        if len(self._states) >= MAX_POOL_CONNECTIONS:
+        if len(self._states) >= self.limit:
             logger.warning("%s connection limit reached (%d), closing", connection, len(self._states))
             connection.abort(CloseReason.OVERLOADED)
             return
@@ -202,9 +209,10 @@ class PeerPool:
         if self._closing:
             connection.abort()
             return PeerError("the pool is closed")
-        if len(self._states) >= MAX_POOL_CONNECTIONS:
+        if len(self._states) >= self.limit:
             connection.abort(CloseReason.OVERLOADED)
-            return PeerError(f"{MAX_POOL_CONNECTIONS} connections are open")
+            return PeerError(f"{len(self._states)} connections are open")
+
         if not self._register(connection, opened_by_peer=False):
             return PeerError("the pool is closed")
 

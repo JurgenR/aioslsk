@@ -77,9 +77,9 @@ class ProtocolLimits:
     """Limits on what a peer or the server can make us allocate"""
 
     server_frame: int = 8 * 1024 * 1024
-    distributed_frame: int = 1024 * 1024
-    peer_frame: int = 512 * 1024 * 1024
-    peer_init_frame: int = 4 * 1024
+    distributed_frame: int = 16 * 1024
+    peer_frame: int = 448 * 1024 * 1024
+    peer_init_frame: int = 16 * 1024
     max_decompressed: int = DEFAULT_MAX_DECOMPRESSED_SIZE
 
     def frame_limit(self, channel: Channel) -> int:

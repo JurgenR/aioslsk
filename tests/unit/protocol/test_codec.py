@@ -20,9 +20,9 @@ from aioslsk.protocol.primitives import decompress_limited
 class TestDefaultLimits:
     def test_default_values(self):
         assert DEFAULT_LIMITS.server_frame == 8 * 1024 * 1024
-        assert DEFAULT_LIMITS.distributed_frame == 1024 * 1024
-        assert DEFAULT_LIMITS.peer_frame == 512 * 1024 * 1024
-        assert DEFAULT_LIMITS.max_decompressed == 512 * 1024 * 1024
+        assert DEFAULT_LIMITS.distributed_frame == 16 * 1024
+        assert DEFAULT_LIMITS.peer_frame == 448 * 1024 * 1024
+        assert DEFAULT_LIMITS.max_decompressed == 1024 * 1024 * 1024
 
     @pytest.mark.parametrize('channel', list(Channel))
     def test_every_channel_has_a_limit(self, channel: Channel):
