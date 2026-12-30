@@ -338,23 +338,38 @@ The states of a transfer
    * - ``ABORTED``
      - Stopped by the application, what was received is deleted
 
-A download that fails for a reason that can pass, such as a connection that is lost, does not become
-``FAILED``. It is ``QUEUED`` again and goes on from where it was after a delay. ``snapshot().retry``
-tells when, and how often it was tried. This goes on without end, unless
-:class:`~aioslsk.config.RetryPolicy` has a maximum
 
-When the user cannot be reached, all downloads from that user wait for the same time. They are asked
-for as soon as there is contact with the user again
+Downloads that wait
+-------------------
 
-A user can also refuse a file for now, because there is too much in the queue (``Too many files``,
-``Too many megabytes``) or because their client is closing (``Pending shutdown.``). The download
-stays ``QUEUED``: ``snapshot().queue.waiting_for`` is ``QueueWait.REFUSED`` and
-``snapshot().queue.remote_reason`` is what the user said. This does not count as a failure. The files
-that were refused are asked for again by themselves, some at a time:
+A download that is ``QUEUED`` usually waits for its turn at the other user. When it waits for
+something else, ``snapshot().queue.waiting_for`` tells what:
 
-* when the user has sent the files that were accepted
-* after 10 minutes, when nothing is being downloaded from the user
-* when the user comes online again, or after a new login
+.. list-table::
+   :header-rows: 1
+
+   * - ``waiting_for``
+     - What happened
+     - When the file is asked for again
+   * - ``PEER_ONLINE``
+     - The user is offline
+     - When the user comes online
+   * - ``RETRY``
+     - The user could not be reached, or the connection was lost
+     - After a delay, ``snapshot().retry`` tells when
+   * - ``REFUSED``
+     - The user does not accept more files at the moment
+     - When the files that the user did accept are complete, or after about 10 minutes. With many
+       files, some at a time
+
+You do not have to do anything for this. A download that was interrupted goes on from where it was
+
+The delay of ``RETRY`` gets longer with every failure. This goes on without end, unless
+:class:`~aioslsk.config.RetryPolicy` has a maximum. Then the download becomes ``FAILED``
+
+With ``REFUSED``, ``snapshot().queue.remote_reason`` has the reason that the user gave, for example
+``Too many files``. It does not count as a failure. Refused for another reason, such as a file that
+is not shared, the download becomes ``FAILED``
 
 
 Managing transfers
