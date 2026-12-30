@@ -148,7 +148,7 @@ class TransferRecord:
         # A transfer that is created or loaded as queued waits like one that
         # was moved there
         if self.activity.queue is None and self.data.state is S.QUEUED:
-            self.activity.queue = _waiting_queue(self.data.direction)
+            self.activity.queue = QueueInfo(QueueLocation.LOCAL)
 
     def __repr__(self) -> str:
         record = self.data
@@ -195,11 +195,6 @@ class TransferRecord:
         """What makes a transfer the same one, as a request for it sees it"""
         record = self.data
         return record.username, record.remote_path, record.direction
-
-
-def _waiting_queue(direction: TransferDirection) -> QueueInfo:
-    where = QueueLocation.REMOTE if direction is TransferDirection.DOWNLOAD else QueueLocation.LOCAL
-    return QueueInfo(where=where)
 
 
 def transition(
@@ -260,7 +255,7 @@ def transition(
         data.started_at = now
 
     if to is S.QUEUED:
-        activity.queue = _waiting_queue(data.direction)
+        activity.queue = QueueInfo(QueueLocation.LOCAL)
     else:
         activity.queue = None
 

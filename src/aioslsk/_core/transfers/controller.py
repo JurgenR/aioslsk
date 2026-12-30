@@ -1202,8 +1202,10 @@ class TransferController:
         The protocol has no id on the reply, so this is all that can be told
         """
         if record.state is TransferState.QUEUED and self._can_be_placed(record):
-            queue = record.activity.queue or QueueInfo(QueueLocation.REMOTE)
-            self._service.set_queue(record, replace(queue, position=place))
+            queue = record.activity.queue or QueueInfo(QueueLocation.LOCAL)
+            # Whoever knows the place has the file in the queue
+            where = QueueLocation.REMOTE if queue.waiting_for is None else queue.where
+            self._service.set_queue(record, replace(queue, where=where, position=place))
 
     def _can_be_placed(self, record: TransferRecord) -> bool:
         run = self._runtime.get(record.id)
@@ -1584,15 +1586,8 @@ class TransferController:
         that it told us is not a place any more
         """
         self._run(record).dropped = True
-        queue = record.activity.queue
-        if record.state is not TransferState.QUEUED or queue is None:
-            return
-
-        if queue.waiting_for is QueueWait.REFUSED:
-            self._service.set_queue(record, QueueInfo(QueueLocation.REMOTE))
-
-        elif queue.position is not None:
-            self._service.set_queue(record, replace(queue, position=None))
+        if record.state is TransferState.QUEUED:
+            self._service.set_queue(record, QueueInfo(QueueLocation.LOCAL))
 
     # Deciding what a queued transfer does
 
@@ -1607,7 +1602,7 @@ class TransferController:
         refusal = self._waits.refusal(record)
         if refusal is not None:
             self._service.set_queue(
-                record, QueueInfo(QueueLocation.REMOTE, waiting_for=QueueWait.REFUSED, remote_reason=refusal)
+                record, QueueInfo(QueueLocation.LOCAL, waiting_for=QueueWait.REFUSED, remote_reason=refusal)
             )
             return
 
@@ -1649,9 +1644,11 @@ class TransferController:
         return since is not None and self._clock.monotonic() - since >= STATUS_TIMEOUT
 
     def _waiting_for(self, record: TransferRecord, waiting_for: QueueWait) -> None:
-        queue = record.activity.queue or QueueInfo(QueueLocation.REMOTE)
+        queue = record.activity.queue or QueueInfo(QueueLocation.LOCAL)
         if queue.waiting_for is not waiting_for:
-            self._service.set_queue(record, replace(queue, waiting_for=waiting_for, remote_reason=None))
+            self._service.set_queue(
+                record, replace(queue, where=QueueLocation.LOCAL, waiting_for=waiting_for, remote_reason=None)
+            )
 
     def _start_timer(self, record: TransferRecord, run: _Runtime, delay: float) -> None:
         self._stop_timer(run)

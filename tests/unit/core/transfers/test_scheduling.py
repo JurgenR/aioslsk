@@ -676,7 +676,7 @@ class TestRefusedForNow:
 
         assert record.state is S.QUEUED
         assert record.activity.queue == QueueInfo(
-            QueueLocation.REMOTE, waiting_for=QueueWait.REFUSED, remote_reason=reason
+            QueueLocation.LOCAL, waiting_for=QueueWait.REFUSED, remote_reason=reason
         )
         assert record.data.retry.attempts == 0
         assert record.data.failure is None
@@ -711,7 +711,7 @@ class TestRefusedForNow:
 
         h.online('alice', UserStatus.OFFLINE)
         await h.settle()
-        assert record.activity.queue == QueueInfo(QueueLocation.REMOTE, waiting_for=QueueWait.PEER_ONLINE)
+        assert record.activity.queue == QueueInfo(QueueLocation.LOCAL, waiting_for=QueueWait.PEER_ONLINE)
         assert h.controller.in_flight() == 0
 
         h.online()
@@ -721,7 +721,7 @@ class TestRefusedForNow:
     async def test_a_new_session_asks_at_once(self, h: Harness):
         [record] = await self.refused(h, 1)
         h.controller.session_ended()
-        assert record.activity.queue == QueueInfo(QueueLocation.REMOTE)
+        assert record.activity.queue == QueueInfo(QueueLocation.LOCAL)
         h.controller.queue_failed(record, 'Too many files')  # was on its way
 
         h.controller.session_started(INFO)
@@ -1096,6 +1096,60 @@ class TestWhatTheEventsShow:
         h.online('alice', UserStatus.OFFLINE)
 
         assert record.activity.queue is not None and record.activity.queue.position is None
+
+
+class TestRemotelyQueued:
+    """Whether the peer has the file in the queue, as far as is known"""
+
+    def where(self, record: TransferRecord) -> QueueLocation:
+        assert record.activity.queue is not None
+        return record.activity.queue.where
+
+    async def test_only_once_the_request_is_sent(self, h: Harness):
+        h.peers.hold = asyncio.Event()
+        record = await h.download()
+        await h.settle()
+        assert self.where(record) is QueueLocation.LOCAL  # the status is not known
+
+        h.online()
+        await h.settle()
+        assert self.where(record) is QueueLocation.LOCAL  # it is being sent
+
+        h.peers.hold.set()
+        await h.settle()
+        assert self.where(record) is QueueLocation.REMOTE
+
+    async def test_not_when_the_request_fails(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        h.peers.error = lost()
+
+        record = await h.download()
+        await h.settle()
+
+        assert self.where(record) is QueueLocation.LOCAL
+
+    @pytest.mark.parametrize('end', ['offline', 'session', 'refused', 'failed', 'paused'])
+    async def test_not_any_more(self, h: Harness, end: str):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        record = await h.download()
+        await h.settle()
+        assert self.where(record) is QueueLocation.REMOTE
+
+        if end == 'offline':
+            h.online(status=UserStatus.OFFLINE)
+        elif end == 'session':
+            h.controller.session_ended()
+        elif end == 'refused':
+            h.controller.queue_failed(record, 'Too many files')
+        elif end == 'failed':
+            h.controller.upload_failed(record)
+        else:
+            h.peers.hold = asyncio.Event()
+            await h.controller.pause(record)
+            await h.controller.resume(record)
+
+        await h.settle()
+        assert self.where(record) is QueueLocation.LOCAL
 
 
 class TestLateReplies:

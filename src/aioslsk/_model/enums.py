@@ -250,9 +250,11 @@ class QueueLocation(enum.StrEnum):
     """Who holds the transfer in its queue"""
 
     LOCAL = 'local'
-    """Our own queue, an upload that waits for a slot"""
+    """We do: an upload, or a download that is not remotely queued"""
     REMOTE = 'remote'
-    """The queue of the peer, a download that waits for the peer to start it"""
+    """The peer does: a download that is remotely queued. It was requested and
+    the peer did not refuse it, a peer does not confirm it
+    """
 
 
 class QueueWait(enum.StrEnum):

@@ -341,11 +341,14 @@ The states of a transfer
 Why a download is queued
 ------------------------
 
-Most ``QUEUED`` downloads are remotely queued: the file is in the upload queue of the other user, and
-the download starts when that user begins to send it. In this case ``snapshot().queue.waiting_for`` is
-``None``
+A ``QUEUED`` download is remotely queued when the file is in the upload queue of the other user. The
+download starts when that user begins to send it. ``snapshot().queue.where`` tells whether this is the
+case:
 
-When a download is not remotely queued, ``waiting_for`` tells why:
+* ``REMOTE``: the download is remotely queued
+* ``LOCAL``: the file still has to be requested from the other user
+
+When there is a reason that the file is not requested yet, ``snapshot().queue.waiting_for`` has it:
 
 .. list-table::
    :header-rows: 1
@@ -379,6 +382,10 @@ is ``FAILED``
 
 With any other reason, such as ``File not shared.``, the download is ``FAILED`` and the file is not
 requested again
+
+.. note::
+   Users do not confirm that a file is in their upload queue, they only tell when they refuse it. The
+   download is ``REMOTE`` as soon as the request is sent
 
 
 Managing transfers
