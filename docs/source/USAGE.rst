@@ -389,10 +389,11 @@ already received:
    during the download, or the other user reported that the upload failed. ``snapshot().retry`` has the
    number of failures and the time of the next try
 
-   The library waits about 10 seconds before it tries again. That time doubles with every failure, up to 10 minutes, and
-   starts over when the download makes progress. The file is requested sooner when the user goes
-   offline and comes back. :class:`~aioslsk.config.RetryPolicy` has these times. It can also set a
-   maximum number of failures, after which the download is ``FAILED``. There is none by default
+   The library waits about 10 seconds before it tries again. That time doubles with every failure,
+   up to 10 minutes, and starts over when the download makes progress. The file is requested sooner
+   when the user goes offline and comes back. :class:`~aioslsk.config.RetryPolicy` has these times.
+   It can also set a maximum number of failures, after which the download is ``FAILED``. There is
+   none by default
 
 **TEMPORARILY_REFUSED**
    The other user is online but did not add the file to the upload queue. The user can accept it later.
