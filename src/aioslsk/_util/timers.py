@@ -29,12 +29,8 @@ class Timer:
     """Runs a coroutine function once after a delay
 
     The wait is a task of the scope, so closing the scope also ends a timer
-    that has not fired yet. It can be started again, or moved with
-    :meth:`reschedule`. Both can be done from the callback itself
-
-    The callbacks of one timer never overlap: when the callback moves its own
-    timer, the next round waits for the running callback to finish before it
-    calls it again. Starting a timer of a scope that is closing does nothing
+    that has not fired yet. A timer is used once: for another delay, make a
+    new one
     """
 
     def __init__(
@@ -46,68 +42,29 @@ class Timer:
         name: str = 'timer',
     ) -> None:
         self._scope: TaskScope = scope
-        self._clock: Clock = scope.clock
-        self.delay: float = delay
+        self._delay: float = delay
         self._callback: Callable[[], Coroutine[Any, Any, None]] = callback
         self._name: str = name
         self._task: asyncio.Task[None] | None = None
-        self._waiting: bool = False
-        self._running: asyncio.Task[None] | None = None
-
-    @property
-    def active(self) -> bool:
-        """Whether the timer is waiting or its callback is still running"""
-        return self._task is not None and not self._task.done()
 
     def start(self) -> None:
-        """Start the timer, does nothing if it is already waiting"""
-        if self._waiting or self._scope.closing:
-            return
-
-        self._waiting = True
-        self._task = self._scope.spawn(self._run(self.delay), name=self._name)
+        """Start the timer, does nothing if it was started before or when the
+        scope is closing
+        """
+        if self._task is None and not self._scope.closing:
+            self._task = self._scope.spawn(self._run(), name=self._name)
 
     def cancel(self) -> None:
         """Stop the timer and cancel the callback if it is running
 
         A callback that cancels its own timer is left to finish
         """
-        current = asyncio.current_task()
-        for task in (self._task, self._running):
-            if task is not None and task is not current:
-                task.cancel()
+        if self._task is not None and self._task is not asyncio.current_task():
+            self._task.cancel()
 
-        self._task = None
-        self._waiting = False
-
-    def reschedule(self, delay: float | None = None) -> None:
-        """Restart the wait, with a new delay if one is given"""
-        if delay is not None:
-            self.delay = delay
-
-        self.cancel()
-        self.start()
-
-    async def _run(self, delay: float) -> None:
-        previous = self._running
-        try:
-            await self._clock.sleep(delay)
-            self._waiting = False
-
-            # Not at the same time as the callback of an earlier round
-            while previous is not None and not previous.done():
-                await asyncio.wait([previous])
-
-            current = asyncio.current_task()
-            self._running = current
-            try:
-                await self._callback()
-            finally:
-                if self._running is current:
-                    self._running = None
-        finally:
-            if self._task is asyncio.current_task():
-                self._waiting = False
+    async def _run(self) -> None:
+        await self._scope.clock.sleep(self._delay)
+        await self._callback()
 
 
 class BackgroundTask:

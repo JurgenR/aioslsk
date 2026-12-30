@@ -18,11 +18,9 @@ class TestTimer:
         timer.start()
         await clock.advance(29)
         assert calls == []
-        assert timer.active
 
         await clock.advance(1)
         assert calls == [30]
-        assert not timer.active
 
         await clock.advance(300)
         assert calls == [30]
@@ -39,7 +37,7 @@ class TestTimer:
 
         await clock.advance(60)
         assert calls == []
-        assert not timer.active
+        assert clock.pending_timers == 0
 
     async def test_cancel_while_the_callback_runs(self, scope: TaskScope, clock: ManualClock):
         started = asyncio.Event()
@@ -57,44 +55,13 @@ class TestTimer:
         timer.start()
         await clock.advance(1)
         assert started.is_set()
-        assert timer.active
 
         timer.cancel()
         await clock.settle()
 
         assert cancelled == [True]
-        assert not timer.active
 
-    async def test_reschedule_moves_the_deadline(self, scope: TaskScope, clock: ManualClock):
-        calls: list[float] = []
-
-        async def callback() -> None:
-            calls.append(clock.monotonic())
-
-        timer = Timer(scope, 10, callback)
-        timer.start()
-        await clock.advance(8)
-        timer.reschedule()  # a keepalive: pushes it 10 seconds further
-        await clock.advance(8)
-        assert calls == []
-
-        await clock.advance(2)
-        assert calls == [18]
-
-    async def test_reschedule_with_a_new_delay(self, scope: TaskScope, clock: ManualClock):
-        calls: list[float] = []
-
-        async def callback() -> None:
-            calls.append(clock.monotonic())
-
-        timer = Timer(scope, 10, callback)
-        timer.start()
-        timer.reschedule(3)
-        await clock.advance(3)
-
-        assert calls == [3]
-
-    async def test_can_be_started_again_after_it_fired(self, scope: TaskScope, clock: ManualClock):
+    async def test_it_is_used_once(self, scope: TaskScope, clock: ManualClock):
         calls: list[float] = []
 
         async def callback() -> None:
@@ -102,11 +69,12 @@ class TestTimer:
 
         timer = Timer(scope, 5, callback)
         timer.start()
+        timer.start()
         await clock.advance(5)
         timer.start()
         await clock.advance(5)
 
-        assert calls == [5, 10]
+        assert calls == [5]
 
     async def test_closing_the_scope_ends_a_waiting_timer(self, clock: ManualClock):
         scope = TaskScope('test', strict=True, clock=clock)
@@ -117,11 +85,11 @@ class TestTimer:
 
         timer = Timer(scope, 5, callback)
         timer.start()
-        assert timer.active
+        await clock.settle()
+        assert clock.pending_timers == 1
 
         await scope.close(timeout=1)
 
-        assert not timer.active
         assert clock.pending_timers == 0
         await clock.advance(60)
         assert calls == []
@@ -132,87 +100,8 @@ class TestTimer:
 
         timer = Timer(scope, 5, _noop)
         timer.start()
-        timer.reschedule()
 
-        assert not timer.active
         assert clock.pending_timers == 0
-
-    async def test_callbacks_of_one_timer_do_not_overlap(self, scope: TaskScope, clock: ManualClock):
-        # The callback outlasts the delay it reschedules itself with
-        active: list[int] = []
-        most: list[int] = []
-        calls: list[float] = []
-
-        async def callback() -> None:
-            calls.append(clock.monotonic())
-            if len(calls) < 3:
-                timer.reschedule()
-            active.append(1)
-            most.append(len(active))
-            await clock.sleep(10)
-            active.pop()
-
-        timer = Timer(scope, 4, callback)
-        timer.start()
-        await clock.advance(80)
-
-        assert calls == [4, 14, 24]
-        assert max(most) == 1
-
-    async def test_reschedule_from_outside_cancels_the_running_callback(self, scope: TaskScope, clock: ManualClock):
-        cancelled: list[bool] = []
-        calls: list[float] = []
-
-        async def callback() -> None:
-            calls.append(clock.monotonic())
-            try:
-                await clock.sleep(100)
-            except asyncio.CancelledError:
-                cancelled.append(True)
-                raise
-
-        timer = Timer(scope, 5, callback)
-        timer.start()
-        await clock.advance(5)
-        timer.reschedule()
-        await clock.settle()
-        assert cancelled == [True]
-
-        await clock.advance(5)
-        assert calls == [5, 10]
-
-        timer.cancel()
-        await clock.settle()
-
-    async def test_reschedule_from_the_callback_keeps_the_callback_running(self, scope: TaskScope, clock: ManualClock):
-        # The keepalive pattern: the callback moves its own timer and goes on
-        calls: list[float] = []
-        finished: list[float] = []
-
-        async def callback() -> None:
-            calls.append(clock.monotonic())
-            timer.reschedule()
-            await clock.sleep(5)
-            finished.append(clock.monotonic())
-
-        timer = Timer(scope, 30, callback)
-        timer.start()
-
-        await clock.advance(30)
-        assert calls == [30]
-        assert finished == []
-
-        await clock.advance(5)
-        assert finished == [35]
-
-        # The rescheduled timer fires again
-        await clock.advance(25)
-        assert calls == [30, 60]
-        await clock.advance(5)
-        assert finished == [35, 65]
-
-        timer.cancel()
-        await clock.settle()
 
     async def test_cancel_from_the_callback_lets_it_finish(self, scope: TaskScope, clock: ManualClock):
         finished: list[bool] = []
@@ -228,7 +117,6 @@ class TestTimer:
         await clock.advance(1)
 
         assert finished == [True]
-        assert not timer.active
 
 
 async def _noop() -> None:
