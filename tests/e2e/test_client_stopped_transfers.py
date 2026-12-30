@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import closing
 from dataclasses import replace
 from datetime import UTC
 import os
 from pathlib import Path
+import sqlite3
 import sys
 from typing import Any
 
@@ -44,6 +46,16 @@ from tests.waiting import eventually
 
 S = TransferState
 LARGE = DATA * 20
+
+
+def forget_transfers(client: Client) -> int:
+    """Remove the transfers of a client that is stopped. What it shares stays
+    in its database, so it can answer for that as soon as it is logged in
+
+    :return: how many there were
+    """
+    with closing(sqlite3.connect(client.config.data_dir / 'aioslsk.db')) as database, database:
+        return database.execute('DELETE FROM transfers').rowcount
 
 
 class Sending:
@@ -675,8 +687,8 @@ async def test_a_user_who_goes_and_comes_back(world: World):
         connecting_step=None,
     )
 
-    transfers = replace(alice.config.transfers, upload_slots=1)
-    await alice.update_config(replace(alice.config, transfers=transfers, data_dir=world.root / 'empty'))
+    assert forget_transfers(alice) == 1
+    await alice.update_config(replace(alice.config, transfers=replace(alice.config.transfers, upload_slots=1)))
     await alice.start()
 
     snapshot = await finished(download.wait())
