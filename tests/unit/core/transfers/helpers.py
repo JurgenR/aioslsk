@@ -23,7 +23,7 @@ from aioslsk._model.transfers import TransferSnapshot
 from aioslsk._model.types import TransferId
 from aioslsk._model.users import UserSnapshot
 from aioslsk._store.shares_index import StoredFile
-from aioslsk._store.transfer_store import StoredTransfer, TransferStore
+from aioslsk._store.transfer_store import StoredTransfer, _check
 from aioslsk._transport.errors import ConnectionLost
 from aioslsk._transport.requests import RequestRegistry
 from aioslsk._util.config_view import ConfigView
@@ -48,8 +48,6 @@ class MemoryStore:
         wait, or raise to make the write fail, as the real store's waiter does
         """
 
-    check = staticmethod(TransferStore.check)
-
     async def insert(self, transfer: StoredTransfer) -> StoredTransfer:
         self.last_id += 1
         row = replace(transfer, id=self.last_id)
@@ -60,6 +58,7 @@ class MemoryStore:
         return sorted(self.rows.values(), key=lambda row: row.id)
 
     def put(self, transfer: StoredTransfer) -> None:
+        _check(transfer)
         assert transfer.id in self.rows, "a transfer that is not stored was written"
         self.rows[transfer.id] = transfer
 

@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import AsyncGenerator, Iterator
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from contextlib import AbstractAsyncContextManager, nullcontext
 from itertools import islice
 from typing import Protocol
 
@@ -18,6 +16,7 @@ from ..._transport.errors import ConnectionLost
 from ..._transport.requests import RequestRegistry
 from ..._util.clock import Clock
 from ..._util.tasks import run_uninterruptible
+from ..._util.turns import Turns
 from ...protocol import messages as m
 from ...protocol.errors import ProtocolError
 from ...protocol.share_list import BATCH, DirectoryPart, ShareListReader
@@ -29,12 +28,6 @@ __all__ = ['ListingReceiver', 'PeerConnections', 'ShareLists']
 
 class PeerConnections(PeerPort, Protocol):
     def connections(self, username: str) -> list[MessageConnection]: ...
-
-
-@dataclass(slots=True)
-class _Turn:
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    users: int = 0
 
 
 class ListingReceiver:
@@ -120,7 +113,7 @@ class ShareLists:
         self._pool: PeerConnections = pool
         self._requests: RequestRegistry = requests
         self._clock: Clock = clock
-        self._turns: dict[str, _Turn] = {}
+        self._turns: Turns[str] = Turns()
 
     async def browse(self, username: str, timeout: float, below: str | None = None) -> SharesListing:
         """The whole list
@@ -154,7 +147,7 @@ class ShareLists:
         :param slots: held from before the user is asked, the time that it takes
             to get it does not count
         """
-        async with self._turn(username), slots or nullcontext():
+        async with self._turns.take(username), slots or nullcontext():
             try:
                 await self._ask(username, receiver, first, whole)
 
@@ -198,19 +191,6 @@ class ShareLists:
 
         for connection in connections:
             connection.abort()
-
-    @asynccontextmanager
-    async def _turn(self, username: str) -> AsyncGenerator[None]:
-        turn = self._turns.setdefault(username, _Turn())
-        turn.users += 1
-        try:
-            async with turn.lock:
-                yield
-
-        finally:
-            turn.users -= 1
-            if not turn.users:
-                del self._turns[username]
 
 
 def _is_below(name: str, directory: str) -> bool:

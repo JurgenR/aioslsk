@@ -612,7 +612,7 @@ class TestStop:
     async def test_no_try_starts_after_it(self, rig: Rig):
         await rig.transfers.stop()
 
-        assert not rig.transfers.controller.attempts.has_room('alice')
+        assert rig.transfers.controller.attempts._closed
 
     async def test_a_finalisation_that_is_under_way_is_waited_for(self, rig: Rig):
         record = await rig.download()

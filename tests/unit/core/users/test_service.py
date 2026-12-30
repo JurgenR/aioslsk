@@ -525,7 +525,7 @@ class TestBrowsing:
         other.cancel()
         await asyncio.wait([other])
         await let_the_loop_run()
-        assert s.service._share_lists._turns == {}
+        assert len(s.service._share_lists._turns) == 0
 
     async def test_who_gives_up_closes_the_connection_that_it_comes_in_on(self, s: Service, scope: TaskScope):
         """The user answered over another one than it was asked on"""
