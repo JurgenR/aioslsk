@@ -7,20 +7,24 @@ from dataclasses import dataclass, field
 
 from .base import ServerMessage
 from .primitives import (
+    DistributedNode,
     MessageDataclass,
     PotentialParent,
     Recommendation,
+    RoomInfo,
     RoomTicker,
+    SearchCorrelation,
     SimilarUser,
     UserStats,
     array,
     boolean,
+    int32,
     ipaddr,
     string,
-    uint8,
     uint16,
     uint32,
     uint64,
+    uint8,
 )
 
 
@@ -32,6 +36,8 @@ class Login(ServerMessage):
       concatenated ``username`` and ``password``
     * The ``md5hash`` parameter in the response is the MD5 hash of the
       ``password``
+
+    The ``is_supporter`` flag indicates whether the user has ever donated
 
     aioslsk uses reserved client version 175. Minor version could be modified
     if significant changes are made to network capabilities
@@ -61,7 +67,9 @@ class Login(ServerMessage):
         greeting: str | None = field(default=None, metadata={'type': string, 'if_true': 'success'})
         ip: str | None = field(default=None, metadata={'type': ipaddr, 'if_true': 'success'})
         md5hash: str | None = field(default=None, repr=False, metadata={'type': string, 'if_true': 'success'})
-        privileged: bool | None = field(default=None, metadata={'type': boolean, 'if_true': 'success'})
+        is_supporter: bool | None = field(
+            default=None, metadata={'type': boolean, 'if_true': 'success', 'optional': True}
+        )
         reason: str | None = field(default=None, metadata={'type': string, 'if_false': 'success'})
 
 
@@ -110,15 +118,15 @@ class GetPeerAddress(ServerMessage):
 
 class AddUser(ServerMessage):
     """When a user is added with this message the server will automatically send
-    user status updates using the :ref:`GetUserStatus` message.
+    user status updates using the :ref:`GetUserStatus` message
 
     When a user sends a message to multiple users using the
     :ref:`PrivateChatMessageUsers` message then this message will only be
-    received if the sender was added first using this message.
+    received if the sender was added first using this message
 
     To remove a user use the :ref:`RemoveUser` message. Keep in mind that you
     will still receive status updates in case you are joined in the same room
-    with the user.
+    with the user
 
     :status: USED
     """
@@ -140,7 +148,7 @@ class AddUser(ServerMessage):
 
 class RemoveUser(ServerMessage):
     """Remove the tracking of user status which was previously added with the
-    :ref:`AddUser` message.
+    :ref:`AddUser` message
 
     :status: USED
     """
@@ -153,7 +161,7 @@ class RemoveUser(ServerMessage):
 
 class GetUserStatus(ServerMessage):
     """Get the user status. The server will automatically send updates for users
-    that we have added with :ref:`AddUser` or which we share a room with.
+    that we have added with :ref:`AddUser` or which we share a room with
 
     :status: USED
     """
@@ -169,6 +177,63 @@ class GetUserStatus(ServerMessage):
         username: str = field(metadata={'type': string})
         status: int = field(metadata={'type': uint32})
         privileged: bool = field(metadata={'type': boolean})
+
+
+class GetChildRooms(ServerMessage):
+    """Get the rooms below another room, used when rooms had a numeric ID and
+    could contain other rooms. Use 0 as ``room_id`` for the root
+
+    The response contains the permanent rooms, see
+    :ref:`GetTemporaryChildRooms` for the rooms created by users
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x08)
+        room_id: int = field(metadata={'type': uint32})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x08)
+        room_id: int = field(metadata={'type': uint32})
+        rooms: list[RoomInfo] = field(metadata={'type': array, 'subtype': RoomInfo})
+
+
+class GetTemporaryChildRooms(ServerMessage):
+    """Get the rooms created by users below another room, used when rooms had a
+    numeric ID. See :ref:`GetChildRooms`
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x09)
+        room_id: int = field(metadata={'type': uint32})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x09)
+        room_id: int = field(metadata={'type': uint32})
+        rooms: list[RoomInfo] = field(metadata={'type': array, 'subtype': RoomInfo})
+
+
+class CreateRoom(ServerMessage):
+    """Create a room below another room, used when rooms had a numeric ID. Use
+    0 as ``parent_id`` to create a room that can be joined using
+    :ref:`JoinRoomByName`
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x0A)
+        parent_id: int = field(metadata={'type': uint32})
+        name: str = field(metadata={'type': string})
+        password: str = field(repr=False, metadata={'type': string})
 
 
 class IgnoreUser(ServerMessage):
@@ -230,7 +295,13 @@ class RoomChatMessage(ServerMessage):
 class JoinRoom(ServerMessage):
     """Used when we want to join a chat room. If the chat room does not exist
     it will be created. Upon successfully joining the room the server will send
-    the response message
+    the response message, otherwise :ref:`CannotCreateRoom` can be sent
+
+    The ``is_private`` parameter should be ``1`` to create a private room, it can
+    be omitted for public rooms
+
+    The lists of the response describe the users in the room and have the same
+    order. The ``owner`` and ``operators`` are only sent for private rooms
 
     :status: USED
     """
@@ -239,7 +310,7 @@ class JoinRoom(ServerMessage):
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x0E)
         room: str = field(metadata={'type': string})
-        is_private: bool = field(default=False, metadata={'type': uint32, 'optional': True})
+        is_private: int = field(default=0, metadata={'type': uint32, 'optional': True})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
@@ -306,7 +377,7 @@ class ConnectToPeer(ServerMessage):
     """Used for making an indirect connection to another peer. If an indirect
     connection is needed the request should be sent to the server who will pass
     on the message to the other peer. The peer should try to make a connection
-    with the information (IP, port) provided by the server.
+    with the information (IP, port) provided by the server
 
     Likewise if the response is received an attempt should be made to connect
     to the requesting peer
@@ -342,7 +413,7 @@ class PrivateChatMessage(ServerMessage):
     """Send or receive a private message. The ``chat_id`` should be used in the
     :ref:`PrivateChatMessageAck` message to acknowledge the message has been
     received. If the acknowledgement is not sent the server will repeat the
-    message on the next logon.
+    message on the next logon
 
     The ``is_direct`` boolean indicates whether it is the first attempt to send
     the message, if the server retries then this parameter will be false
@@ -394,10 +465,30 @@ class PrivateChatMessageAck(ServerMessage):
         chat_id: int = field(metadata={'type': uint32})
 
 
+class RegisterAccount(ServerMessage):
+    """Create an account, only used by client versions 043 and 061. Newer
+    clients create an account by logging in with a username that does not exist
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x18)
+        username: str = field(metadata={'type': string})
+        password: str = field(repr=False, metadata={'type': string})
+        client_version: int = field(metadata={'type': uint32})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x18)
+        success: bool = field(metadata={'type': boolean})
+
+
 class FileSearchRoom(ServerMessage):
     """Deprecated message for searching a room
 
-    :Status: DEPRECATED, DEFUNCT
+    :status: DEPRECATED, DEFUNCT
     """
 
     @dataclass(order=True, slots=True)
@@ -409,9 +500,12 @@ class FileSearchRoom(ServerMessage):
 
 
 class FileSearch(ServerMessage):
-    """This message is received when another user performed a :ref:`RoomSearch`
-    or :ref:`UserSearch` request and we are part of the room or we are the user
-    the user would like to search in
+    """Search for files on the entire network. The users who have matching files
+    respond with a :ref:`PeerSearchReply` containing the same ``ticket``
+
+    The response is received when another user performed a :ref:`RoomSearch` or
+    :ref:`UserSearch` request and we are part of the room or we are the user the
+    user would like to search in
 
     :status: USED
     """
@@ -443,6 +537,39 @@ class SetStatus(ServerMessage):
         status: int = field(metadata={'type': uint32})
 
 
+class GetRoomInfo(ServerMessage):
+    """Get information on a single room, used when rooms had a numeric ID.
+    ``room`` is only present when the room was found
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x1D)
+        room_id: int = field(metadata={'type': uint32})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x1D)
+        room_id: int = field(metadata={'type': uint32})
+        is_found: bool = field(metadata={'type': boolean})
+        room: RoomInfo | None = field(default=None, metadata={'type': RoomInfo, 'if_true': 'is_found'})
+
+
+class JoinRoomByName(ServerMessage):
+    """Join a room using its name, used when rooms had a numeric ID
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x1F)
+        name: str = field(metadata={'type': string})
+        password: str = field(repr=False, metadata={'type': string})
+
+
 class Ping(ServerMessage):
     """Send a ping to the server to let it know we are still alive (every 5
     minutes)
@@ -467,7 +594,7 @@ class SendConnectTicket(ServerMessage):
     the server would then pass to this to the targeted peer
 
     The value of the ``ticket`` parameter would be used in the :ref:`PeerInit`
-    message.
+    message
 
     :status: DEPRECATED, DEFUNCT
     """
@@ -533,6 +660,44 @@ class GetUserStats(ServerMessage):
         user_stats: UserStats = field(metadata={'type': UserStats})
 
 
+class DeprecatedRoomTicker(ServerMessage):
+    """The ticker of a user in a room was changed, used when rooms had a
+    numeric ID. The ticker is removed when ``ticker`` is empty. Replaced by
+    :ref:`RoomTickerAdded` and :ref:`RoomTickerRemoved`
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x25)
+        room_id: int = field(metadata={'type': uint32})
+        username: str = field(metadata={'type': string})
+        ticker: str = field(metadata={'type': string})
+
+
+class UploadSlotsFull(ServerMessage):
+    """Notify the server whether all upload slots are in use: 1 if they are, 0
+    if a slot is available. The response is received for users in the same room
+
+    Client versions 126 and 127 use the opposite values and different
+    parameters
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x28)
+        slots_full: int = field(metadata={'type': uint32})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x28)
+        username: str = field(metadata={'type': string})
+        slots_full: int = field(metadata={'type': uint32})
+
+
 class Kicked(ServerMessage):
     """You were kicked from the server. This message is currently only known to
     be sent when the user was logged into at another location
@@ -582,6 +747,9 @@ class AddInterest(ServerMessage):
     """Adds an interest. This is used when requesting recommendations
     (eg.: :ref:`GetRecommendations`, ...)
 
+    Old servers sent a response when the interest was added. Clients ignore it
+    since version 108
+
     :status: USED
     """
 
@@ -590,9 +758,17 @@ class AddInterest(ServerMessage):
         MESSAGE_ID = uint32(0x33)
         interest: str = field(metadata={'type': string})
 
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x33)
+        interest: str = field(metadata={'type': string})
+
 
 class RemoveInterest(ServerMessage):
     """Removes an interest previously added with :ref:`AddInterest` message
+
+    Old servers sent a response when the interest was removed. Clients ignore it
+    since version 108
 
     :status: USED
     """
@@ -602,11 +778,16 @@ class RemoveInterest(ServerMessage):
         MESSAGE_ID = uint32(0x34)
         interest: str = field(metadata={'type': string})
 
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x34)
+        interest: str = field(metadata={'type': string})
+
 
 class GetRecommendations(ServerMessage):
     """Request the server to send a list of recommendations and
     unrecommendations. A maximum of 100 each will be returned. The score can be
-    negative.
+    negative
 
     :status: USED
     """
@@ -666,6 +847,8 @@ class GetGlobalRecommendations(ServerMessage):
 class GetUserInterests(ServerMessage):
     """Get the interests and hated interests of a particular user
 
+    Used by SoulSeek NS clients, SoulSeekQt does not have this message
+
     :status: DEPRECATED
     """
 
@@ -683,17 +866,84 @@ class GetUserInterests(ServerMessage):
 
 
 class ExecuteCommand(ServerMessage):
-    """Send a command to the server.
+    """Send a command to the server
 
-    The command type has only ever been seen as having value ``admin``, the ``arguments`` array
-    contains the subcommand and arguments. Example when banning a user:
+    The command type has only ever been seen as having value ``admin``, the
+    ``arguments`` array's first value is always the subcommand:
 
     * ``command_type`` : ``admin``
     * ``arguments``
 
-      * 0 : ``ban``
+      * 0 : ``silence``
       * 1 : ``some user``
-      * 2 : probably some extra args, perhaps time limit in case of ban, ... (optional)
+
+    The following subcommands were known to a private server from February 2002,
+    all arguments are strings:
+
+    ================  ==================  ======================================
+    Subcommand        Arguments           Description
+    ================  ==================  ======================================
+    ``debuginfo``                         Report on the consistency of the
+                                          connections
+    ``stats``                             Get the peak user record
+    ``adminlist``                         List the usernames of the
+                                          administrators
+    ``silencedlist``                      List the usernames of the silenced
+                                          users
+    ``adduser``       username, password  Create an account if it doesn't exist
+    ``removeuser``    username            Remove an existing account
+    ``silence``       username            Silence an existing account. Room and
+                                          private messages sent by the user are
+                                          dropped by the server
+    ``unsilence``     username            Remove the silence from an existing
+                                          account
+    ``setpublic``     on or off           Enable or disable automatic account
+                                          registration
+    ``addadmin``      username            Make an existing account administrator
+    ``removeadmin``   username            Revoke administrator rights, not
+                                          possible for the server owner
+    ``setuserpass``   username, password  Change the password of an existing
+                                          account
+    ``socketinfo``    connection index    Get diagnostics on the state of a
+                                          connection, the index is a decimal
+                                          number
+    ``findsocket``    connection index    Find references to a connection in the
+                                          collections of the server, the index
+                                          is a decimal number
+    ================  ==================  ======================================
+
+    Only administrators could execute these commands. That server responded with
+    a single string containing a human-readable result, also in case of an error
+    (missing arguments, unknown command, insufficient permissions, ...):
+
+    * An unknown command type returned ``Command not recognized.``
+    * An unknown subcommand returned ``Admin command not recognized.``, provided
+      it had enough arguments
+    * There was no response if the request was malformed or if the username of
+      the sender was empty
+
+    Other behaviour of that server:
+
+    * The administrators and silenced users were kept after a restart
+    * ``silence`` did not take a duration. The server also had a separate timed
+      silence, which was not kept after a restart
+    * When registration was disabled, logging in with an unknown username
+      returned ``SVRPRIVATE``. Registration was enabled again after a restart
+
+    Later clients (156 and 157) sent this message when entering
+    ``/admin <subcommand> <arguments>`` in the chat. The client did not validate
+    the subcommand and split the arguments on spaces, except for the following
+    subcommands where the remaining text was sent as a single argument. The
+    descriptions are derived from the names, how a server handled them is
+    unknown:
+
+    =====================  =========  ==========================================
+    Subcommand             Arguments  Description
+    =====================  =========  ==========================================
+    ``adminmsg``           message    Send an announcement
+    ``addallowedroom``     room name  Add a room to a list of allowed rooms
+    ``removeallowedroom``  room name  Remove a room from a list of allowed rooms
+    =====================  =========  ==========================================
 
     :status: DEPRECATED, DEFUNCT
     """
@@ -704,12 +954,110 @@ class ExecuteCommand(ServerMessage):
         command_type: str = field(metadata={'type': string})
         arguments: list[str] = field(metadata={'type': array, 'subtype': string})
 
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x3A)
+        result: str = field(metadata={'type': string})
+
+
+class PlaceInQueueRequest(ServerMessage):
+    """Request the place in the queue of a user through the server, only used
+    by client version 115. ``transfer_id`` is the ID the downloader gave to the
+    transfer. Replaced by :ref:`PeerPlaceInQueueRequest`
+
+    ``username`` is the user to send the message to in the request and the user
+    who sent it in the response
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x3B)
+        username: str = field(metadata={'type': string})
+        transfer_id: int = field(metadata={'type': uint32})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x3B)
+        username: str = field(metadata={'type': string})
+        transfer_id: int = field(metadata={'type': uint32})
+
+
+class PlaceInQueueReply(ServerMessage):
+    """Reply to :ref:`PlaceInQueueRequest`. ``place`` is -1 if the transfer is
+    not in the queue
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x3C)
+        username: str = field(metadata={'type': string})
+        transfer_id: int = field(metadata={'type': uint32})
+        place: int = field(metadata={'type': int32})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x3C)
+        username: str = field(metadata={'type': string})
+        transfer_id: int = field(metadata={'type': uint32})
+        place: int = field(metadata={'type': int32})
+
+
+class RoomUsers(ServerMessage):
+    """List of users in a room, only used by client version 115.
+    ``users_slots_full`` is 1 for users that have all their upload slots in use
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x3D)
+        room_id: int = field(metadata={'type': uint32})
+        users: list[str] = field(metadata={'type': array, 'subtype': string})
+        users_status: list[int] = field(metadata={'type': array, 'subtype': uint32})
+        users_stats: list[UserStats] = field(metadata={'type': array, 'subtype': UserStats})
+        users_slots_full: list[int] = field(metadata={'type': array, 'subtype': uint32})
+
+
+class RoomAdded(ServerMessage):
+    """Only the name of this message is known, it is listed in SoulSeekQt but no
+    client was found that sends or handles it. It is presumed to be sent by the
+    server
+
+    The parameters of this message are unknown
+
+    :status: UNKNOWN
+    """
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x3E)
+
+
+class RoomRemoved(ServerMessage):
+    """Only the name of this message is known, it is listed in SoulSeekQt but no
+    client was found that sends or handles it. It is presumed to be sent by the
+    server
+
+    The parameters of this message are unknown
+
+    :status: UNKNOWN
+    """
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x3F)
+
 
 class RoomList(ServerMessage):
     """Request or receive the list of rooms. This message will be initially sent
     after logging on but can also be manually requested afterwards. The initial
     message after logon will only return a limited number of public rooms (only
-    the rooms with 5 or more users).
+    the rooms with 5 or more users)
 
     Parameter ``rooms_private`` excludes private rooms of which we are owner
 
@@ -738,7 +1086,7 @@ class RoomList(ServerMessage):
 
 class ExactFileSearch(ServerMessage):
     """Used by older clients but doesn't return anything. The ``pathname`` is
-    optional but is still required to be sent.
+    optional but is still required to be sent
 
     For the message sending: The first 4 parameters are verified, the meaning
     of the final 5 bytes is unknown
@@ -799,7 +1147,9 @@ class GetUserList(ServerMessage):
         users_status: list[int] = field(metadata={'type': array, 'subtype': uint32})
         users_stats: list[UserStats] = field(metadata={'type': array, 'subtype': UserStats})
         users_slots_free: list[int] = field(metadata={'type': array, 'subtype': uint32})
-        users_countries: list[str] = field(metadata={'type': array, 'subtype': string})
+        users_countries: list[str] = field(
+            default_factory=list, metadata={'type': array, 'subtype': string, 'optional': True}
+        )
 
 
 class TunneledMessage(ServerMessage):
@@ -865,19 +1215,20 @@ class ParentIP(ServerMessage):
         ip: str = field(metadata={'type': ipaddr})
 
 
-class Unknown80(ServerMessage):
-    """Unknown message used by old client versions. The client would establish
-    2 connections to the server: to one it would send the :ref:`Login` message,
-    to the other this message would be sent. This second connection seemed to
-    be related to the distributed network as the client would automatically
-    disconnect after :ref:`DistributedAliveInterval` had been reached. It would
-    seem like the server would be the client's parent in this case.
+class InitDistributedConnection(ServerMessage):
+    """Sent by old client versions as the first message on a second connection
+    to the server, the :ref:`Login` message is sent on the other connection. The
+    name and purpose are not known from any client, they are derived from the
+    behaviour described here
+
+    The second connection seems to be used for the distributed network with the
+    server as parent of the client. The client automatically disconnects after
+    :ref:`DistributedAliveInterval` is reached
 
     After an interval determined by :ref:`DistributedDistributeInterval` the
-    client would send another message over this connection which is described
-    in :ref:`DistributedInit`. There's many unknowns in this message and even
-    the types are unknown as many values were just 0, only known value is the
-    last value which is the second listening port these clients used
+    client sends a :ref:`DistributedBroadcast` over this connection. This
+    message had an empty ``path`` and ``payload``, the ``port`` was the second
+    listening port these clients used
 
     :status: DEPRECATED, DEFUNCT
     """
@@ -887,11 +1238,30 @@ class Unknown80(ServerMessage):
         MESSAGE_ID = uint32(0x50)
 
 
+class GetDistributedNodes(ServerMessage):
+    """Get all users in the distributed network. This was used by SoulSeek NS
+    to display the network as a tree. ``parent_ip`` is 0.0.0.0 for users
+    without a parent
+
+    :status: DEPRECATED
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x52)
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x52)
+        nodes: list[DistributedNode] = field(metadata={'type': array, 'subtype': DistributedNode})
+
+
 class ParentMinSpeed(ServerMessage):
-    """Used for calculating the maximum amount of children we can have in the
-    distributed network. If our average upload speed is below this value then
-    we should accept no children. The average upload speed should be determined
-    by the upload speed returned by :ref:`GetUserStats` (with our own username)
+    """Minimum average upload speed, in kibibytes per second, needed to accept
+    children in the distributed network. The average upload speed is the speed
+    returned by :ref:`GetUserStats` for our own username
+
+    See :ref:`max-children` for how the maximum amount of children is calculated
 
     :status: USED
     """
@@ -903,8 +1273,10 @@ class ParentMinSpeed(ServerMessage):
 
 
 class ParentSpeedRatio(ServerMessage):
-    """Used for calculating the maximum amount of children we can have in the
+    """Determines how much average upload speed is needed for each child in the
     distributed network
+
+    See :ref:`max-children` for how the maximum amount of children is calculated
 
     :status: USED
     """
@@ -913,6 +1285,19 @@ class ParentSpeedRatio(ServerMessage):
     class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x54)
         ratio: int = field(metadata={'type': uint32})
+
+
+class SearchRoutingMode(ServerMessage):
+    """Determines how searches are sent and answered, only used by client
+    versions 136 to 139. The meaning of all values is not known
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x55)
+        mode: int = field(metadata={'type': uint32})
 
 
 class ParentInactivityTimeout(ServerMessage):
@@ -927,9 +1312,11 @@ class ParentInactivityTimeout(ServerMessage):
         timeout: int = field(metadata={'type': uint32})
 
 
-class SearchInactivityTimeout(ServerMessage):
-    """Presumably indicates after how much time search responses should no
-    longer be accepted
+class ServerInactivityTimeout(ServerMessage):
+    """Amount of seconds without activity from the server after which the client
+    should disconnect from it
+
+    Versions 136 until 154 read the value, version 156 ignores the message
 
     :status: DEPRECATED
     """
@@ -954,7 +1341,11 @@ class MinParentsInCache(ServerMessage):
 
 
 class DistributedDistributeInterval(ServerMessage):
-    """Deprecated distributed network related message
+    """Amount of seconds a client should wait before announcing with a
+    :ref:`DistributedBroadcast` that it has room for more children. Clients used
+    600 seconds by default
+
+    Used by client versions 135 until 139
 
     :status: DEPRECATED, DEFUNCT"""
 
@@ -978,7 +1369,10 @@ class DistributedAliveInterval(ServerMessage):
 
 
 class AddPrivilegedUser(ServerMessage):
-    """Usage unknown
+    """Sent by the server to mark a single user as privileged, in addition to the
+    users in the :ref:`PrivilegedUsers` list
+
+    Handled by SoulSeek NS 157 and older clients, not handled by SoulSeekQt
 
     :status: UNKNOWN
     """
@@ -1026,7 +1420,8 @@ class ServerSearchRequest(ServerMessage):
 class AcceptChildren(ServerMessage):
     """Tell the server whether or not we are accepting any distributed children,
     the server *should* take this into account when sending
-    :ref:`PotentialParents` messages to other peers
+    :ref:`PotentialParents` messages to other peers. See :ref:`max-children` for
+    how this is determined
 
     :status: USED
     """
@@ -1156,7 +1551,7 @@ class RoomTickerAdded(ServerMessage):
 
 
 class RoomTickerRemoved(ServerMessage):
-    """A ticker has been removed to the room (room wall)
+    """A ticker has been removed from the room (room wall)
 
     :status: USED
     """
@@ -1173,8 +1568,8 @@ class SetRoomTicker(ServerMessage):
 
     .. note::
 
-        An empty ``ticker`` value is not allowed in most clients. However, the server does accept
-        it and clears the ticker from the room
+        An empty ``ticker`` value is not allowed in most clients. However, the
+        server does accept it and clears the ticker from the room
 
     :status: USED
     """
@@ -1187,7 +1582,7 @@ class SetRoomTicker(ServerMessage):
 
 
 class AddHatedInterest(ServerMessage):
-    """Adds an hated interest. This is used when requesting recommendations
+    """Adds a hated interest. This is used when requesting recommendations
     (eg.: :ref:`GetRecommendations`, ...)
 
     :status: USED
@@ -1233,11 +1628,11 @@ class SendUploadSpeed(ServerMessage):
     should be in bytes per second. This should not be the global average upload
     speed but rather the upload speed for that particular transfer. After this
     message has been sent the server will recalculate the average speed and
-    increase the amount of uploads for your user.
+    increase the amount of uploads for your user
 
     In exception cases, for example if a transfer was failed midway then
     resumed, only the speed of the resumed part is taken into account. However
-    this might be client dependent.
+    this might be client dependent
 
     :status: USED
     """
@@ -1282,16 +1677,48 @@ class GiveUserPrivileges(ServerMessage):
 
 
 class PrivilegesNotification(ServerMessage):
+    """Informs a user of privileges. SoulSeek NS 157 sends this after logging in
+    with its own username and an increasing ``notification_id``
+
+    When SoulSeek NS 157 receives this message it marks the user as privileged
+    and responds with :ref:`PrivilegesNotificationAck` using the same parameters
+
+    It is not known which users the server sends this message to. SoulSeekQt
+    does not send or handle this message
+
+    :status: DEPRECATED
+    """
+
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x7C)
         notification_id: int = field(metadata={'type': uint32})
         username: str = field(metadata={'type': string})
 
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x7C)
+        notification_id: int = field(metadata={'type': uint32})
+        username: str = field(metadata={'type': string})
+
 
 class PrivilegesNotificationAck(ServerMessage):
+    """Acknowledges a :ref:`PrivilegesNotification`, ``notification_id`` is the
+    value from that message. The response does not contain the username
+
+    SoulSeekQt does not send or handle this message
+
+    :status: DEPRECATED
+    """
+
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x7D)
+        notification_id: int = field(metadata={'type': uint32})
+        username: str = field(metadata={'type': string})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x7D)
         notification_id: int = field(metadata={'type': uint32})
 
@@ -1320,8 +1747,31 @@ class BranchRoot(ServerMessage):
         username: str = field(metadata={'type': string})
 
 
+class DeliveryReport(ServerMessage):
+    """Used by the server to measure the delivery of messages in the distributed
+    network
+
+    When SoulSeek NS 157 receives a ``report_id`` higher than the previous one
+    it sends the same value back to the server and passes it on to its children.
+    SoulSeekQt only logs this message
+
+    :status: DEPRECATED
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x80)
+        report_id: int = field(metadata={'type': uint32})
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x80)
+        report_id: int = field(metadata={'type': uint32})
+
+
 class ChildDepth(ServerMessage):
-    """See :ref:`DistributedChildDepth`
+    """Notify the server of the depth of the distributed tree below us. See
+    :ref:`DistributedChildDepth` for how the ``depth`` is determined
 
     .. note::
 
@@ -1339,12 +1789,49 @@ class ChildDepth(ServerMessage):
 class ResetDistributed(ServerMessage):
     """Server requests to reset our parent and children
 
+    SoulSeek NS 157 only disconnects from its parent when receiving this message
+    and SoulSeekQt ignores it
+
     :status: USED
     """
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x82)
+
+
+class Flood(ServerMessage):
+    """The purpose of this message is unknown. SoulSeek NS 157 only increases a
+    counter when receiving this message and ignores the ``value``. SoulSeekQt
+    does not handle this message
+
+    :status: DEPRECATED
+    """
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x83)
+        value: int = field(metadata={'type': uint32})
+
+
+class BanUser(ServerMessage):
+    """Notify the server that a user has been banned from downloading. The ban
+    itself is a local preference of the client
+
+    Clients starting from 157 test 10 sent this message when using the
+    ``Ban User`` option in the menu of a user. No message was sent when
+    unbanning the user. SoulSeekQt contains the message but it is not known if
+    it is ever sent
+
+    What the server does with this message is unknown
+
+    :status: UNKNOWN
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x84)
+        username: str = field(metadata={'type': string})
 
 
 class PrivateRoomMembers(ServerMessage):
@@ -1362,7 +1849,7 @@ class PrivateRoomMembers(ServerMessage):
 
 class PrivateRoomGrantMembership(ServerMessage):
     """Add another user to the private room. Only operators and the owner can
-    add members to a private room.
+    add members to a private room
 
     This message is also received by all other members in the private room
 
@@ -1385,7 +1872,7 @@ class PrivateRoomGrantMembership(ServerMessage):
 class PrivateRoomRevokeMembership(ServerMessage):
     """Remove another user from the private room. Operators can remove regular
     members but not other operators or the owner. The owner can remove anyone
-    aside from himself (see :ref:`PrivateRoomDropOwnership`).
+    aside from himself (see :ref:`PrivateRoomDropOwnership`)
 
     This message is also received by all other members in the private room
 
@@ -1419,7 +1906,7 @@ class PrivateRoomDropMembership(ServerMessage):
 
 
 class PrivateRoomDropOwnership(ServerMessage):
-    """Drops ownership of a private room, this disbands the entire room.
+    """Drops ownership of a private room, this disbands the entire room
 
     :status: USED
     """
@@ -1428,6 +1915,22 @@ class PrivateRoomDropOwnership(ServerMessage):
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x89)
         room: str = field(metadata={'type': string})
+
+
+class PrivateRoomTransferOwnership(ServerMessage):
+    """Transfer the ownership of a private room to another user. See
+    :ref:`PrivateRoomDropOwnership` for giving up ownership
+
+    The parameters are a guess and the server does not respond to this message
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x8A)
+        room: str = field(metadata={'type': string})
+        username: str = field(metadata={'type': string})
 
 
 class PrivateRoomMembershipGranted(ServerMessage):
@@ -1478,6 +1981,9 @@ class NewPassword(ServerMessage):
     """Modifies the user's password. The server repeats the password when it was
     changed
 
+    The response contains a password as well. When exactly the server sends it
+    has not been verified
+
     :status: USED
     """
 
@@ -1516,7 +2022,7 @@ class PrivateRoomGrantOperator(ServerMessage):
 class PrivateRoomRevokeOperator(ServerMessage):
     """Revoke operator privileges from a member in a private room. This message
     will also be received by all other members in the room (irrelevant of if
-    they are online or not).
+    they are online or not)
 
     :status: USED
     """
@@ -1555,6 +2061,23 @@ class PrivateRoomOperatorRevoked(ServerMessage):
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x92)
+        room: str = field(metadata={'type': string})
+
+
+class PrivateRoomDropOperator(ServerMessage):
+    """Drops our own operator privileges in a private room, membership of the
+    room is kept. See :ref:`PrivateRoomRevokeOperator` for revoking those of
+    another member
+
+    This message is functionally correct but not exposed through any known
+    clients
+
+    :status: USED
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint32(0x93)
         room: str = field(metadata={'type': string})
 
 
@@ -1610,7 +2133,7 @@ class DisablePublicChat(ServerMessage):
 class PublicChatMessage(ServerMessage):
     """When public chat is enabled all messages sent to public rooms will also
     be sent to us using this message. Use :ref:`EnablePublicChat` and
-    :ref:`DisablePublicChat` to disable or enable receiving these messages.
+    :ref:`DisablePublicChat` to disable or enable receiving these messages
 
     :status: USED
     """
@@ -1623,10 +2146,12 @@ class PublicChatMessage(ServerMessage):
         message: str = field(metadata={'type': string})
 
 
-class GetRelatedSearches(ServerMessage):
+class GetSearchCorrelations(ServerMessage):
     """Usually this is sent by the client right after the :ref:`FileSearch`
-    message using the same `query` to retrieve the related searches for that
-    query
+    message using the same ``query`` to retrieve the search terms related to
+    that query
+
+    The server is known to return an empty list since at least 2018
 
     :status: USED
     """
@@ -1640,13 +2165,13 @@ class GetRelatedSearches(ServerMessage):
     class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x99)
         query: str = field(metadata={'type': string})
-        related_searches: list[str] = field(metadata={'type': array, 'subtype': string})
+        correlations: list[SearchCorrelation] = field(metadata={'type': array, 'subtype': SearchCorrelation})
 
 
 class ExcludedSearchPhrases(ServerMessage):
     """Optionally sent by the server after logging on. Search results containing
     at least one of the phrases (exact match, case insensitive) should be
-    filtered out before being sent.
+    filtered out before being sent
 
     It is highly recommended to take this filtering into account as not doing so
     could jeopardize the network
@@ -1658,6 +2183,18 @@ class ExcludedSearchPhrases(ServerMessage):
     class Response(MessageDataclass):
         MESSAGE_ID = uint32(0xA0)
         phrases: list[str] = field(metadata={'type': array, 'subtype': string})
+
+
+class RoomNotFound(ServerMessage):
+    """The room does not exist (anymore), used when rooms had a numeric ID
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x03E8)
+        room_id: int = field(metadata={'type': uint32})
 
 
 class CannotConnect(ServerMessage):
@@ -1676,12 +2213,29 @@ class CannotConnect(ServerMessage):
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x03E9)
         ticket: int = field(metadata={'type': uint32})
-        username: str | None = field(metadata={'type': string})
+        username: str = field(metadata={'type': string})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x03E9)
         ticket: int = field(metadata={'type': uint32})
+
+
+class DeprecatedCannotCreateRoom(ServerMessage):
+    """Sent by the server when a room could not be created. SoulSeekQt does not
+    handle this message, see :ref:`CannotCreateRoom` for the message currently
+    in use
+
+    Client versions 115 and below expect different parameters: an unused
+    ``uint32``, the name of the room and a reason
+
+    :status: DEPRECATED
+    """
+
+    @dataclass(order=True, slots=True)
+    class Response(MessageDataclass):
+        MESSAGE_ID = uint32(0x03EA)
+        room: str = field(metadata={'type': string})
 
 
 class CannotCreateRoom(ServerMessage):
@@ -1695,6 +2249,3 @@ class CannotCreateRoom(ServerMessage):
     class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x03EB)
         room: str = field(metadata={'type': string})
-
-
-# Peer Initialization messages

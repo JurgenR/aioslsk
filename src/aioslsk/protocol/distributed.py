@@ -7,15 +7,20 @@ from dataclasses import dataclass, field
 
 from .base import DistributedMessage
 from .primitives import (
+    DistributedPathEntry,
     MessageDataclass,
+    array,
+    boolean,
+    ipaddr,
+    rawbytes,
     string,
-    uint8,
     uint32,
+    uint8,
 )
 
 
 class DistributedPing(DistributedMessage):
-    """Ping request from the parent. Most clients do not send this.
+    """Ping request from the parent. Most clients do not send this
 
     :status: DEPRECATED
     """
@@ -25,8 +30,17 @@ class DistributedPing(DistributedMessage):
         MESSAGE_ID = uint8(0x00)
 
 
-class DistributedInit(DistributedMessage):
-    """Deprecated distributed network related message
+class DistributedBroadcast(DistributedMessage):
+    """Broadcasts a message through the distributed network, only used by client
+    versions 136 to 139. The message is passed on to the parent and children,
+    except to the user it was received from
+
+    * ``path`` : Users that passed on the message. The user we received the
+      message from is not included
+    * ``code`` : Type of the message in ``payload``. Known values are 0 (empty
+      payload), 8 (search), 47 (exact file search) and 49 (search)
+    * ``accept_children`` : Whether the sender has room for more children
+    * ``port`` : Port on which the sender accepts distributed connections
 
     :status: DEPRECATED, DEFUNCT
     """
@@ -34,10 +48,34 @@ class DistributedInit(DistributedMessage):
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
         MESSAGE_ID = uint8(0x01)
-        unknown1: int = field(metadata={'type': uint32})
-        unknown2: int = field(metadata={'type': uint32})
-        unknown3: str = field(metadata={'type': uint8})
+        path: list[DistributedPathEntry] = field(metadata={'type': array, 'subtype': DistributedPathEntry})
+        code: int = field(metadata={'type': uint32})
+        accept_children: bool = field(metadata={'type': boolean})
         port: int = field(metadata={'type': uint32})
+        payload: bytes = field(default=b'', metadata={'type': rawbytes})
+
+
+class DistributedDirectMessage(DistributedMessage):
+    """Sends a message to a specific user through the distributed network, only
+    used by client versions 136 to 139. The parameters are the same as for
+    :ref:`DistributedBroadcast` except for ``destination_ip``. This is the user
+    that should receive the message or 0.0.0.0 if it arrived
+
+    The only known ``code`` is 9, ``payload`` then contains a compressed search
+    result similar to :ref:`PeerSearchReply`
+
+    :status: DEPRECATED, DEFUNCT
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint8(0x02)
+        path: list[DistributedPathEntry] = field(metadata={'type': array, 'subtype': DistributedPathEntry})
+        code: int = field(metadata={'type': uint32})
+        accept_children: bool = field(metadata={'type': boolean})
+        port: int = field(metadata={'type': uint32})
+        destination_ip: str = field(metadata={'type': ipaddr})
+        payload: bytes = field(metadata={'type': rawbytes})
 
 
 class DistributedSearchRequest(DistributedMessage):
@@ -57,7 +95,12 @@ class DistributedSearchRequest(DistributedMessage):
 
 
 class DistributedBranchLevel(DistributedMessage):
-    """Distributed branch level
+    """Sent to a child to let it know our level in the distributed network. The
+    branch root has ``level`` 0, the level of the child is the received
+    ``level`` increased by 1
+
+    Sent when a child connects to us and when our level changes. The
+    :ref:`BranchLevel` message is used to notify the server
 
     :status: USED
     """
@@ -69,7 +112,12 @@ class DistributedBranchLevel(DistributedMessage):
 
 
 class DistributedBranchRoot(DistributedMessage):
-    """Distributed branch root
+    """Sent to a child to let it know the username of the branch root. The child
+    passes on this ``username`` to its own children as-is
+
+    Sent when a child connects to us and when our branch root changes. The
+    message can be omitted if our level is 0 as we are the branch root in that
+    case. The :ref:`BranchRoot` message is used to notify the server
 
     :status: USED
     """
@@ -80,13 +128,31 @@ class DistributedBranchRoot(DistributedMessage):
         username: str = field(metadata={'type': string})
 
 
+class DistributedDeliveryReport(DistributedMessage):
+    """Passed on to our children after receiving a :ref:`DeliveryReport` or
+    this message from our parent
+
+    :status: DEPRECATED
+    """
+
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint8(0x06)
+        report_id: int = field(metadata={'type': uint32})
+
+
 class DistributedChildDepth(DistributedMessage):
-    """Used by SoulSeek NS and still passed on by SoulSeekQt, sent to the
-    parent upon connecting to that parent (although unclear what happens when
-    a peer attaches to another parent while already having children). The parent
-    should increase the ``depth`` by 1 until it reaches the branch root, which
-    should increase by 1 and send it to the server as a :ref:`ChildDepth`
-    message.
+    """Notify the parent of the depth of the distributed tree below us. A peer
+    without children has a ``depth`` of 0
+
+    The parent should keep track of the ``depth`` of each of its children. The
+    highest ``depth`` increased by 1 is the depth of the parent, which it sends
+    to its own parent. The branch root sends it to the server using the
+    :ref:`ChildDepth` message
+
+    SoulSeek NS sends this message when connecting to a parent and when the
+    ``depth`` changes. SoulSeekQt handles the message but was not found to send
+    it, it only sends :ref:`ChildDepth` to the server
 
     :status: DEPRECATED
     """
@@ -102,7 +168,7 @@ class DistributedServerSearchRequest(DistributedMessage):
     client: the branch root used to pass the ServerSearchRequest as-is to
     all its children instead of unpacking it first; meaning we used to get this
     message if we were at level 1. If we get this message we should translate it
-    to a proper DistributedSearchRequest message.
+    to a proper DistributedSearchRequest message
 
     :status: DEPRECATED
     """

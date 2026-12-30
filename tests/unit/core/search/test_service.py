@@ -26,7 +26,7 @@ from aioslsk.protocol.primitives import Attribute, FileData
 from tests.unit.core.wire import Wire
 from tests.waiting import eventually, let_the_loop_run
 
-INFO = SessionInfo('me', 'hello', '127.0.0.1', None)
+INFO = SessionInfo('me', 'hello', '127.0.0.1')
 INTERVAL = 600
 
 

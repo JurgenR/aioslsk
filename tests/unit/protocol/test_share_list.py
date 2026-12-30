@@ -10,7 +10,7 @@ import pytest
 from aioslsk.protocol import share_list
 from aioslsk.protocol.errors import DecompressedTooLargeError, LimitExceededError, MalformedMessageError, ProtocolError
 from aioslsk.protocol.messages import PeerSharesReply
-from aioslsk.protocol.primitives import Attribute, DirectoryData, FileData
+from aioslsk.protocol.primitives import Attribute, AttributeTranslationTableEntry, DirectoryData, FileData
 from aioslsk.protocol.share_list import PART_SIZE, STEP, DirectoryPart, ShareListReader
 
 HEADER = 8
@@ -70,6 +70,7 @@ LIST = PeerSharesReply.Request(
         DirectoryData('Music\\Añb', [file('one.mp3'), file('', 0), file('três', 5)]),
         DirectoryData('', [file('loose')]),
     ],
+    attribute_translation_table=[AttributeTranslationTableEntry(1, 'LAME'), AttributeTranslationTableEntry(2, '')],
     locked_directories=[DirectoryData('Secret', [file('x') for _ in range(50)]), DirectoryData('Empty', [])],
 )
 
@@ -148,14 +149,18 @@ class TestDamaged:
 
     def test_every_place_where_the_content_can_end(self):
         content = LIST.serialize(compress=False)[HEADER:]
-        without_locked = len(PeerSharesReply.Request(LIST.directories).serialize(compress=False)[HEADER:])
+        table = LIST.attribute_translation_table
+        without_locked = len(PeerSharesReply.Request(LIST.directories, table).serialize(compress=False)[HEADER:])
+        # Without an entry only the number of entries is left of the table
+        without_table = len(PeerSharesReply.Request(LIST.directories).serialize(compress=False)[HEADER:]) - 4
 
         for end in range(len(content)):
-            if end != without_locked:
+            if end in (without_table, without_locked):
+                assert joined(read(packed(content[:end]))) == (LIST.directories, [])
+
+            else:
                 with pytest.raises(MalformedMessageError):
                     read(packed(content[:end]))
-
-        assert joined(read(packed(content[:without_locked])))[0] == LIST.directories
 
     def test_not_a_compressed_payload(self):
         with pytest.raises(MalformedMessageError):
@@ -166,14 +171,21 @@ class TestDamaged:
         with pytest.raises(MalformedMessageError):
             read(packed(counts + b'\0' * 100))
 
-    def test_a_name_that_cannot_be_decoded(self):
+    def test_a_table_with_a_count_that_lies(self):
         with pytest.raises(MalformedMessageError):
-            read(packed(number(1) + number(1) + b'\x81' + number(0) + number(0)))
+            read(packed(number(0) + number(2**32 - 1) + (number(1) + number(0)) * 100))
 
-        broken = b'\1' + number(1) + b'\x81' + bytes(8) + number(0) + number(0)
-        [part] = read(packed(number(1) + number(1) + b'a' + number(1) + broken + number(0)))
-        with pytest.raises(MalformedMessageError):
-            part.files()
+    def test_a_table_with_a_name_that_is_too_large(self):
+        with pytest.raises(LimitExceededError):
+            read(packed(number(0) + number(1) + number(1) + number(2**32 - 1)))
+
+    def test_a_name_in_an_unknown_encoding(self):
+        [part] = read(packed(number(1) + number(1) + b'\x81' + number(0) + number(0)))
+        assert part.path == '\x81'
+
+        strange = b'\1' + number(1) + b'\x81' + bytes(8) + number(0) + number(0)
+        [part] = read(packed(number(1) + number(1) + b'a' + number(1) + strange + number(0)))
+        assert [file.filename for file in part.files()] == ['\x81']
 
     def test_anything_ends_in_an_error_of_the_protocol(self):
         r = random.Random(7)

@@ -299,15 +299,19 @@ class TestStrings:
         # 0x81 is undefined in cp1252
         frame = frame_of(GetUserStatus.Request.MESSAGE_ID, struct.pack('<I', 2) + b'\xff\x81')
 
-        with pytest.raises(MalformedMessageError):
-            codec.decode_server_request(frame)
+        message = codec.decode_server_request(frame)
+
+        assert isinstance(message, GetUserStatus.Request)
+        assert message.username == '\xff\x81'
 
     def test_invalid_utf8_inside_a_compressed_listing(self):
         directory = struct.pack('<I', 1) + b'\x81' + struct.pack('<I', 0)
         payload = zlib.compress(struct.pack('<I', 1) + directory)
 
-        with pytest.raises(MalformedMessageError):
-            codec.decode_peer(frame_of(PeerSharesReply.Request.MESSAGE_ID, payload))
+        message = codec.decode_peer(frame_of(PeerSharesReply.Request.MESSAGE_ID, payload))
+
+        assert isinstance(message, PeerSharesReply.Request)
+        assert [directory.name for directory in message.directories] == ['\x81']
 
 
 class TestOtherDamage:

@@ -51,7 +51,7 @@ class FakeLink:
         if self.login_errors:
             self.connected = False
             raise self.login_errors.pop(0)
-        return LoginResult(greeting='hello', ip='1.2.3.4', privileged=True)
+        return LoginResult(greeting='hello', ip='1.2.3.4')
 
     def send_nowait(self, *messages: object) -> None:
         if not self.connected:
@@ -184,7 +184,7 @@ class TestStarting:
         await setup.start()
 
         assert log == ['users started', 'shares started', 'rooms started']
-        assert participants[0].infos == [SessionInfo('alice', 'hello', '1.2.3.4', True)]
+        assert participants[0].infos == [SessionInfo('alice', 'hello', '1.2.3.4')]
 
     async def test_ready_is_reached_after_the_participants(self, setup: Setup):
         seen: list[ClientState] = []

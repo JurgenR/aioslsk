@@ -15,7 +15,7 @@ from aioslsk._util.tasks import TaskScope
 from tests.unit.core.wire import Link
 from tests.unit.transport.helpers import FakeConnection
 
-INFO = SessionInfo('me', 'hello', '127.0.0.1', None)
+INFO = SessionInfo('me', 'hello', '127.0.0.1')
 
 
 class Harness:

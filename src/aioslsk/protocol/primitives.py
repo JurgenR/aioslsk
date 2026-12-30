@@ -84,6 +84,7 @@ class AttributeKey(enum.Enum):
     BITRATE = 0
     DURATION = 1
     VBR = 2
+    ENCODER = 3
     SAMPLE_RATE = 4
     BIT_DEPTH = 5
 
@@ -91,8 +92,15 @@ class AttributeKey(enum.Enum):
 def decode_string(value: bytes) -> str:
     try:
         return value.decode('utf-8')
+
     except UnicodeDecodeError:
+        pass
+
+    try:
         return value.decode('cp1252')
+
+    except UnicodeDecodeError:
+        return value.decode('latin-1')
 
 
 def decompress_limited(data: bytes | memoryview, max_length: int = DEFAULT_MAX_DECOMPRESSED_SIZE) -> bytes:
@@ -231,10 +239,7 @@ class string(str):
         if len(value) != length:
             raise MalformedMessageError(f"expected string with length ({length}), got {len(value)}")
 
-        try:
-            return end_pos, value.decode('utf-8')
-        except UnicodeDecodeError:
-            return end_pos, value.decode('cp1252')
+        return end_pos, decode_string(value)
 
 
 class bytearr(bytes):
@@ -256,6 +261,24 @@ class bytearr(bytes):
             raise MalformedMessageError(f"expected byte array with length ({length}), got {len(value)}")
 
         return pos_after_len + length, value
+
+
+class rawbytes(bytes):
+    """Bytes without a length, contains everything until the end of the message.
+    Can only be used for the last field of a message
+    """
+
+    MIN_SIZE: ClassVar[int] = 0
+
+    def serialize(self) -> bytes:
+        return bytes(self)
+
+    def serialize_into(self, buffer: bytearray) -> None:
+        buffer.extend(self)
+
+    @classmethod
+    def deserialize(cls, pos: int, data: bytes) -> tuple[int, bytes]:
+        return len(data), data[pos:]
 
 
 class ipaddr(str):
@@ -656,6 +679,42 @@ class RoomTicker(ProtocolDataclass):
 
 
 @dataclass(frozen=True, order=True, slots=True)
+class SearchCorrelation(ProtocolDataclass):
+    correlation: str = field(metadata={'type': string})
+    rank: int = field(metadata={'type': int32})
+
+
+@dataclass(frozen=True, order=True, slots=True)
+class RoomInfo(ProtocolDataclass):
+    """Room as used by client versions 115 and below, rooms had a numeric ID and
+    could contain other rooms
+    """
+
+    parent_id: int = field(metadata={'type': uint32})
+    id: int = field(metadata={'type': uint32})
+    name: str = field(metadata={'type': string})
+    is_temporary: bool = field(metadata={'type': boolean})
+    permanent_rooms: int = field(metadata={'type': uint32})
+    temporary_rooms: int = field(metadata={'type': uint32})
+    user_count: int = field(metadata={'type': uint32})
+
+
+@dataclass(frozen=True, order=True, slots=True)
+class DistributedNode(ProtocolDataclass):
+    username: str = field(metadata={'type': string})
+    ip: str = field(metadata={'type': ipaddr})
+    port: int = field(metadata={'type': uint32})
+    parent_ip: str = field(metadata={'type': ipaddr})
+
+
+@dataclass(frozen=True, order=True, slots=True)
+class DistributedPathEntry(ProtocolDataclass):
+    ip: str = field(metadata={'type': ipaddr})
+    port: int = field(metadata={'type': uint32})
+    accept_children: bool = field(metadata={'type': boolean})
+
+
+@dataclass(frozen=True, order=True, slots=True)
 class PotentialParent(ProtocolDataclass):
     username: str = field(metadata={'type': string})
     ip: str = field(metadata={'type': ipaddr})
@@ -738,6 +797,14 @@ class DirectoryData(ProtocolDataclass):
 
     def serialize(self) -> bytes:
         return string(self.name).serialize() + array(self.files).serialize(FileData)
+
+
+@dataclass(frozen=True, order=True, slots=True)
+class AttributeTranslationTableEntry(ProtocolDataclass):
+    """Used for translating the values of an :class:`.Attribute` to a string"""
+
+    value: int = field(metadata={'type': uint32})
+    name: str = field(metadata={'type': string})
 
 
 def has_unparsed_bytes(pos: int, message: bytes) -> bool:

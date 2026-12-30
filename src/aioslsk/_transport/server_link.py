@@ -60,7 +60,6 @@ class LoginResult:
 
     greeting: str
     ip: str
-    privileged: bool | None
 
 
 class ServerLink:
@@ -193,7 +192,7 @@ class ServerLink:
             await self.close(CloseReason.REQUESTED)
             raise AuthenticationError(reply.reason or '')
 
-        return LoginResult(greeting=reply.greeting or '', ip=reply.ip or '', privileged=reply.privileged)
+        return LoginResult(greeting=reply.greeting or '', ip=reply.ip or '')
 
     def start_reading(self) -> None:
         """Start the reader loop and the keepalive"""

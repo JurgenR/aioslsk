@@ -25,7 +25,7 @@ Reaction = Callable[['FakeServer', MessageDataclass], None]
 class FakeServer:
     def __init__(self, login: Login.Response | None = None) -> None:
         self.login_reply: Login.Response | None = login or Login.Response(
-            success=True, greeting='hello', ip='127.0.0.1', md5hash='', privileged=False
+            success=True, greeting='hello', ip='127.0.0.1', md5hash='', is_supporter=False
         )
         """What to answer to a login, ``None`` to say nothing"""
         self.drop_on_login: bool = False

@@ -36,7 +36,7 @@ from aioslsk.protocol import messages as m
 from tests.unit.core.wire import Wire
 from tests.waiting import eventually, let_the_loop_run
 
-INFO = SessionInfo('me', 'hello', '127.0.0.1', None)
+INFO = SessionInfo('me', 'hello', '127.0.0.1')
 FRIEND = 'alice'
 STRANGER = 'bob'
 

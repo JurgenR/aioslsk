@@ -16,7 +16,7 @@ class Settings:
     parent_speed_ratio: int = 50
     min_parents_in_cache: int = 10
     parent_inactivity_timeout: int = 300
-    search_inactivity_timeout: int = 0
+    server_inactivity_timeout: int = 0
     distributed_alive_interval: int = 0
     wishlist_interval: int = 720
     min_room_users_initial: int = 1
@@ -74,6 +74,7 @@ class User:
     password: str = ''
     privileges_time_left: int = 0
     is_admin: bool = False
+    is_supporter: bool = False
 
     status: UserStatus = UserStatus.OFFLINE
     avg_speed: int = 0
