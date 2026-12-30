@@ -643,7 +643,7 @@ class TestStart:
         order: list[str] = []
         transfers = rig.transfers
 
-        async def load() -> None:  # ruff: ignore[unused-async]
+        async def load(**kwargs: Any) -> None:  # ruff: ignore[unused-async]
             order.append('load')
 
         async def recover() -> None:  # ruff: ignore[unused-async]

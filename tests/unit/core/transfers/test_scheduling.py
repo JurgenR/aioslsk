@@ -88,7 +88,7 @@ class Harness:
     async def upload(self, state: TransferState = S.QUEUED) -> TransferRecord:
         """An upload to alice that was stored, as it is after a start"""
         data = make_record(remote_path=FILE).data
-        row = await self.store.insert(replace(to_stored(data), direction=TransferDirection.UPLOAD, state=state))
+        row = await self.store.insert(replace(to_stored(data, 0), direction=TransferDirection.UPLOAD, state=state))
         await self.service.load()
         record = self.service.get(row.id)
         assert record is not None
@@ -506,7 +506,7 @@ class TestFailing:
 
     async def test_a_stored_delay_is_not_waited_for(self, clock: ManualClock, scope: TaskScope):
         h = Harness(clock, scope)
-        row = to_stored(make_record(remote_path=FILE).data)
+        row = to_stored(make_record(remote_path=FILE).data, 0)
         await h.store.insert(replace(row, state=S.QUEUED, retry_attempts=9, retry_next_at=h.now + 600))
         await h.service.load()
         [record] = h.service

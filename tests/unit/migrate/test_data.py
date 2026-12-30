@@ -891,6 +891,7 @@ class TestTransfers:
         assert partial.read_bytes() == b'12345'
         assert not old.exists()
         assert (row.state, row.size, row.partial_size, row.local_path) == (TransferState.QUEUED, 10, 10, None)
+        assert row.bytes_transferred == partial.stat().st_size > 0
         assert (report.resumed, report.skipped) == (1, ())
 
     @pytest.mark.parametrize('state', ['PAUSED', 'DOWNLOADING', 'FAILED'])

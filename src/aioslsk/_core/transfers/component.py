@@ -99,9 +99,8 @@ class Transfers:
         """Read the stored transfers and settle what a crash left half way,
         before anything is scheduled
         """
-        await self.service.load()
+        await self.service.load(keeps_partial=getattr(self.storage, 'persistent', False))
         await self.controller.start()
-        await self.readers.count_all()
 
     async def stop(self) -> None:
         """Stop the tries that run and queue their transfers again, with what

@@ -67,6 +67,7 @@ class StoredTransfer:
     partial_size: int | None = None
     finalisation: str | None = None
     local_path: str | None = None
+    bytes_transferred: int = 0
 
 
 _FIELD_ORDER: tuple[str, ...] = tuple(field.name for field in fields(StoredTransfer))
@@ -87,7 +88,7 @@ _Outcomes: TypeAlias = list[int | UnicodeEncodeError]
 
 MAX_INTEGER: int = 2**63 - 1
 """The largest integer SQLite stores, a size of the protocol can be larger"""
-_SIZE_FIELDS: tuple[str, ...] = ('size', 'partial_size')
+_SIZE_FIELDS: tuple[str, ...] = ('size', 'partial_size', 'bytes_transferred')
 
 
 class _Deleted:

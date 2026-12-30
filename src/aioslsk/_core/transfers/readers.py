@@ -18,7 +18,6 @@ from collections.abc import Callable, Coroutine, Generator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 import errno
-import logging
 from typing import Any, Protocol, TypeVar
 
 from ..._model.enums import TransferState
@@ -32,13 +31,10 @@ from ..._model.errors import (
 from ..._model.storage import DownloadStorage
 from ..._model.transfers import TransferSnapshot
 from ..._util.clock import Clock
-from ..._util.text import on_one_line
 from .record import ACTIVE, TransferRecord
 from .service import TransferService
 
 __all__ = ['CHUNK_SIZE', 'DownloadData', 'Readers']
-
-logger = logging.getLogger(__name__)
 
 T = TypeVar('T')
 
@@ -130,24 +126,9 @@ class Readers:
             if not waiters:
                 del self._waiting[record.id]
 
-    async def count_all(self) -> None:
-        """Ask the storage how much it has of every download that is not
-        complete, for the snapshots to tell it from the start
-        """
-        for record in tuple(self.service):
-            if not _is_unknown(record):
-                continue
-
-            try:
-                await self._count(record)
-
-            except OSError as exc:
-                # Whoever reads or resumes it asks again
-                logger.warning("%s : failed to determine how much is stored : %s", record, on_one_line(str(exc)))
-
     async def count(self, record: TransferRecord) -> None:
-        """Ask the storage how much it has, when that is not known: it could
-        not tell when the client started
+        """Ask the storage how much it has, when that is not known: after a
+        start of the client it is not, until the download goes on
         """
         if _is_unknown(record):
             # Also when who asks leaves, so the next one knows it

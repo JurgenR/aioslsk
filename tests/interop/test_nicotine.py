@@ -598,7 +598,9 @@ class TestStopTransfer:
             finished_at=None,
             connecting_step=None,
         )
-        assert paused.incomplete_path.stat().st_size == paused.bytes_transferred
+        # The last part can be written and not be counted yet
+        stored = paused.incomplete_path.stat().st_size
+        assert stored >= paused.bytes_transferred
 
         offsets = record_offsets(client)
         await nicotine.run_command('limit_uploads', 0)
@@ -626,7 +628,7 @@ class TestStopTransfer:
             connecting_step=None,
         )
         assert filecmp.cmp(target, source, shallow=False)
-        assert offsets == [paused.bytes_transferred]
+        assert offsets == [stored]
 
     async def test_download_abort(self, nicotine: Nicotine, start_client: StartClient):
         client = await start_client()

@@ -911,6 +911,107 @@ class TestWaitingAndFailing:
         )
         assert digest(b''.join([chunk async for chunk in transfer.iter_bytes()])) == digest(DATA)
 
+    async def test_partial_data_that_was_deleted_while_the_client_was_stopped(self, world: World):
+        """The disk decides where it goes on, and not what is stored"""
+        alice = await world.uploader(cut_at=120_000)
+        bob = StrictClient(world.config('bob', backoff=3600))
+        world.clients.append(bob)
+        await bob.start()
+        transfer = await bob.transfers.download('alice', FILE)
+        await eventually(lambda: transfer.snapshot().retry.last_failure is not None)
+        await transfer.pause()
+        await bob.stop()
+        transfer.snapshot().incomplete_path.unlink()
+
+        await bob.start()
+        await transfer.resume()
+        snapshot = await finished(transfer.wait())
+
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=world.target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert digest(world.target.read_bytes()) == digest(DATA)
+        assert [offer.offset for offer in alice.offers] == [0, 0]
+
+    async def test_what_was_in_memory_is_gone_after_a_restart(self, world: World):
+        alice = await world.uploader(cut_at=120_000)
+        config = world.config('bob', backoff=3600, root=False)
+        first = StrictClient(config, download_storage=MemoryDownloadStorage())
+        world.clients.append(first)
+        await first.start()
+        transfer = await first.transfers.download('alice', FILE)
+        await eventually(lambda: transfer.snapshot().retry.last_failure is not None)
+        assert transfer.snapshot().bytes_transferred == 120_000
+        await transfer.pause()
+        await first.stop()
+
+        second = StrictClient(config, download_storage=MemoryDownloadStorage())
+        world.clients.append(second)
+        await second.start()
+        again = second.transfers.get(transfer.id)
+
+        assert again is not None
+        assert again.snapshot() == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.PAUSED,
+            size=len(DATA),
+            bytes_transferred=0,
+            speed=0.0,
+            destination=None,
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=None,
+            connecting_step=None,
+        )
+        await again.resume()
+        snapshot = await finished(again.wait())
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=None,
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert [offer.offset for offer in alice.offers] == [0, 0]
+
 
 class TestReading:
     async def test_a_file_is_read_while_it_arrives(self, world: World):
