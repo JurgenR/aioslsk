@@ -84,6 +84,8 @@ class _Peer:
     role: _Role
     level: int | None = None
     root: str | None = None
+    depth: int | None = None
+    """How deep it goes below a child, ``None`` when it did not say"""
     timer: TimerHandle | None = None
 
 
@@ -155,6 +157,10 @@ class Distributed:
         self._told_server: Position | None = None
         self._told_looking: bool | None = None
         self._told_children: Position | None = None
+        self._told_accepting: bool = True
+        """Whether the server thinks that we accept more children, which it
+        does until it is told
+        """
 
     @property
     def parent(self) -> str | None:
@@ -215,7 +221,10 @@ class Distributed:
         self._name = info.username
         self._online = True
         self._told_server = self._told_looking = None
+        self._told_accepting = True
         self._tell_position()
+        if not self._accepts_children():
+            self._tell_accepting()
 
     def session_ended(self) -> None:
         self._online = False
@@ -279,7 +288,16 @@ class Distributed:
         share = (ratio or DEFAULT_SPEED_RATIO) * 1024 / 10
         self._max_children = min(int(speed / share), MAX_CHILDREN) if speed >= slowest else 0
         logger.debug("upload speed is %d bytes/s, accepting up to %d distributed children", speed, self._max_children)
-        send_if_connected(self._link, m.AcceptChildren.Request(self._max_children > 0), what="accept children flag")
+        self._tell_accepting()
+
+    def _accepts_children(self) -> bool:
+        return len(self.children) < self._max_children
+
+    def _tell_accepting(self) -> None:
+        """Tell the server whether we accept more children"""
+        accepting = self._accepts_children()
+        if send_if_connected(self._link, m.AcceptChildren.Request(accepting), what="accept children flag"):
+            self._told_accepting = accepting
 
     # Looking for a parent
 
@@ -442,11 +460,18 @@ class Distributed:
     def _on_reset(self, message: m.ResetDistributed.Response, connection: MessageConnection) -> None:
         logger.info("distributed network reset requested by the server")
         self._stop_looking()
-        for peer in list(self._children.values()):
+        # All children at once and the parent before the depth is told: it is
+        # not for the parent that is left, and not told for each child
+        depth, children = self._depth(), list(self._children.values())
+        self._children.clear()
+        for peer in children:
             self._drop(peer)
 
         if self._parent is not None:
             self._drop(self._parent)
+
+        if depth:
+            self._tell_depth()
 
     # The children
 
@@ -492,14 +517,34 @@ class Distributed:
             messages.append(m.DistributedBranchRoot.Request(position.root))
 
         self._send(peer, *messages)
+        self._children_changed()
+
+    def _children_changed(self) -> None:
+        """A child came or went: tell the server when that changes whether we
+        accept more children
+        """
+        if self._online and not self._closing and self._accepts_children() is not self._told_accepting:
+            self._tell_accepting()
 
     def _on_child_depth(self, message: m.DistributedChildDepth.Request, connection: MessageConnection) -> None:
         peer = self._peers.get(connection)
         if peer is None or peer.role is not _Role.CHILD:
             return
 
-        # Only older clients use it
-        depth = min(message.depth + 1, MAX_DEPTH)
+        peer.depth = message.depth
+        self._tell_depth()
+
+    def _depth(self) -> int:
+        """How deep it goes below us, 0 when no child said anything"""
+        depths = [peer.depth + 1 for peer in self._children.values() if peer.depth is not None]
+        return min(max(depths, default=0), MAX_DEPTH)
+
+    def _tell_depth(self) -> None:
+        """Tell who is above us how deep it goes, only older clients use it"""
+        if self._closing:
+            return
+
+        depth = self._depth()
         if self._parent is not None:
             self._send(self._parent, m.DistributedChildDepth.Request(depth))
 
@@ -597,12 +642,17 @@ class Distributed:
         self._cancel_timer(peer)
         peer.connection.abort(reason)
         if role is _Role.CHILD:
+            depth = self._depth()
             self._children.pop(peer.connection, None)
             children = self.children
             if peer.username not in children:
                 logger.info(
                     "distributed child disconnected : %s (%d/%d)", peer.username, len(children), self._max_children
                 )
+
+            self._children_changed()
+            if self._depth() != depth:
+                self._tell_depth()
 
         if self._parent is peer:
             logger.info("distributed parent disconnected : %s", peer.username)

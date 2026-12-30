@@ -356,13 +356,23 @@ or disable accepting children and if enabled, calculate the amount of maximum ch
 
 1. If the ``avg_speed`` returned is smaller than the value received by :ref:`ParentMinSpeed` * 1024 :
 
-   1. Send :ref:`AcceptChildren` (``accept = false``)
+   1. Set the max number of children to 0
 
 2. If the ``avg_speed`` is greater or equal than the value received by :ref:`ParentMinSpeed` * 1024 :
 
-   1. Send :ref:`AcceptChildren` (``accept = true``)
-   2. Calculate the ``divider`` from the ``ratio`` returned by :ref:`ParentSpeedRatio`: (``ratio`` / 10) * 1024
-   3. Calculate the max number of children : floor(``avg_speed`` / ``divider``)
+   1. Calculate the ``divider`` from the ``ratio`` returned by :ref:`ParentSpeedRatio`: (``ratio`` / 10) * 1024
+   2. Calculate the max number of children : floor(``avg_speed`` / ``divider``)
+
+3. Send :ref:`AcceptChildren` : ``accept = true`` if the max number of children is greater than the current
+   number of children, otherwise ``accept = false``
+
+:ref:`AcceptChildren` is also sent when the number of children changes:
+
+* A child connects, the maximum is now reached: ``accept = false``
+* A child disconnects, the number of children is now below the maximum: ``accept = true``
+
+While the maximum is reached, peers that attempt to connect are disconnected. Existing children stay
+connected when the maximum is lowered
 
 
 Example calculations
@@ -395,8 +405,36 @@ Calculation:
 
 .. note::
    With this formula there is a possibility that even when the ``avg_speed`` is greater than the
-   ``min_speed_ratio`` the max amount of children calculated is 0. In this case the
-   :ref:`AcceptChildren` is sent with ``accept=true``, despite the client not accepting any children
+   minimum speed the max amount of children calculated is 0. In this case :ref:`AcceptChildren` is
+   sent with ``accept=false``
+
+.. note::
+   Sending :ref:`AcceptChildren` when a child connects or disconnects is the behaviour of SoulSeek NS 157.
+   SoulSeekQt was only found to do this when the max number of children is re-calculated
+
+
+Child depth
+~~~~~~~~~~~
+
+The child depth is the depth of the tree below a peer. A peer without children has a depth of 0, a peer
+with children has a depth of 1 more than the highest depth of its children
+
+When a child sends a :ref:`DistributedChildDepth` message:
+
+1. Store the ``depth`` for that child
+2. Calculate the depth: highest ``depth`` advertised by the children + 1
+3. Advertise the calculated depth:
+
+   * If we have a parent: send :ref:`DistributedChildDepth` to the parent
+   * If we do not have a parent: send :ref:`ChildDepth` to the server
+
+When a child disconnects the depth is calculated again and advertised if it has changed. The depth is 0 if
+none of the remaining children have advertised a depth
+
+.. note::
+   The implementation currently differs from the original clients. SoulSeek NS 157 also sends its depth to
+   a new parent and only sends the depth when it has changed. SoulSeekQt only sends the depth to the
+   server and was not found to send it to its parent
 
 
 Searches on the distributed network
