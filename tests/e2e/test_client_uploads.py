@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 import sys
 
-from dirty_equals import IsInstance, IsInt, IsNow, IsPositiveFloat, IsPositiveInt
+from dirty_equals import IsDatetime, IsInstance, IsInt, IsNow, IsPositiveFloat, IsPositiveInt
 import pytest
 
 from aioslsk import (
@@ -26,14 +26,16 @@ from aioslsk import (
     TransferSnapshot,
     TransferState,
 )
-from aioslsk.config import LimitsConfig, SharedDirectoryConfig, SharesConfig, UsersConfig
+from aioslsk.config import LimitsConfig, RetryPolicy, SharedDirectoryConfig, SharesConfig, UsersConfig
 from aioslsk.events import TransferAdded, TransfersProgressed, TransferStateChanged
 from aioslsk.hooks import Allow, Reject, RejectReason, UploadRequest
 from aioslsk.protocol import messages as m
+from tests.e2e.mock.server import MockServer
 from tests.e2e.test_client_downloads import (  # ruff: ignore[unused-import]
     DATA,
     StrictClient,
     World,
+    cannot_be_reached,
     digest,
     finished,
     mock_server,
@@ -518,6 +520,132 @@ async def test_many_files_arrive_one_after_the_other(world: World):
         assert (world.root / 'downloads' / name).read_bytes() == data
 
     assert busiest == 1
+
+
+async def test_a_user_who_cannot_be_reached_for_the_file(world: World, mock_server: tuple[MockServer, int]):
+    # Bob asked over a connection that is still open, the one for the contents
+    # of the file is made by alice
+    alice = await sharer(world, {'song.flac': DATA})
+    waiting = replace(
+        alice.config.transfers,
+        upload_slots=0,
+        retry=RetryPolicy(initial_backoff=timedelta(hours=1), max_backoff=timedelta(hours=1)),
+    )
+    await alice.update_config(replace(alice.config, transfers=waiting))
+    bob = await world.start('bob')
+    transfer = await bob.transfers.download('alice', SONG)
+    await eventually(lambda: uploads(alice))
+
+    async with cannot_be_reached(mock_server[0], 'alice', 'bob'):
+        await alice.update_config(replace(alice.config, transfers=replace(waiting, upload_slots=1)))
+        await eventually(lambda: uploads(alice)[0].retry.attempts)
+
+    in_an_hour = datetime.now(UTC) + timedelta(hours=1)
+    [upload] = uploads(alice)
+    assert upload == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path=SONG,
+        state=TransferState.QUEUED,
+        size=len(DATA),
+        bytes_transferred=0,
+        speed=0.0,
+        destination=None,
+        incomplete_path=None,
+        local_path=world.root / 'Music' / 'song.flac',
+        queue=QueueInfo(QueueLocation.LOCAL, position=None, waiting_for=QueueWait.RETRY, remote_reason=None),
+        retry=RetryInfo(
+            attempts=1,
+            next_attempt_at=IsDatetime(approx=in_an_hour, delta=timedelta(minutes=13)),
+            last_failure=TransferFailure.CONNECTION_FAILED,
+        ),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=None,
+        finished_at=None,
+        connecting_step=None,
+    )
+    # Bob is not told, and waits for the connection until it takes too long
+    assert transfer.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=SONG,
+        state=TransferState.CONNECTING,
+        size=len(DATA),
+        bytes_transferred=0,
+        speed=0.0,
+        destination=world.root / 'downloads' / 'song.flac',
+        incomplete_path=None,
+        local_path=None,
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=None,
+        finished_at=None,
+        connecting_step=AttemptStep.AWAITING_CONNECTION,
+    )
+
+
+async def test_a_user_who_cannot_be_reached_for_the_file_too_often(world: World, mock_server: tuple[MockServer, int]):
+    alice = await sharer(world, {'song.flac': DATA})
+    waiting = replace(alice.config.transfers, upload_slots=0, retry=RetryPolicy(max_failures_without_progress=1))
+    await alice.update_config(replace(alice.config, transfers=waiting))
+    bob = await world.start('bob')
+    transfer = await bob.transfers.download('alice', SONG)
+    await eventually(lambda: uploads(alice))
+
+    async with cannot_be_reached(mock_server[0], 'alice', 'bob'):
+        await alice.update_config(replace(alice.config, transfers=replace(waiting, upload_slots=1)))
+        await eventually(lambda: uploads(alice)[0].state is S.FAILED)
+
+    [upload] = uploads(alice)
+    assert upload == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path=SONG,
+        state=TransferState.FAILED,
+        size=len(DATA),
+        bytes_transferred=0,
+        speed=0.0,
+        destination=None,
+        incomplete_path=None,
+        local_path=world.root / 'Music' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=1, next_attempt_at=None, last_failure=TransferFailure.CONNECTION_FAILED),
+        failure=FailureInfo(
+            TransferFailure.ATTEMPTS_EXHAUSTED,
+            remote_reason=None,
+            message='1 failures without progress, the last : connection_failed',
+        ),
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=None,
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
+    assert transfer.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=SONG,
+        state=TransferState.CONNECTING,
+        size=len(DATA),
+        bytes_transferred=0,
+        speed=0.0,
+        destination=world.root / 'downloads' / 'song.flac',
+        incomplete_path=None,
+        local_path=None,
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=None,
+        finished_at=None,
+        connecting_step=AttemptStep.AWAITING_CONNECTION,
+    )
 
 
 async def test_a_file_that_is_not_shared(world: World):

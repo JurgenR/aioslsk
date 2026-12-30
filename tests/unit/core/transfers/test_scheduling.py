@@ -1075,11 +1075,13 @@ class TestOutcomeOfAnOlderTry:
         await h.settle()
 
         assert record.state is S.QUEUED
-        assert h.controller.downloads._requested(record) and h.peers.asked() == 0
+        assert h.controller.downloads._requested(record)
+        assert record.queue == QueueInfo(QueueLocation.LOCAL)
+        assert h.peers.asked() == 0
         h.peers.hold.set()
         await h.settle()
         assert h.peers.asked() == 1  # the one of the resume: the first was dropped when the try began
-        assert record.queue is not None and record.queue.where is QueueLocation.REMOTE
+        assert record.queue == QueueInfo(QueueLocation.REMOTE)
         assert record.data.retry.attempts == 0  # the old failure counts for nothing
 
     async def test_it_is_dropped_when_the_transfer_was_paused_in_the_meantime(self, h: Harness):
