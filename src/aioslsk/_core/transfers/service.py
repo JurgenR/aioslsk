@@ -34,10 +34,13 @@ from .record import (
     FINISHED,
     Active,
     Attempt,
+    InvalidTransition,
     Queued,
+    QueueRequest,
     TransferActivity,
     TransferRecord,
     TransferData,
+    Waiting,
     phase_for,
     snapshot_of,
     transition,
@@ -692,6 +695,29 @@ class TransferService:
         """A position reply has no request number. Ignore it after a queue is lost."""
         self._require_owned(record)
         record.activity.ignore_positions = not accept
+
+    def set_requested(self, record: TransferRecord) -> QueueRequest:
+        """A waiting download is asked for. Where it waits stays as it was
+
+        :return: the request, the phase of the transfer from now on
+        :raise InvalidTransition: the transfer does not wait
+        """
+        self._require_owned(record)
+        phase = record.phase
+        if not isinstance(phase, Waiting):
+            raise InvalidTransition(record, TransferState.QUEUED, "only a transfer that waits is asked for")
+
+        request = record.data.phase = QueueRequest(record, queue=phase.queue)
+        return request
+
+    def set_waiting(self, record: TransferRecord) -> None:
+        """The request of a download does not count any more: it waits again.
+        A transfer without a request is left as it is
+        """
+        self._require_owned(record)
+        phase = record.phase
+        if isinstance(phase, QueueRequest):
+            record.data.phase = Waiting(queue=phase.queue)
 
     def set_queue(self, record: TransferRecord, queue: QueueInfo) -> None:
         """Set where the transfer waits and for what, not stored"""

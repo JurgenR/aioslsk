@@ -49,6 +49,8 @@ def test_library_follows_the_conventions():
         ('_core/transfers/attempts.py', 'service.move(record, state)\n', 'lifecycle'),
         ('_core/transfers/runtime.py', 'self.service.move(record, state)\n', 'lifecycle'),
         ('_core/transfers/workflow.py', 'transition(record, state)\n', 'lifecycle'),
+        ('_core/transfers/downloads.py', 'record.data.phase = Waiting()\n', 'lifecycle'),
+        ('_core/transfers/handlers.py', 'record.data.phase, x = phase, 1\n', 'lifecycle'),
         ('_core/x.py', 'import logging\nlogging.basicConfig()\n', 'global-state'),
         ('_core/x.py', 'loop.set_exception_handler(handler)\n', 'global-state'),
     ],

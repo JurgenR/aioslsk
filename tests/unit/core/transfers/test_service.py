@@ -9,13 +9,13 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from aioslsk._core.transfers.record import InvalidTransition, TransferData, TransferRecord, Waiting
 from aioslsk._core.transfers.record import phase_for
-from aioslsk._core.transfers.record import InvalidTransition, TransferData, TransferRecord
 from aioslsk._core.transfers.service import StaleTransferError, TransferService, from_stored, to_stored
-from aioslsk._model.enums import TransferDirection, TransferFailure, TransferState
+from aioslsk._model.enums import QueueLocation, QueueWait, TransferDirection, TransferFailure, TransferState
 from aioslsk._model.errors import StoreError
 from aioslsk._model.events import Event, TransferAdded, TransferRemoved, TransferStateChanged
-from aioslsk._model.transfers import FailureInfo, RetryInfo
+from aioslsk._model.transfers import FailureInfo, QueueInfo, RetryInfo
 from aioslsk._model.types import TransferId
 from aioslsk._store.db import Database
 from aioslsk._store.transfer_store import MAX_INTEGER, StoredTransfer, TransferStore
@@ -818,3 +818,63 @@ class TestAddedAndSetters:
 
         with pytest.raises(StaleTransferError):
             service.add_progress(record, 1)
+
+
+class TestPhases:
+    """A queued download waits or is asked for"""
+
+    async def test_a_request_and_back(self, harness: Harness):
+        place = QueueInfo(QueueLocation.LOCAL, waiting_for=QueueWait.PEER_ONLINE)
+        record = await harness.service.add_download('alice', FILE)
+        harness.service.set_queue(record, place)
+        harness.events.clear()
+
+        request = harness.service.set_requested(record)
+
+        assert record.phase is request
+        assert request.record is record
+        assert record.state is S.QUEUED
+        assert record.queue == place
+
+        harness.service.set_waiting(record)
+
+        assert isinstance(record.phase, Waiting)
+        assert record.state is S.QUEUED
+        assert record.queue == place
+        assert harness.events == []
+
+    async def test_a_download_is_asked_for_once(self, harness: Harness):
+        record = await harness.service.add_download('alice', FILE)
+        request = harness.service.set_requested(record)
+
+        with pytest.raises(InvalidTransition):
+            harness.service.set_requested(record)
+
+        assert record.phase is request
+
+    @pytest.mark.parametrize('state', [S.CONNECTING, S.PAUSED, S.ABORTED])
+    async def test_only_a_queued_transfer_waits_or_is_asked_for(self, harness: Harness, state: TransferState):
+        record = await harness.service.add_download('alice', FILE)
+        harness.service.move(record, state)
+        phase = record.phase
+
+        with pytest.raises(InvalidTransition):
+            harness.service.set_requested(record)
+
+        harness.service.set_waiting(record)
+
+        assert record.phase is phase
+        assert record.state is state
+
+    async def test_a_removed_transfer_is_refused(self, harness: Harness):
+        record = await harness.service.add_download('alice', FILE)
+        phase = record.phase
+        harness.service.remove(record)
+
+        with pytest.raises(StaleTransferError):
+            harness.service.set_requested(record)
+
+        with pytest.raises(StaleTransferError):
+            harness.service.set_waiting(record)
+
+        assert record.phase is phase

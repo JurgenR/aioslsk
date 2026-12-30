@@ -404,8 +404,7 @@ class Downloads(Workflow):
 
     def _retire(self, record: TransferRecord) -> None:
         phase = record.phase
-        if isinstance(phase, QueueRequest):
-            record.data.phase = Waiting(queue=phase.queue)
+        self._service.set_waiting(record)
         self._cancel(phase)
 
     def forget(self, record: TransferRecord) -> None:
@@ -567,8 +566,7 @@ class Downloads(Workflow):
         return since is not None and self._clock.monotonic() - since >= STATUS_TIMEOUT
 
     def _ask(self, record: TransferRecord) -> None:
-        request = QueueRequest(record, queue=record.queue or QueueInfo(QueueLocation.LOCAL))
-        record.data.phase = request
+        request = self._service.set_requested(record)
         self._service.accept_positions(record, accept=True)
         self.queue.submit(request, self._request_done)
 
@@ -590,7 +588,7 @@ class Downloads(Workflow):
             return
 
         # A place that came while the request was being sent is kept
-        request.queue = QueueInfo(QueueLocation.REMOTE, position=request.queue.position)
+        self._service.set_queue(record, QueueInfo(QueueLocation.REMOTE, position=request.queue.position))
         self.reached(record.username)
 
     def _failed(

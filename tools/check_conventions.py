@@ -11,7 +11,8 @@
   loop exception handler
 * only the workflows decide when transfers change state. Their common
   scheduling code can update a retry deadline, the runtime can remove a
-  record, and only the service calls the transition table
+  record, and only the service calls the transition table. The state follows
+  from the phase, so only the service and the record assign that
 
 It looks at the syntax tree, so the words in a docstring or a comment are
 fine. Exits with 1 and lists every violation
@@ -44,6 +45,7 @@ GLOBAL_STATE_NAMES = frozenset({'basicConfig', 'set_exception_handler'})
 
 TRANSFERS = Path('_core') / 'transfers'
 STATE_OWNER = TRANSFERS / 'service.py'
+PHASE_OWNERS = (STATE_OWNER, TRANSFERS / 'record.py')
 LIFECYCLE_OWNERS = {
     'move': {'downloads.py', 'uploads.py'},
     'complete_download': {'downloads.py'},
@@ -124,6 +126,10 @@ def _lifecycle(tree: ast.AST, relative: Path) -> Iterator[Violation]:
         return
 
     for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == 'phase' and isinstance(node.ctx, ast.Store):
+            if relative not in PHASE_OWNERS:
+                yield Violation(relative, node.lineno, 'lifecycle', "phase: only the transfer service assigns it")
+
         if not isinstance(node, ast.Call):
             continue
 
@@ -135,7 +141,7 @@ def _lifecycle(tree: ast.AST, relative: Path) -> Iterator[Violation]:
                 yield Violation(relative, node.lineno, 'lifecycle', f"{func.attr}: belongs in {owners}")
 
         owner, name = _name_of(node.func)
-        if name == 'transition' and relative not in (STATE_OWNER, TRANSFERS / 'record.py'):
+        if name == 'transition' and relative not in PHASE_OWNERS:
             yield Violation(relative, node.lineno, 'lifecycle', "transition: only the transfer service applies it")
 
 
