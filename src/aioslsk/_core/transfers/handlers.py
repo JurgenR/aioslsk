@@ -16,10 +16,10 @@ from ..._util.text import on_one_line
 from ...protocol import messages as m
 from ..ask import send_if_connected
 from .attempts import REASON_CANCELLED, REASON_QUEUED
-from .downloads import Downloads
-from .uploads import UploadAnswer, Uploads
+from .downloads.workflow import Downloads
 from .record import TransferRecord
 from .service import TransferService
+from .uploads.workflow import UploadAnswer, Uploads
 
 __all__ = ['TransferHandlers']
 
@@ -100,17 +100,17 @@ class TransferHandlers:
     def _on_queue_failed(self, message: m.PeerTransferQueueFailed.Request, connection: MessageConnection) -> None:
         record = self._download(connection, message.filename)
         if record is not None:
-            self._downloads.queue_failed(record, message.reason)
+            self._downloads.peer_refused(record, message.reason)
 
     def _on_upload_failed(self, message: m.PeerUploadFailed.Request, connection: MessageConnection) -> None:
         record = self._download(connection, message.filename)
         if record is not None:
-            self._downloads.upload_failed(record)
+            self._downloads.peer_upload_failed(record)
 
     def _on_place_in_queue(self, message: m.PeerPlaceInQueueReply.Request, connection: MessageConnection) -> None:
         record = self._download(connection, message.filename)
         if record is not None:
-            self._downloads.place_in_queue(record, message.place)
+            self._downloads.peer_told_place(record, message.place)
 
     def _download(self, connection: MessageConnection, filename: str) -> TransferRecord | None:
         if connection.username is None:

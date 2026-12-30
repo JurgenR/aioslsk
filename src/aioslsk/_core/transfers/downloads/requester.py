@@ -13,16 +13,14 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import Callable
 import logging
-from typing import Protocol
 
-from ..._model.enums import UserStatus
-from ..._model.errors import PeerError
-from ..._transport.errors import ConnectionLost
-from ..._transport.requests import RequestRegistry
-from ..._util.tasks import ScopeClosedError, TaskScope
-from ...protocol import messages as m
-from ...protocol.primitives import MessageDataclass
-from .record import Requested, TransferRecord
+from ...._model.errors import PeerError
+from ...._transport.errors import ConnectionLost
+from ...._transport.requests import RequestRegistry
+from ...._util.tasks import ScopeClosedError, TaskScope
+from ....protocol import messages as m
+from ...ask import PeerSender
+from ..record import Requested, TransferRecord
 
 __all__ = ['QueueRequester', 'RequestDone']
 
@@ -30,14 +28,6 @@ logger = logging.getLogger(__name__)
 
 PLACE_IN_QUEUE_TIMEOUT: float = 30.0
 """Seconds that a peer has to tell us the place in its queue"""
-
-
-class PeerSender(Protocol):
-    async def send(self, username: str, *messages: MessageDataclass) -> None: ...
-
-
-class Users(Protocol):
-    def status(self, username: str) -> UserStatus | None: ...
 
 
 RequestDone = Callable[[Requested, Exception | None], None]

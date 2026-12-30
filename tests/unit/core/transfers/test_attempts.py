@@ -13,7 +13,7 @@ from aioslsk._core.transfers.attempts import (
     AttemptRunner,
     OutcomeKind,
 )
-from aioslsk._core.transfers.receiver import FILE_CONNECTION_TIMEOUT, DownloadReceiver
+from aioslsk._core.transfers.downloads.receiver import FILE_CONNECTION_TIMEOUT, DownloadReceiver
 from aioslsk._core.transfers.record import TransferRecord
 from aioslsk._core.transfers.service import StaleTransferError, TransferService
 from aioslsk._model.config import LimitsConfig
@@ -455,7 +455,7 @@ class TestStopping:
         world.service.move(record, S.PAUSED)
         assert world.registry.get(record) is attempt
         with pytest.raises(StaleTransferError):
-            world.registry.own(attempt)
+            world.registry.require_current(attempt)
 
         world.registry.moved(attempt, 17)
         assert record.activity.bytes_transferred == 0
@@ -889,7 +889,7 @@ class TestEndsOnce:
         await eventually(lambda: world.ended)
 
         with pytest.raises(StaleTransferError):
-            world.registry.own(attempt)
+            world.registry.require_current(attempt)
 
 
 class TestAcceptorCancelled:

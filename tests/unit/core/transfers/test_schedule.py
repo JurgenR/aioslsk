@@ -23,8 +23,8 @@ def facts(**changes: object) -> SchedulingFacts:
 @pytest.mark.parametrize(
     ('changes', 'expected'),
     [
-        ({}, Schedule(Next.ASK)),
-        ({'status': UserStatus.AWAY}, Schedule(Next.ASK)),
+        ({}, Schedule(Next.READY)),
+        ({'status': UserStatus.AWAY}, Schedule(Next.READY)),
         ({'session': False}, Schedule(Next.NOTHING)),
         ({'session': False, 'status': UserStatus.OFFLINE}, Schedule(Next.NOTHING)),
         ({'requested': True}, Schedule(Next.NOTHING)),
@@ -32,8 +32,8 @@ def facts(**changes: object) -> SchedulingFacts:
         ({'status': UserStatus.OFFLINE}, Schedule(Next.WAIT_FOR_PEER)),
         ({'status': UserStatus.OFFLINE, 'retry_at': NOW + 5}, Schedule(Next.WAIT_FOR_PEER)),
         ({'retry_at': NOW + 5}, Schedule(Next.WAIT_FOR_DELAY, 5.0)),
-        ({'retry_at': NOW}, Schedule(Next.ASK)),
-        ({'retry_at': NOW - 5}, Schedule(Next.ASK)),
+        ({'retry_at': NOW}, Schedule(Next.READY)),
+        ({'retry_at': NOW - 5}, Schedule(Next.READY)),
     ],
 )
 def test_what_is_done(changes: dict[str, object], expected: Schedule):

@@ -20,19 +20,19 @@ from ..._util.clock import Clock
 from ..._util.config_view import ConfigView
 from ..._util.tasks import ScopeClosedError, TaskScope
 from ..._util.timers import BackgroundTask
+from ..ask import PeerSender
 from ..session import SessionInfo
 from .attempts import AttemptOutcome, AttemptRunner, TransferAttempt
-from .destination import DestinationPlanner
-from .downloads import Downloads
+from .downloads.destination import DestinationPlanner
+from .downloads.receiver import DownloadReceiver
+from .downloads.workflow import Downloads
 from .progress import ProgressReporter
-from .receiver import DownloadReceiver
 from .record import ACTIVE, FINISHED, InvalidTransition, TransferRecord, Waiting
-from .requester import PeerSender
 from .service import StaleTransferError, TransferService
-from .uploads import UploadPorts, Uploads
-from .upload_rules import UploadRules
-from .sender import UploadSender
-from .workflow import TransferUsers, Workflow
+from .uploads.rules import UploadRules
+from .uploads.sender import UploadSender
+from .uploads.workflow import UploadPorts, Uploads
+from .workflow import UserLookup, Workflow
 
 __all__ = ['SWEEP_INTERVAL', 'TransferRuntime']
 
@@ -56,7 +56,7 @@ class TransferRuntime:
         storage: DownloadStorage,
         planner: DestinationPlanner,
         config: ConfigView[TransferConfig],
-        users: TransferUsers,
+        users: UserLookup,
         peers: PeerSender,
         requests: RequestRegistry,
         uploads: UploadPorts,
@@ -100,7 +100,7 @@ class TransferRuntime:
 
     def in_flight(self) -> int:
         timers = sum(isinstance(r.phase, Waiting) and r.phase.timer is not None for r in self.service)
-        return len(self.downloads.queue) + timers
+        return len(self.downloads.requester) + timers
 
     def session_started(self, info: SessionInfo) -> None:
         if self.stopped:
@@ -182,7 +182,7 @@ class TransferRuntime:
         if self.stopped:
             raise ClientStoppedError("the transfers are stopped")
 
-    async def owned(self, name: str, operation: Coroutine[Any, Any, T]) -> T:
+    async def run_operation(self, name: str, operation: Coroutine[Any, Any, T]) -> T:
         """Run what the application asked for as a task of the scope
 
         The operation is the scope's, not the caller's: a caller that is
@@ -238,7 +238,7 @@ class TransferRuntime:
 
         :raise InvalidTransition: the transfer is over
         """
-        await self.owned('pause', self._pause(record))
+        await self.run_operation('pause', self._pause(record))
 
     async def _pause(self, record: TransferRecord) -> None:
         async with self.service.lock(record):
@@ -251,7 +251,7 @@ class TransferRuntime:
             self.workflow(record).move(record, TransferState.PAUSED)
             await self.attempts.stop(record)
             if record.direction is TransferDirection.UPLOAD:
-                self.uploads.cancelled(record)
+                self.uploads.tell_cancelled(record)
 
     async def abort(self, record: TransferRecord) -> None:
         """Stop a transfer for good and delete what was received. Aborting a
@@ -260,7 +260,7 @@ class TransferRuntime:
         :raise InvalidTransition: the transfer is complete, its file is the
             user's
         """
-        await self.owned('abort', self._abort(record))
+        await self.run_operation('abort', self._abort(record))
 
     async def _abort(self, record: TransferRecord) -> None:
         async with self.service.lock(record):
@@ -277,13 +277,13 @@ class TransferRuntime:
             await self.downloads.finisher.discard_locked(record, force=first)
 
         elif previous in PAUSABLE:
-            self.uploads.cancelled(record)
+            self.uploads.tell_cancelled(record)
 
     async def remove(self, record: TransferRecord) -> None:
         """Forget a transfer. One that is not over is aborted first, a
         finished file is kept
         """
-        await self.owned('remove', self._remove(record))
+        await self.run_operation('remove', self._remove(record))
 
     async def _remove(self, record: TransferRecord) -> None:
         # The abort on the way is not what a waiter is told about, the removal is
@@ -385,11 +385,11 @@ class TransferRuntime:
         try:
             if attempt.is_upload and record.lock.locked():
                 # This user waits for the outcome, others can use the slot
-                self.uploads.pump()
+                self.uploads.fill_slots()
 
             async with self.service.lock(record):
                 if not record.removed and record.attempt is attempt:
-                    self.workflow(record).apply_result(attempt, outcome)
+                    self.workflow(record).apply_outcome(attempt, outcome)
 
         finally:
             if attempt.is_upload:

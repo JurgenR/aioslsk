@@ -18,14 +18,14 @@ import sys
 from typing import TYPE_CHECKING
 import unicodedata
 
-from ..._model.config import INCOMPLETE_DIRECTORY, DownloadConfig
-from ..._model.errors import UnsafeDownloadPathError
-from ..._model.hooks import Destination, DestinationPolicy, DestinationRequest
-from ..._model.paths import StrPath, sanitize_path_component, split_remote_path, to_path
-from ..._util.config_view import ConfigView
+from ...._model.config import INCOMPLETE_DIRECTORY, DownloadConfig
+from ...._model.errors import UnsafeDownloadPathError
+from ...._model.hooks import Destination, DestinationPolicy, DestinationRequest
+from ...._model.paths import StrPath, sanitize_path_component, split_remote_path, to_path
+from ...._util.config_view import ConfigView
 
 if TYPE_CHECKING:
-    from .record import TransferRecord
+    from ..record import TransferRecord
 
 __all__ = [
     'NAME_RESERVE',

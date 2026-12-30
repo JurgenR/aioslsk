@@ -4,8 +4,8 @@ import asyncio
 from pathlib import Path
 from unittest.mock import patch
 
-from aioslsk._core.transfers.uploads import UploadAnswer
-from aioslsk._core.transfers.workflow import FANOUT_BATCH
+from aioslsk._core.transfers.uploads.workflow import UploadAnswer
+from aioslsk._core.transfers.workflow import BATCH_SIZE
 from aioslsk._core.transfers.record import Requested
 from aioslsk._model.config import RetryPolicy
 from aioslsk._model.enums import QueueLocation, TransferFailure, TransferState, UserStatus
@@ -39,7 +39,7 @@ async def test_refusal_after_ticket_release_before_settlement(clock: ManualClock
         assert c.attempts.get(record) is None
         assert record.state is TransferState.CONNECTING
 
-        c.downloads.queue_failed(record, 'File read error.')
+        c.downloads.peer_refused(record, 'File read error.')
 
     await h.settle()
 
@@ -108,19 +108,19 @@ async def test_old_send_cannot_displace_resumed_request(clock: ManualClock, scop
     assert record.queue.where is QueueLocation.REMOTE
 
 
-async def test_reconnect_partway_through_drain(clock: ManualClock, scope: TaskScope):
+async def test_reconnect_partway_through_scheduling(clock: ManualClock, scope: TaskScope):
     h = Harness(clock, scope)
     c = h.controller
     c.session_started(INFO)
 
-    count = 3 * FANOUT_BATCH + 1
+    count = 3 * BATCH_SIZE + 1
     for number in range(count):
         await h.download(filename=str(number))
 
     h.online()
     await let_the_loop_run(1)
 
-    assert 0 < len(c.downloads._fanout) < count
+    assert 0 < len(c.downloads._to_schedule) < count
 
     c.session_ended()
     h.peers.sent.clear()

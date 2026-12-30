@@ -17,6 +17,7 @@ from ..protocol.primitives import MessageDataclass
 __all__ = [
     'REQUEST_TIMEOUT',
     'PeerPort',
+    'PeerSender',
     'ServerPort',
     'ServerSender',
     'ask',
@@ -53,6 +54,12 @@ class ServerPort(ServerSender, Protocol):
         share: bool = False,
         timeout: float = REQUEST_TIMEOUT,
     ) -> R: ...
+
+
+class PeerSender(Protocol):
+    """Where messages for another user are written, it connects when needed"""
+
+    async def send(self, username: str, *messages: MessageDataclass) -> None: ...
 
 
 class PeerPort(Protocol):

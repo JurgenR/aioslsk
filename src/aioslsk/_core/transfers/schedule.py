@@ -19,7 +19,7 @@ class Next(enum.Enum):
     """Not now: there is no session, a request is out, or the status of the
     user is not known yet, which comes as a status change
     """
-    ASK = 'ask'
+    READY = 'ready'
     """Nothing is in the way: the peer is asked for a download, and an upload
     can have a slot
     """
@@ -63,4 +63,4 @@ def decide(facts: SchedulingFacts) -> Schedule:
     if delay > 0:
         return Schedule(Next.WAIT_FOR_DELAY, delay)
 
-    return Schedule(Next.ASK)
+    return Schedule(Next.READY)

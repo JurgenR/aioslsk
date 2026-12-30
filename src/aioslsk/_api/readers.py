@@ -5,7 +5,7 @@ from __future__ import annotations
 from types import TracebackType
 from typing import Protocol, Self
 
-from .._core.transfers.readers import CHUNK_SIZE
+from .._core.transfers.downloads.readers import CHUNK_SIZE
 
 __all__ = ['CHUNK_SIZE', 'DownloadReader', 'StoredData']
 

@@ -25,16 +25,16 @@ from ..._util.clock import Clock
 from ..._util.config_view import ConfigView
 from ..._util.tasks import TaskScope, run_to_completion, run_uninterruptible
 from ..._util.turns import Turns
-from .runtime import TransferRuntime
-from .uploads import UploadPorts
-from .workflow import TransferUsers as WorkflowUsers
-from .destination import DestinationPlanner, PlannedDestination
+from ..ask import PeerSender
+from .downloads.destination import DestinationPlanner, PlannedDestination
+from .downloads.readers import DownloadData, Readers
 from .handlers import TransferHandlers
 from .progress import ProgressReporter
-from .readers import DownloadData, Readers
 from .record import TransferRecord
-from .requester import PeerSender
+from .runtime import TransferRuntime
 from .service import Follower, TransferService
+from .uploads.workflow import UploadPorts
+from .workflow import UserLookup
 
 __all__ = ['TransferUsers', 'Transfers']
 
@@ -42,7 +42,7 @@ QUEUE_BATCH: int = 200
 """Files of a folder that are stored together"""
 
 
-class TransferUsers(Follower, WorkflowUsers, Protocol):
+class TransferUsers(Follower, UserLookup, Protocol):
     """What the transfers need of the users: their status and following them"""
 
 

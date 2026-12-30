@@ -17,16 +17,16 @@ import logging
 from pathlib import Path
 from typing import Protocol
 
-from ..._model.config import DownloadConfig
-from ..._model.enums import TransferDirection, TransferFailure, TransferState
-from ..._model.errors import StoreError, UnsafeDownloadPathError
-from ..._model.storage import DownloadStorage, RecoveryKind
-from ..._model.transfers import FailureInfo
-from ..._util.config_view import ConfigView
-from ..storage.filesystem import FileSystemDownloadStorage
+from ...._model.config import DownloadConfig
+from ...._model.enums import TransferDirection, TransferFailure, TransferState
+from ...._model.errors import StoreError, UnsafeDownloadPathError
+from ...._model.storage import DownloadStorage, RecoveryKind
+from ...._model.transfers import FailureInfo
+from ...._util.config_view import ConfigView
+from ...storage.filesystem import FileSystemDownloadStorage
+from ..record import TransferRecord
+from ..service import StaleTransferError, TransferService
 from .destination import DestinationPlanner
-from .record import TransferRecord
-from .service import StaleTransferError, TransferService
 
 __all__ = ['StorageFinisher']
 

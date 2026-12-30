@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import logging
 
-from ..._model.enums import RejectReason
-from ..._model.errors import PeerError
-from ..._transport.errors import ConnectionLost
-from ..._util.tasks import ScopeClosedError, TaskScope
-from ...protocol import messages as m
-from .requester import PeerSender
+from ...._model.enums import RejectReason
+from ...._model.errors import PeerError
+from ...._transport.errors import ConnectionLost
+from ...._util.tasks import ScopeClosedError, TaskScope
+from ....protocol import messages as m
+from ...ask import PeerSender
 
 __all__ = ['RefusalNotices']
 

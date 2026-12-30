@@ -2,7 +2,7 @@
 
 import pytest
 
-from aioslsk._core.transfers.peer_waits import MIN_BATCH, REFUSED_DELAY, PeerWaits
+from aioslsk._core.transfers.downloads.peer_waits import MIN_BATCH, REFUSED_DELAY, PeerWaits
 from aioslsk._core.transfers.record import TransferRecord
 from aioslsk._util.clock import ManualClock
 from tests.unit.core.transfers.helpers import make_record

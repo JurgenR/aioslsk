@@ -3,7 +3,7 @@
 import pytest
 
 from aioslsk._core.transfers.record import TransferRecord
-from aioslsk._core.transfers.upload_queue import MAX_PLACES_AGE, UploadQueue
+from aioslsk._core.transfers.uploads.queue import MAX_PLACES_AGE, UploadQueue
 from aioslsk._util.clock import ManualClock
 from tests.unit.core.transfers.helpers import make_record
 

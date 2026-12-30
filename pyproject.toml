@@ -83,6 +83,21 @@ layers = [
 ]
 
 [[tool.importlinter.contracts]]
+id = "transfers"
+name = "Transfers, whose downloads and uploads do not know each other"
+type = "layers"
+containers = ["aioslsk._core.transfers"]
+layers = [
+    "component",
+    "handlers | runtime",
+    "downloads | uploads",
+    "workflow",
+    "attempts | progress",
+    "service",
+    "record | retry | schedule",
+]
+
+[[tool.importlinter.contracts]]
 id = "protocol-isolated"
 name = "The protocol package imports nothing else of aioslsk"
 type = "forbidden"

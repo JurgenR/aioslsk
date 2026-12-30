@@ -25,8 +25,8 @@ from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, pr
 
 from aioslsk._core.session import SessionInfo
 from aioslsk._core.storage.filesystem import FileSystemDownloadStorage
-from aioslsk._core.transfers.destination import DestinationPlanner
-from aioslsk._core.transfers.readers import DownloadData, Readers
+from aioslsk._core.transfers.downloads.destination import DestinationPlanner
+from aioslsk._core.transfers.downloads.readers import DownloadData, Readers
 from aioslsk._core.transfers.record import InvalidTransition, TransferRecord
 from aioslsk._core.transfers.service import TransferService
 from aioslsk._model.config import DownloadConfig, LimitsConfig, TransferConfig

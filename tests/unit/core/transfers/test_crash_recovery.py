@@ -12,8 +12,8 @@ import sys
 
 import pytest
 
-from aioslsk._core.transfers.destination import DestinationPlanner
-from aioslsk._core.transfers.finisher import StorageFinisher
+from aioslsk._core.transfers.downloads.destination import DestinationPlanner
+from aioslsk._core.transfers.downloads.finisher import StorageFinisher
 from aioslsk._core.transfers.service import TransferService
 from aioslsk._core.storage.filesystem import FileSystemDownloadStorage
 from aioslsk._model.config import DownloadConfig, TransferConfig

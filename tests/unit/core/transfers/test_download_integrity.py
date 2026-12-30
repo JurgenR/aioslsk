@@ -12,7 +12,7 @@ import pytest
 import pytest_asyncio
 
 from aioslsk._core.transfers.attempts import AttemptOutcome, OutcomeKind
-from aioslsk._core.transfers.destination import DestinationPlanner
+from aioslsk._core.transfers.downloads.destination import DestinationPlanner
 from aioslsk._core.transfers.record import TransferRecord
 from aioslsk._core.transfers.service import TransferService
 from aioslsk._core.storage.filesystem import FileSystemDownloadStorage
