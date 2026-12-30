@@ -54,22 +54,20 @@ jobs:
           uv run --isolated --no-project --with . --with-requirements docs/requirements.txt sphinx-build -b html docs/source docs/build/hosted
 
   tests:
-    # The slower runners can need more than 10 minutes. A test that hangs is stopped
-    # much earlier, see faulthandler_timeout in pyproject.toml
+    # Windows can need more than 10 minutes. A test that hangs is stopped much
+    # earlier, see faulthandler_timeout in pyproject.toml
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        # The Intel runners of macOS are slower, but macos-latest often has no
-        # runner available and the job is then cancelled
-        os: ["ubuntu-latest", "windows-latest", "macos-15-intel"]
+        os: ["ubuntu-latest", "windows-latest", "macos-latest"]
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
         exclude:
-          - os: macos-15-intel
+          - os: macos-latest
             python-version: "3.12"
-          - os: macos-15-intel
+          - os: macos-latest
             python-version: "3.13"
-          - os: macos-15-intel
+          - os: macos-latest
             python-version: "3.14"
           - os: windows-latest
             python-version: "3.12"
@@ -96,10 +94,10 @@ jobs:
         run: |
           uv sync --locked
 
-      # The runners of Windows and macOS are too slow for one process
+      # The runners of Windows are too slow for one process
       - name: Test with pytest
         run: |
-          uv run pytest ${{ runner.os != 'Linux' && '-n 4' || '' }} --junitxml=test-reports/report-${{ matrix.os }}-${{ matrix.python-version }}.xml -o junit_suite_name=suite-${{ matrix.os }}-${{ matrix.python-version }}
+          uv run pytest ${{ runner.os == 'Windows' && '-n 4' || '' }} --junitxml=test-reports/report-${{ matrix.os }}-${{ matrix.python-version }}.xml -o junit_suite_name=suite-${{ matrix.os }}-${{ matrix.python-version }}
 
       - uses: actions/upload-artifact@v7
         if: always()
