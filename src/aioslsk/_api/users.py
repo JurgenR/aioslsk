@@ -91,9 +91,6 @@ class Users:
             for _ in range(count):
                 service.rewatch(username)
 
-    def _snapshot(self, username: str) -> UserSnapshot | None:
-        return self._access.last().users.snapshot(username)
-
     def _release(self, username: str) -> None:
         self._watches[username] -= 1
         if self._watches[username] <= 0:
@@ -135,7 +132,7 @@ class Users:
         # No await between the check and the count: a run that is built after
         # this follows the watch again
         self._watches[username] += 1
-        return Watch(username, self._snapshot, self._release)
+        return Watch(username, self.get, self._release)
 
     # Asking
 

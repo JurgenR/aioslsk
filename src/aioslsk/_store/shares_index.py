@@ -27,6 +27,7 @@ import sqlite3
 from typing import TypeVar
 
 from .db import Database, store_error
+from .meta import delete_meta, get_meta, set_meta
 from .postings import (
     LAYOUT_VERSION,
     LAYOUTS,
@@ -227,8 +228,8 @@ class SharesIndex:
 
     def _prepare(self, connection: sqlite3.Connection) -> bool:
         wanted = {META_LAYOUT: f'{self._postings.name}:{LAYOUT_VERSION}', META_FINGERPRINT: fingerprint()}
-        if all(_get_meta(connection, key) == value for key, value in wanted.items()):
-            return _get_meta(connection, META_POSITION) is None
+        if all(get_meta(connection, key) == value for key, value in wanted.items()):
+            return get_meta(connection, META_POSITION) is None
 
         for layout in LAYOUTS:
             try:
@@ -242,19 +243,19 @@ class SharesIndex:
         create_vocabulary(connection)
         self._postings.create(connection)
         for key, value in wanted.items():
-            _set_meta(connection, key, value)
+            set_meta(connection, key, value)
 
-        _delete_meta(connection, META_REMOVED)
-        _set_meta(connection, META_POSITION, '0')
+        delete_meta(connection, META_REMOVED)
+        set_meta(connection, META_POSITION, '0')
         if connection.execute("SELECT 1 FROM files LIMIT 1").fetchone() is not None:
             logger.info("rebuilding search index (layout %s)", self._postings.name)
             return False
 
-        _delete_meta(connection, META_POSITION)
+        delete_meta(connection, META_POSITION)
         return True
 
     def _rebuild_chunk(self, connection: sqlite3.Connection) -> bool:
-        position = _get_meta(connection, META_POSITION)
+        position = get_meta(connection, META_POSITION)
         if position is None:
             return True
 
@@ -267,11 +268,11 @@ class SharesIndex:
         ).fetchall()
         self._add_terms(connection, rows)
         if len(rows) < CHUNK_FILES:
-            _delete_meta(connection, META_POSITION)
+            delete_meta(connection, META_POSITION)
             logger.info("search index rebuilt")
             return True
 
-        _set_meta(connection, META_POSITION, str(rows[-1][0]))
+        set_meta(connection, META_POSITION, str(rows[-1][0]))
         return False
 
     async def tidy(self) -> bool:
@@ -295,7 +296,7 @@ class SharesIndex:
             following = remove_unused_terms(connection, self._postings, after, CHUNK_FILES)
             if following is None:
                 # What was removed in the meantime counts for the next time
-                _set_meta(connection, META_REMOVED, str(_removed(connection) - removed))
+                set_meta(connection, META_REMOVED, str(_removed(connection) - removed))
 
             return following
 
@@ -498,7 +499,7 @@ class SharesIndex:
 
         # While the terms are rebuilt, what is new comes after the place where
         # that is
-        if _get_meta(connection, META_POSITION) is None:
+        if get_meta(connection, META_POSITION) is None:
             self._add_terms(connection, added)
 
         _add_to_counts(connection, share_id, new_folders, len(added), size)
@@ -573,7 +574,7 @@ class SharesIndex:
             ((folder_id,) for folder_id in {folder_id for _, folder_id, _ in files}),
         ).rowcount
         _add_to_counts(connection, share_id, -emptied, -len(files), -sum(size for _, _, size in files))
-        _set_meta(connection, META_REMOVED, str(_removed(connection) + len(files)))
+        set_meta(connection, META_REMOVED, str(_removed(connection) + len(files)))
 
     # The attributes
 
@@ -644,7 +645,7 @@ class SharesIndex:
 
     async def extractor_version(self) -> str | None:
         """Which version read the attributes, see :meth:`use_extractor`"""
-        return await self._read(lambda connection: _get_meta(connection, META_EXTRACTOR))
+        return await self._read(lambda connection: get_meta(connection, META_EXTRACTOR))
 
     async def use_extractor(self, version: str) -> bool:
         """Say which version reads the attributes. When it is another than the
@@ -661,7 +662,7 @@ class SharesIndex:
         for share in await self.shares():
             await self.forget_attributes(share.id)
 
-        await self._write(lambda connection: _set_meta(connection, META_EXTRACTOR, version))
+        await self._write(lambda connection: set_meta(connection, META_EXTRACTOR, version))
         return True
 
     # Finding files
@@ -990,22 +991,9 @@ def _folder_id(connection: sqlite3.Connection, share_id: int, file: ScannedFile)
 
 
 def _removed(connection: sqlite3.Connection) -> int:
-    return int(_get_meta(connection, META_REMOVED) or 0)
+    return int(get_meta(connection, META_REMOVED) or 0)
 
 
 def _generation(connection: sqlite3.Connection, share_id: int) -> int | None:
     row = connection.execute("SELECT generation FROM shares WHERE id = ?", (share_id,)).fetchone()
     return None if row is None else int(row[0])
-
-
-def _get_meta(connection: sqlite3.Connection, key: str) -> str | None:
-    row = connection.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
-    return None if row is None else str(row[0])
-
-
-def _set_meta(connection: sqlite3.Connection, key: str, value: str) -> None:
-    connection.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
-
-
-def _delete_meta(connection: sqlite3.Connection, key: str) -> None:
-    connection.execute("DELETE FROM meta WHERE key = ?", (key,))
