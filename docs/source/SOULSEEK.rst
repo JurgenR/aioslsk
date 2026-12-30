@@ -367,8 +367,9 @@ or disable accepting children and if enabled, calculate the amount of maximum ch
    number of children, otherwise ``accept = false``
 
 :ref:`AcceptChildren` is also sent when a child connects and the maximum is reached (``accept = false``) and
-when a child disconnects and there is room again (``accept = true``). Peers that attempt to connect while the
-maximum is reached are disconnected. When the maximum is lowered the existing children stay connected
+when a child disconnects and there are fewer than the maximum again (``accept = true``). Peers that attempt
+to connect while the maximum is reached are disconnected. When the maximum is lowered the existing children
+stay connected
 
 
 Example calculations

@@ -339,7 +339,7 @@ class TestChildren:
         assert refused.closed.done()
         assert h.distributed.children == ('a', 'b')
 
-    async def test_a_child_that_is_gone_leaves_room(self, h: Harness):
+    async def test_a_child_that_is_gone_makes_place(self, h: Harness):
         h.distributed.speed_changed(ME, 5 * 1024)
         first = await h.child('a')
         await h.say(first, None)
@@ -462,8 +462,10 @@ class TestDepth:
         assert h.told() == []
 
 
-class TestRoom:
-    """The server is told when we are full, and when there is room again"""
+class TestAcceptingChildren:
+    """The server is told when we have the maximum of children, and when we
+    accept more again
+    """
 
     async def full(self, h: Harness) -> list[Peer]:
         h.distributed.speed_changed(ME, 2 * 5 * 1024)
@@ -482,7 +484,7 @@ class TestRoom:
         await h.say(second, None)
         assert h.told() == []
 
-    async def test_a_second_connection_of_a_child_takes_no_room(self, h: Harness):
+    async def test_a_second_connection_of_a_child_does_not_count(self, h: Harness):
         h.distributed.speed_changed(ME, 2 * 5 * 1024)
         h.told()
 
@@ -492,7 +494,7 @@ class TestRoom:
 
         assert h.told() == []
 
-    async def test_a_speed_that_leaves_no_room_for_more(self, h: Harness):
+    async def test_a_lower_maximum_keeps_the_children(self, h: Harness):
         await h.child('a')
         await h.child('b')
         h.told()
@@ -510,13 +512,14 @@ class TestRoom:
         h.distributed.session_started(INFO)
         assert h.told() == [*place(0, ME, True), ACCEPT(False)]
 
-        # Room that comes without a session is what the next one starts with
+        # A child that leaves between the sessions is not told, the next one
+        # starts with a server that thinks that we accept children
         h.distributed.session_ended()
         await h.say(first, None)
         h.distributed.session_started(INFO)
         assert h.told() == place(0, ME, True)
 
-    async def test_a_reset_makes_room(self, h: Harness):
+    async def test_after_a_reset_we_accept_children(self, h: Harness):
         await self.full(h)
         h.told()
 

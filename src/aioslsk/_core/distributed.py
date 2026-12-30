@@ -157,9 +157,9 @@ class Distributed:
         self._told_server: Position | None = None
         self._told_looking: bool | None = None
         self._told_children: Position | None = None
-        self._told_room: bool = True
-        """Whether the server thinks that we take children, which it does until
-        it is told
+        self._told_accepting: bool = True
+        """Whether the server thinks that we accept more children, which it
+        does until it is told
         """
 
     @property
@@ -221,10 +221,10 @@ class Distributed:
         self._name = info.username
         self._online = True
         self._told_server = self._told_looking = None
-        self._told_room = True
+        self._told_accepting = True
         self._tell_position()
-        if not self._has_room():
-            self._tell_room()
+        if not self._accepts_children():
+            self._tell_accepting()
 
     def session_ended(self) -> None:
         self._online = False
@@ -288,16 +288,16 @@ class Distributed:
         share = (ratio or DEFAULT_SPEED_RATIO) * 1024 / 10
         self._max_children = min(int(speed / share), MAX_CHILDREN) if speed >= slowest else 0
         logger.debug("upload speed is %d bytes/s, accepting up to %d distributed children", speed, self._max_children)
-        self._tell_room()
+        self._tell_accepting()
 
-    def _has_room(self) -> bool:
+    def _accepts_children(self) -> bool:
         return len(self.children) < self._max_children
 
-    def _tell_room(self) -> None:
-        """Tell the server whether it can send us children"""
-        room = self._has_room()
-        if send_if_connected(self._link, m.AcceptChildren.Request(room), what="accept children flag"):
-            self._told_room = room
+    def _tell_accepting(self) -> None:
+        """Tell the server whether we accept more children"""
+        accepting = self._accepts_children()
+        if send_if_connected(self._link, m.AcceptChildren.Request(accepting), what="accept children flag"):
+            self._told_accepting = accepting
 
     # Looking for a parent
 
@@ -520,11 +520,11 @@ class Distributed:
         self._children_changed()
 
     def _children_changed(self) -> None:
-        """A child came or went: tell the server when we are full now, or have
-        room again
+        """A child came or went: tell the server when that changes whether we
+        accept more children
         """
-        if self._online and not self._closing and self._has_room() is not self._told_room:
-            self._tell_room()
+        if self._online and not self._closing and self._accepts_children() is not self._told_accepting:
+            self._tell_accepting()
 
     def _on_child_depth(self, message: m.DistributedChildDepth.Request, connection: MessageConnection) -> None:
         peer = self._peers.get(connection)
