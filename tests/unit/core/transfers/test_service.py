@@ -432,22 +432,6 @@ class TestMove:
         assert stored.state is S.QUEUED
         assert from_stored(stored).data.retry == record.data.retry
 
-    async def test_the_row_that_is_checked_is_the_one_that_is_stored(self, harness: Harness) -> None:
-        record = await harness.service.add_download('alice', FILE)
-        checked: list[StoredTransfer] = []
-        store: Any = harness.service._store
-        original = store.check
-
-        def check(row: StoredTransfer) -> None:
-            checked.append(row)
-            original(row)
-
-        store.check = check
-
-        harness.service.move(record, S.CONNECTING)
-
-        assert [row.state for row in checked] == [S.CONNECTING]
-
     async def test_a_refused_change_does_nothing(self, harness: Harness, store: TransferStore) -> None:
         record = await harness.service.add_download('alice', FILE)
         events = len(harness.events)

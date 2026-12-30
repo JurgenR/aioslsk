@@ -199,9 +199,6 @@ class AttemptRunner:
     :param sender: does the uploads
     :param hooks: told when the file is coming in, asked to finalise it and
         told how every attempt ended
-    :param max_active: the downloads that run at the same time, ``None`` for
-        no limit. File connections and writers are what it limits
-    :param max_per_user: the same, for the downloads from one peer
     """
 
     def __init__(
@@ -213,8 +210,6 @@ class AttemptRunner:
         clock: Clock,
         *,
         sender: Sender | None = None,
-        max_active: int | None = None,
-        max_per_user: int | None = None,
     ) -> None:
         self._service: TransferService = service
         self._storage: DownloadStorage = storage
@@ -224,11 +219,8 @@ class AttemptRunner:
         self._clock: Clock = clock
         self._attempts: dict[AttemptKey, TransferAttempt] = {}
         self._by_transfer: dict[int, TransferAttempt] = {}
-        self._per_user: Counter[str] = Counter()
         self._uploads: Counter[str] = Counter()
         """The uploads that hold a slot, by user"""
-        self._max_active: int | None = max_active
-        self._max_per_user: int | None = max_per_user
         self._closed: bool = False
 
     def __len__(self) -> int:
@@ -257,39 +249,27 @@ class AttemptRunner:
         """No attempt starts any more, the ones that run are not touched"""
         self._closed = True
 
-    def has_room(self, username: str) -> bool:
-        """Whether a download from ``username`` may start now. Advice only:
-        :meth:`reserve` decides
-        """
-        if self._closed:
-            return False
-
-        if self._max_active is not None and len(self._attempts) >= self._max_active:
-            return False
-
-        return self._max_per_user is None or self._per_user[username] < self._max_per_user
-
     # Starting and stopping
 
     def reserve(
         self, record: TransferRecord, ticket: int, size: int, connection: MessageConnection | None = None
     ) -> TransferAttempt | None:
-        """Reserve the room for an attempt: the ticket of the peer, the slots
-        and the one attempt a transfer has. Nothing awaits between this and
-        the check of the room, so there is no way for two offers to take the
-        same slot or ticket. How many uploads run is up to the caller
+        """Reserve what an attempt needs: the ticket of the peer and the one
+        attempt a transfer has. Nothing awaits in between, so there is no way
+        for two offers to take the same ticket. How many uploads run is up to
+        the caller
 
         :param connection: where the offer of a download came in
         :return: the attempt, ``None`` when the ticket or the transfer is
-            taken or there is no room for an attempt. It does not run
-            before :meth:`launch`
+            taken or no attempt starts any more. It does not run before
+            :meth:`launch`
         """
         key = (record.username, ticket)
         if self._closed or record.id in self._by_transfer:
             return None
 
         is_upload = record.direction is TransferDirection.UPLOAD
-        if not is_upload and (not self.has_room(record.username) or key in self._attempts):
+        if not is_upload and key in self._attempts:
             return None
 
         attempt = TransferAttempt(
@@ -340,7 +320,6 @@ class AttemptRunner:
             return
 
         self._attempts[attempt.key] = attempt
-        self._per_user[attempt.transfer.username] += 1
 
     def _unregister(self, attempt: TransferAttempt) -> None:
         if attempt.is_upload:
@@ -350,9 +329,6 @@ class AttemptRunner:
 
         elif self._attempts.get(attempt.key) is attempt:
             del self._attempts[attempt.key]
-            self._per_user[attempt.transfer.username] -= 1
-            if self._per_user[attempt.transfer.username] <= 0:
-                del self._per_user[attempt.transfer.username]
 
         if self._by_transfer.get(attempt.transfer.id) is attempt:
             del self._by_transfer[attempt.transfer.id]

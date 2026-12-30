@@ -549,7 +549,6 @@ class TransferService:
             trial.data.retry = retry
 
         stored = to_stored(trial.data, trial.activity.bytes_transferred)
-        self._store.check(stored)
         self._store.put(stored)
         data = record.data
         previous = transition(record, to, now, failure, start_over=start_over)
@@ -685,7 +684,6 @@ class TransferService:
         """
         self._require_owned(record)
         stored = to_stored(replace(record.data, retry=retry), record.activity.bytes_transferred)
-        self._store.check(stored)
         # The record is changed once the store has the row
         self._store.put(stored)
         record.data.retry = retry
@@ -702,7 +700,6 @@ class TransferService:
             filename_override=data.filename_override if filename is None else filename,
         )
         stored = to_stored(changed, record.activity.bytes_transferred)
-        self._store.check(stored)
         # The record is changed once the store has the row
         self._store.put(stored)
         data.directory_override = changed.directory_override
@@ -744,7 +741,6 @@ class TransferService:
         _finished(trial, local_path)
         transition(trial, TransferState.COMPLETE, now, recovering=recovering)
         stored = to_stored(trial.data, trial.activity.bytes_transferred)
-        self._store.check(stored)
 
         await self._store.write_through(stored)
 

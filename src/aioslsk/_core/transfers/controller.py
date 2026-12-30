@@ -25,7 +25,7 @@ waits for it
 from __future__ import annotations
 
 import asyncio
-from collections import Counter, deque
+from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, replace
 import enum
@@ -209,8 +209,6 @@ class TransferController:
     :param rng: where the jitter of the delays comes from, tests make it a
         constant
     :param max_requests: the requests that are sent at the same time
-    :param max_active: the attempts that run at the same time
-    :param max_per_user: the same, for the attempts with one peer
     """
 
     def __init__(
@@ -229,8 +227,6 @@ class TransferController:
         *,
         rng: random.Random | None = None,
         max_requests: int | None = None,
-        max_active: int | None = None,
-        max_per_user: int | None = None,
     ) -> None:
         self._service: TransferService = service
         self._users: TransferUsers = users
@@ -255,8 +251,6 @@ class TransferController:
             scope,
             clock,
             sender=UploadSender(service, self._rules, peers, uploads.connector, requests, clock),
-            max_active=max_active,
-            max_per_user=max_per_user,
         )
         self.queue: QueueRequester = QueueRequester(peers, requests, scope, max_requests=max_requests)
 
@@ -271,7 +265,7 @@ class TransferController:
         self._online: bool = False
         self._generation: int = 0
         """The session that is up, work queued for another is dropped"""
-        self._fanout: dict[int, tuple[TransferRecord, int, bool]] = {}
+        self._fanout: OrderedDict[int, tuple[TransferRecord, int, bool]] = OrderedDict()
         self._draining: asyncio.Task[None] | None = None
         self._creating_count: int = 0
         self._creating: dict[str, dict[str, int]] = {}
@@ -1096,7 +1090,7 @@ class TransferController:
             logger.debug("%s : ignored transfer request : attempt in progress", record)
 
     def _admit(self, record: TransferRecord, ticket: int, size: int | None, connection: MessageConnection) -> None:
-        if self._stopped or not self.attempts.has_room(record.username):
+        if self._stopped:
             # The peer keeps the file queued for us and offers it again
             self.refuse(connection, ticket, REASON_QUEUED)
             return
@@ -1567,8 +1561,7 @@ class TransferController:
                 if not self._fanout:
                     break
 
-                transfer_id = next(iter(self._fanout))
-                record, generation, clear_delay = self._fanout.pop(transfer_id)
+                _, (record, generation, clear_delay) = self._fanout.popitem(last=False)
                 if generation != self._generation or record.removed or record.state is not TransferState.QUEUED:
                     continue
 

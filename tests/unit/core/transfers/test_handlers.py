@@ -56,7 +56,7 @@ class PeerConnection(FakePeerConnection):
 
 
 class Setup:
-    def __init__(self, clock: ManualClock, scope: TaskScope, **limits: int) -> None:
+    def __init__(self, clock: ManualClock, scope: TaskScope) -> None:
         self.users = FakeUsers()
         self.peers = FakePeers()
         self.service = TransferService(MemoryStore(), lambda event: None, clock, scope, self.users)  # type: ignore[arg-type]
@@ -73,7 +73,6 @@ class Setup:
             users=self.users,
             peers=self.peers,
             requests=self.requests,
-            **limits,
         )
         self.attempts = self.controller.attempts
         self.handlers = TransferHandlers(self.service, self.controller)
@@ -294,25 +293,6 @@ class TestNews:
         assert record.data.retry.attempts == 0
 
 
-class TestAdmission:
-    async def test_an_offer_that_does_not_fit_is_told_we_are_queued(
-        self, s: Setup, clock: ManualClock, scope: TaskScope
-    ):
-        s = Setup(clock, scope, max_per_user=1)
-        first = await s.service.add_download('alice', 'a')
-        second = await s.service.add_download('alice', 'b')
-
-        await s.offer(ticket=1, filename='a')
-        await s.offer(ticket=2, filename='b')
-        await let_the_loop_run()
-
-        assert s.connection.accepted() == [1]
-        assert s.connection.refusals() == [(2, 'Queued')]
-        assert second.state is S.QUEUED
-        s.attempts.cancel(first)
-        await eventually(lambda: len(s.attempts) == 0)
-
-
 class TestAdmissionAtomically:
     async def test_a_scope_that_is_closing_refuses_before_anything_changed(self, s: Setup, scope: TaskScope):
         record = await s.download()
@@ -325,7 +305,6 @@ class TestAdmissionAtomically:
         assert record.activity.step is None
         assert len(s.attempts) == 0
         assert s.attempts.get(record) is None
-        assert s.attempts.has_room('alice')
 
     async def test_a_transfer_that_cannot_connect_gives_the_reservation_back(self, s: Setup):
         record = await s.download()
@@ -342,19 +321,7 @@ class TestAdmissionAtomically:
         assert len(s.attempts) == 0
         assert s.connection.accepted() == []  # the task never ran
 
-    async def test_two_offers_for_the_last_slot_take_it_once(self, s: Setup):
-        s.attempts._max_active = 1
-        first = await s.download()
-        second = await s.service.add_download('bob', FILE)
-
-        await s.offer()
-        await s.send(m.PeerTransferRequest.Request(1, TICKET, FILE, 1000), PeerConnection('bob'))
-
-        assert (first.state, second.state) == (S.CONNECTING, S.QUEUED)
-        assert len(s.attempts) == 1
-
     async def test_two_offers_with_one_ticket_start_one_attempt(self, s: Setup):
-        s.attempts._max_per_user = None
         first = await s.download()
         second = await s.service.add_download('alice', 'other')
 

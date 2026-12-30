@@ -228,14 +228,11 @@ class TransferStore:
 
         return [_insert(connection, values) for values in new.rows]
 
-    @staticmethod
-    def check(transfer: StoredTransfer) -> None:
-        """Raise ``ValueError`` if :meth:`put` would refuse the row"""
-        _check(transfer)
-
     def put(self, transfer: StoredTransfer) -> None:
         """Queue the row of a transfer, which replaces a plain change that is
         still queued for it
+
+        :raise ValueError: a number is too large, nothing is queued
         """
         _check(transfer)
         self._add(_Change(transfer.id, transfer), merge=True)

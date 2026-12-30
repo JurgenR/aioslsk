@@ -721,7 +721,6 @@ class TestEndsOnce:
         assert len(world.ended) == 1
         assert world.outcome.kind is OutcomeKind.CANCELLED
         assert len(world.registry) == 0
-        assert world.registry.has_room('alice')
         assert world.peer.sent == []  # the task never ran
 
     async def test_the_slot_is_free_only_after_the_connection_is_closed(self, world: World):
@@ -815,7 +814,6 @@ class TestEndsOnce:
         assert len(world.ended) == 1
         assert world.outcome.kind is OutcomeKind.CANCELLED
         assert len(world.registry) == 0
-        assert world.registry.has_room('alice')
         assert world.registry.get(record) is None
 
     async def test_a_new_attempt_can_start_after_a_cancelled_clean_up(self, world: World):
@@ -910,32 +908,3 @@ class TestAcceptorCancelled:
             await eventually(lambda: world.ended)
 
         assert world.outcome.kind is OutcomeKind.COMPLETED
-
-
-class TestAdmission:
-    def make(self, world: World, **limits: int) -> AttemptRunner:
-        return AttemptRunner(world.service, world.storage, world.hooks, world.scope, world.clock, **limits)
-
-    async def test_there_is_room_without_limits(self, world: World):
-        assert world.registry.has_room('alice')
-
-    async def test_the_active_limit_counts_every_user(self, world: World):
-        registry = self.make(world, max_active=1)
-        alice = await world.download('alice')
-        assert start_download(registry, world.service, alice, 1, 10, world.peer) is not None  # type: ignore[arg-type]
-
-        assert not registry.has_room('bob')
-        registry.cancel(alice)
-        await eventually(lambda: len(registry) == 0)
-        assert registry.has_room('bob')
-
-    async def test_the_per_user_limit_counts_one_user(self, world: World):
-        registry = self.make(world, max_per_user=1)
-        first = await world.service.add_download('alice', 'a')
-        assert start_download(registry, world.service, first, 1, 10, world.peer) is not None  # type: ignore[arg-type]
-
-        assert not registry.has_room('alice')
-        assert registry.has_room('bob')
-        registry.cancel(first)
-        await eventually(lambda: len(registry) == 0)
-        assert registry.has_room('alice')

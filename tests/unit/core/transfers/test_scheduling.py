@@ -1264,7 +1264,6 @@ class TestAdmissionThatFails:
         assert record.state is S.QUEUED
         assert len(h.controller.attempts) == 0
         assert len(h.events) == events
-        assert h.controller.attempts.has_room('alice')
 
     async def test_a_failure_after_the_state_changed_queues_the_transfer_again(self, h: Harness, monkeypatch):
         h.users.statuses['alice'] = UserStatus.ONLINE

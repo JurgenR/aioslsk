@@ -10,6 +10,7 @@ request that has to wait is only remembered
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 import logging
@@ -70,7 +71,7 @@ class QueueRequester:
         """
         self._obsolete: set[int] = set()
         """Tokens of the running requests that nobody wants to hear about"""
-        self._deferred: dict[int, _Request] = {}
+        self._deferred: OrderedDict[int, _Request] = OrderedDict()
         """Requests that wait for a place to send, in the order they came"""
 
     def __len__(self) -> int:
@@ -153,8 +154,8 @@ class QueueRequester:
 
     def _pump(self) -> None:
         while self._deferred and (self._max is None or len(self._sending) < self._max):
-            token = next(iter(self._deferred))
-            self._start(self._deferred.pop(token))
+            _, request = self._deferred.popitem(last=False)
+            self._start(request)
 
     async def request_place_in_queue(self, record: TransferRecord) -> int:
         """Ask the peer for the place of the transfer in its queue
