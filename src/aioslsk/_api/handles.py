@@ -50,15 +50,8 @@ class TransferOperations(Protocol):
     def stats(self) -> TransferStats: ...
 
 
-class TransferComponent(Protocol):
-    """What the handles and ``client.transfers`` need of the transfers of
-    the core
-    """
-
-    @property
-    def service(self) -> TransferService: ...
-    @property
-    def runtime(self) -> TransferOperations: ...
+class DownloadPlacement(Protocol):
+    """What the API needs to queue downloads and to change where they go"""
 
     async def download(
         self,
@@ -69,7 +62,6 @@ class TransferComponent(Protocol):
         filename: str | None = None,
         paused: bool = False,
     ) -> TransferRecord: ...
-    def open_reader(self, record: TransferRecord) -> StoredData: ...
     def check_directory(self, directory: StrPath | None) -> str | None: ...
     async def download_files(
         self,
@@ -83,6 +75,20 @@ class TransferComponent(Protocol):
     async def set_destination(
         self, record: TransferRecord, *, directory: StrPath | None = None, filename: str | None = None
     ) -> None: ...
+
+
+class TransferComponent(Protocol):
+    """What the handles and ``client.transfers`` need of the transfers of
+    the core
+    """
+
+    @property
+    def service(self) -> TransferService: ...
+    @property
+    def runtime(self) -> TransferOperations: ...
+    @property
+    def placement(self) -> DownloadPlacement: ...
+    def open_reader(self, record: TransferRecord) -> StoredData: ...
 
 
 class _Source(Protocol):
@@ -235,7 +241,8 @@ class Transfer:
         """
         transfers = self._transfers(running=True)
         await self._do(
-            transfers, lambda record: transfers.set_destination(record, directory=directory, filename=filename)
+            transfers,
+            lambda record: transfers.placement.set_destination(record, directory=directory, filename=filename),
         )
 
     async def abort(self) -> None:

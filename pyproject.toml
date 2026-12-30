@@ -94,7 +94,7 @@ layers = [
     "workflow",
     "attempts | progress",
     "service",
-    "record | retry | schedule",
+    "reasons | record | retry | schedule",
 ]
 
 [[tool.importlinter.contracts]]

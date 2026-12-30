@@ -23,14 +23,14 @@ from ...._model.transfers import FailureInfo, QueueInfo, RetryInfo
 from ...._transport.connection import MessageConnection
 from ...._transport.requests import RequestRegistry
 from ...._util.clock import epoch_to_datetime
-from ....protocol import messages as m
-from ...ask import PeerSender, send_if_connected
-from ..attempts import REASON_CANCELLED, REASON_COMPLETE, REASON_QUEUED, AttemptOutcome, OutcomeKind, TransferAttempt
+from ...ask import PeerSender
+from ..attempts import AttemptOutcome, OutcomeKind, TransferAttempt
+from ..reasons import REASON_CANCELLED, REASON_COMPLETE, REASON_QUEUED, failure_for_reason, is_temporary
 from ..record import ACTIVE, FINISHED, InvalidTransition, Phase, Requested, TransferRecord, Waiting
-from ..retry import RETRIED, GivingUp, backoff_delay, decide_failure, failure_for_reason, is_temporary, sample_jitter
+from ..retry import RETRIED, GivingUp, backoff_delay, decide_failure, sample_jitter
 from ..schedule import Next
 from ..service import KEEP, StaleTransferError
-from ..workflow import Workflow, WorkflowHost
+from ..workflow import Workflow, WorkflowHost, refuse
 from .destination import DestinationPlanner
 from .finisher import StorageFinisher
 from .peer_waits import PeerWaits
@@ -223,7 +223,7 @@ class Downloads(Workflow):
         """
         self.reached(record.username)
         if record.state in REFUSALS:
-            self.refuse(connection, ticket, REFUSALS[record.state])
+            refuse(connection, ticket, REFUSALS[record.state])
             return
 
         if record.state is TransferState.QUEUED:
@@ -236,7 +236,7 @@ class Downloads(Workflow):
             return  # a resend, or the end of an attempt that is about to be told
 
         if record.step is AttemptStep.TRANSFERRING:
-            self.refuse(connection, ticket, REASON_QUEUED)
+            refuse(connection, ticket, REASON_QUEUED)
 
         else:
             logger.debug("%s : ignored transfer request : attempt in progress", record)
@@ -244,12 +244,12 @@ class Downloads(Workflow):
     def _admit(self, record: TransferRecord, ticket: int, size: int | None, connection: MessageConnection) -> None:
         if self._host.stopped:
             # The peer keeps the file queued for us and offers it again
-            self.refuse(connection, ticket, REASON_QUEUED)
+            refuse(connection, ticket, REASON_QUEUED)
             return
 
         if size is None:
             logger.debug("%s : refused transfer request : no file size", record)
-            self.refuse(connection, ticket, REASON_CANCELLED)
+            refuse(connection, ticket, REASON_CANCELLED)
             return
 
         attempt = self.attempts.reserve(record, ticket, size, connection)
@@ -259,15 +259,7 @@ class Downloads(Workflow):
 
         reason = self._launch(attempt)
         if reason is not None:
-            self.refuse(connection, ticket, reason)
-
-    def refuse(self, connection: MessageConnection, ticket: int, reason: str) -> None:
-        """Tell the peer that its offer is not taken"""
-        send_if_connected(
-            connection,
-            m.PeerTransferReply.Request(ticket=ticket, allowed=False, reason=reason),
-            what=f"refusal of ticket {ticket}",
-        )
+            refuse(connection, ticket, reason)
 
     def peer_refused(self, record: TransferRecord, reason: str) -> None:
         """The peer could not queue the file or stopped sending it, with

@@ -15,11 +15,12 @@ from ..._transport.router import Router
 from ..._util.text import on_one_line
 from ...protocol import messages as m
 from ..ask import send_if_connected
-from .attempts import REASON_CANCELLED, REASON_QUEUED
 from .downloads.workflow import Downloads
+from .reasons import REASON_CANCELLED, REASON_QUEUED
 from .record import TransferRecord
 from .service import TransferService
 from .uploads.workflow import UploadAnswer, Uploads
+from .workflow import refuse
 
 __all__ = ['TransferHandlers']
 
@@ -61,13 +62,13 @@ class TransferHandlers:
                     _log_refusal(connection, message.filename, answer)
                     reason = answer.value
 
-                self._downloads.refuse(connection, message.ticket, reason)
+                refuse(connection, message.ticket, reason)
 
             return
 
         record = self._service.find(username, message.filename, TransferDirection.DOWNLOAD)
         if record is None:
-            self._downloads.refuse(connection, message.ticket, REASON_CANCELLED)
+            refuse(connection, message.ticket, REASON_CANCELLED)
             return
 
         self._downloads.peer_offered(record, message.ticket, message.filesize, connection)

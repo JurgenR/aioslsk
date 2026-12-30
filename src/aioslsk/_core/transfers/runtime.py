@@ -409,13 +409,7 @@ class TransferRuntime:
 
     def _removed(self, record: TransferRecord) -> None:
         self.attempts.cancel(record)
-        if record.direction is TransferDirection.DOWNLOAD:
-            self.downloads.forget(record)
-
-        else:
-            self.uploads.cancel_timer(record.phase)
-            self.uploads.queue.forget(record)
-
+        self.workflow(record).forget(record)
         self._progress.forget(record)
         self._wake(record.id, StaleTransferError(f"transfer {record.id} was removed"))
 

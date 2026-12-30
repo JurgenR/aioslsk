@@ -143,7 +143,9 @@ class Transfers:
         :raise ClientStoppedError: the client is stopped
         """
         transfers, store_id = self._current()
-        record = await transfers.download(username, remote_path, directory=directory, filename=filename, paused=paused)
+        record = await transfers.placement.download(
+            username, remote_path, directory=directory, filename=filename, paused=paused
+        )
         return self._handle(record, store_id)
 
     async def download_directory(
@@ -216,7 +218,7 @@ class Transfers:
             _check_shares(shares, username)
 
         transfers, store_id = self._current()
-        transfers.check_directory(directory)
+        transfers.placement.check_directory(directory)
         found = _FoundFiles()
         if shares is not None:
             await shares._opened.read_directory(remote_directory, recursive, found.add)
@@ -233,7 +235,7 @@ class Transfers:
             queued.extend(self._handle(record, store_id) for record in records)
 
         try:
-            await transfers.download_files(username, tuple(found.paths), depth, add, directory=directory)
+            await transfers.placement.download_files(username, tuple(found.paths), depth, add, directory=directory)
 
         except asyncio.CancelledError as exc:
             vars(exc)['queued'] = tuple(queued)

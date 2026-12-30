@@ -17,15 +17,19 @@ from ..._model.config import TransferConfig
 from ..._model.enums import AttemptStep, QueueLocation, QueueWait, TransferState, UserStatus
 from ..._model.transfers import FailureInfo, QueueInfo, RetryInfo
 from ..._model.users import UserSnapshot
+from ..._transport.connection import MessageConnection
 from ..._util.clock import Clock
 from ..._util.config_view import ConfigView
 from ..._util.tasks import ScopeClosedError, TaskScope
-from .attempts import REASON_CANCELLED, REASON_QUEUED, AttemptOutcome, AttemptRunner, TransferAttempt
+from ...protocol import messages as m
+from ..ask import send_if_connected
+from .attempts import AttemptOutcome, AttemptRunner, TransferAttempt
+from .reasons import REASON_CANCELLED, REASON_QUEUED
 from .record import Phase, Requested, TransferRecord, Waiting
 from .schedule import Schedule, SchedulingFacts, decide
 from .service import KEEP, Keep, TransferService
 
-__all__ = ['BATCH_SIZE', 'UserLookup', 'Workflow', 'WorkflowHost']
+__all__ = ['BATCH_SIZE', 'UserLookup', 'Workflow', 'WorkflowHost', 'refuse']
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +122,12 @@ class Workflow(ABC):
     def _changed(self, record: TransferRecord, old: Phase, previous: TransferState | None) -> None:
         """The transfer changed: end what ran for the phase that it left,
         schedule it when it is queued, and publish the change
+        """
+
+    @abstractmethod
+    def forget(self, record: TransferRecord) -> None:
+        """The transfer is removed: end what runs for it and drop what is
+        remembered of it
         """
 
     @abstractmethod
@@ -267,3 +277,12 @@ class Workflow(ABC):
 
         except Exception:
             logger.exception("%s : failed to requeue", record)
+
+
+def refuse(connection: MessageConnection, ticket: int, reason: str) -> None:
+    """Tell the peer that its request to transfer a file is not taken"""
+    send_if_connected(
+        connection,
+        m.PeerTransferReply.Request(ticket=ticket, allowed=False, reason=reason),
+        what=f"refusal of ticket {ticket}",
+    )

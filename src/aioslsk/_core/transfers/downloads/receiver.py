@@ -14,7 +14,8 @@ from ...._transport.errors import ConnectionLost
 from ...._util.clock import Clock
 from ...._util.tasks import run_to_completion
 from ....protocol import messages as m
-from ..attempts import REASON_CANCELLED, REASON_COMPLETE, AttemptOutcome, AttemptRunner, TransferAttempt
+from ..attempts import AttemptOutcome, AttemptRunner, TransferAttempt
+from ..reasons import REASON_CANCELLED, REASON_COMPLETE
 from ..record import TransferRecord
 from ..service import TransferService
 
@@ -64,16 +65,16 @@ class DownloadReceiver:
             self._service.set_size(record, size)
 
         except ValueError as exc:
-            await self._refuse(attempt, REASON_CANCELLED)
+            await _refuse(attempt, REASON_CANCELLED)
             return AttemptOutcome.failed(TransferFailure.REMOTE_REJECTED, str(exc))
 
         try:
             if await self._hooks.complete_existing(attempt):
-                await self._refuse(attempt, REASON_COMPLETE)
+                await _refuse(attempt, REASON_COMPLETE)
                 return AttemptOutcome.completed()
 
         except OSError as exc:
-            await self._refuse(attempt, REASON_CANCELLED)
+            await _refuse(attempt, REASON_CANCELLED)
             return _local_failure(exc, progressed=False)
 
         # Reply: the peer opens the connection when it has this
@@ -90,16 +91,6 @@ class DownloadReceiver:
             )
 
         return await self._receive(attempt, runner, file)
-
-    async def _refuse(self, attempt: TransferAttempt, reason: str) -> None:
-        assert attempt.peer_connection is not None
-        try:
-            await attempt.peer_connection.send(
-                m.PeerTransferReply.Request(ticket=attempt.ticket, allowed=False, reason=reason)
-            )
-
-        except (ConnectionLost, PeerError):
-            logger.debug("%s : failed to send refusal (ticket=%d)", attempt.transfer, attempt.ticket)
 
     async def _await_connection(self, attempt: TransferAttempt, runner: AttemptRunner) -> FileConnection | None:
         if not attempt.file_connection.done():
@@ -231,6 +222,17 @@ class DownloadReceiver:
             writer = await self._storage.open_partial(self._service.snapshot(record), size, resume=False)
 
         return writer
+
+
+async def _refuse(attempt: TransferAttempt, reason: str) -> None:
+    assert attempt.peer_connection is not None
+    try:
+        await attempt.peer_connection.send(
+            m.PeerTransferReply.Request(ticket=attempt.ticket, allowed=False, reason=reason)
+        )
+
+    except (ConnectionLost, PeerError):
+        logger.debug("%s : failed to send refusal (ticket=%d)", attempt.transfer, attempt.ticket)
 
 
 async def _close(record: TransferRecord, writer: PartialWriter) -> OSError | None:

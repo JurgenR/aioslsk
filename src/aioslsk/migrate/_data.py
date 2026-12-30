@@ -31,7 +31,7 @@ from .._core.shares.metadata import EXTRACTOR_VERSION, encode_attributes
 from .._core.shares.scanner import ScanTarget, scan_target
 from .._core.shares.walk import mount_of, walk
 from .._core.storage.filesystem import partial_name
-from .._core.transfers.retry import failure_for_reason
+from .._core.transfers.reasons import failure_for_reason
 from .._model.config import Config, incomplete_directory
 from .._model.enums import TransferDirection, TransferFailure, TransferState
 from .._model.errors import ShareError, StoreError

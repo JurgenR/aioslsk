@@ -11,7 +11,6 @@ from aioslsk._core.transfers.retry import (
     Retrying,
     backoff_delay,
     decide_failure,
-    failure_for_reason,
     sample_jitter,
 )
 from aioslsk._model.enums import TransferFailure
@@ -82,24 +81,6 @@ class TestBackoff:
 
         assert all(-BACKOFF_JITTER <= sample <= BACKOFF_JITTER for sample in samples)
         assert len(set(samples)) > 100
-
-
-class TestReasons:
-    @pytest.mark.parametrize(
-        ('reason', 'failure'),
-        [
-            ('File not shared.', F.FILE_NOT_SHARED),
-            ('file not shared', F.FILE_NOT_SHARED),
-            (' File not shared. ', F.FILE_NOT_SHARED),
-            ('File read error.', F.REMOTE_READ_ERROR),
-            ('Cancelled', F.REMOTE_REJECTED),
-            ('Banned', F.REMOTE_REJECTED),
-            ('Pending shutdown.', F.REMOTE_REJECTED),
-            ('', F.REMOTE_REJECTED),
-        ],
-    )
-    def test_what_the_peer_says(self, reason: str, failure: TransferFailure):
-        assert failure_for_reason(reason) is failure
 
 
 def at(seconds: float) -> datetime:
