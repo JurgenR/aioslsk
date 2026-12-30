@@ -540,23 +540,20 @@ class TransferService:
         """
         self._require_owned(record)
         now = self._clock.time()
-        # The change is made to a copy first and stored: whatever refuses it,
-        # the table, the store or its queue, leaves the record, the store and
-        # the events as they were. What follows cannot fail for the record
-        trial = TransferRecord(copy.copy(record.data), copy.copy(record.activity), record.lock)
-        transition(trial, to, now, failure, start_over=start_over)
+        # The change is made to a copy, which the record takes over once the
+        # store has it: whatever refuses it, the table, the store or its queue,
+        # leaves the record, the store and the events as they were
+        changed = TransferRecord(copy.copy(record.data), copy.copy(record.activity), record.lock)
+        previous = transition(changed, to, now, failure, start_over=start_over)
         if retry is not KEEP:
-            trial.data.retry = retry
-
-        stored = to_stored(trial.data, trial.activity.bytes_transferred)
-        self._store.put(stored)
-        data = record.data
-        previous = transition(record, to, now, failure, start_over=start_over)
-        if retry is not KEEP:
-            data.retry = retry
+            changed.data.retry = retry
 
         if step is not KEEP:
-            record.activity.step = step
+            changed.activity.step = step
+
+        self._store.put(to_stored(changed.data, changed.activity.bytes_transferred))
+        record.data = changed.data
+        record.activity = changed.activity
 
         _log_change(record, previous)
         self._sync_following(record)

@@ -393,6 +393,7 @@ class TestMove:
         self, harness: Harness, store: TransferStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         record = await harness.service.add_download('alice', FILE)
+        data, activity, snapshot = record.data, record.activity, harness.service.snapshot(record)
         events = len(harness.events)
 
         def refuse(row: StoredTransfer) -> None:
@@ -403,8 +404,9 @@ class TestMove:
         with pytest.raises(StoreError):
             harness.service.move(record, S.CONNECTING)
 
-        assert record.state is S.QUEUED
-        assert record.data.started_at is None
+        assert record.data is data
+        assert record.activity is activity
+        assert harness.service.snapshot(record) == snapshot
         assert len(harness.events) == events
 
     async def test_a_submission_that_is_refused_leaves_nothing_in_the_store(

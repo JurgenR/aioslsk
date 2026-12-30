@@ -110,20 +110,23 @@ class TransferData:
 
 @dataclass(slots=True, eq=False)
 class TransferActivity:
-    """What a snapshot shows of the try in progress, none of it is stored"""
+    """What a snapshot shows of the try in progress
+
+    Only ``bytes_transferred`` is stored, with every change of the state
+    """
 
     step: AttemptStep | None = None
     """The step of the try in progress, ``None`` while there is none"""
     speed: float = 0.0
     bytes_transferred: int = 0
-    """What is known to be received. Of an unfinished transfer it is unknown
-    after a start until the storage confirms it
+    """What is known to be received. After a start it is what was stored last,
+    until the storage tells what there is
     """
     queue: QueueInfo | None = None
     generation: int = 0
     """Goes up when what was received so far is given up, or is replaced"""
     counted: bool = False
-    """What was received is known, and not only assumed to be nothing"""
+    """The storage told what was received in this run of the client"""
     version: object = None
     """Of the finished file, as the storage tells it"""
 
@@ -134,7 +137,8 @@ class TransferRecord:
 
     The record is what the service indexes and what a handle looks up. It is
     not a copy: whoever holds one sees the transfer change, and ``removed``
-    tells that it is not the service's any more
+    tells that it is not the service's any more. Its data and activity are
+    replaced when the state changes, so nobody keeps those
     """
 
     data: TransferData
