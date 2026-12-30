@@ -89,7 +89,7 @@ from .retry import (
     is_temporary,
     sample_jitter,
 )
-from .schedule import Next, SchedulingFacts, decide
+from .schedule import Next, Schedule, SchedulingFacts, decide
 from .service import KEEP, Keep, StaleTransferError, TransferService
 from .upload_queue import UploadQueue
 from .upload_rules import SharedFiles, UploadRules
@@ -1604,24 +1604,8 @@ class TransferController:
             )
             return
 
+        decision = self._decide(record)
         run = self._run(record)
-        is_upload = record.direction is TransferDirection.UPLOAD
-        status = self._users.status(record.username)
-        if status is None and (
-            record.username in self._asked if is_upload else self._is_status_overdue(record.username)
-        ):
-            status = UserStatus.ONLINE
-
-        next_at = record.data.retry.next_attempt_at
-        decision = decide(
-            SchedulingFacts(
-                session=self._online,
-                requested=run.phase is not _Phase.NONE,
-                status=status,
-                retry_at=None if next_at is None else next_at.timestamp(),
-                now=self._clock.time(),
-            )
-        )
         if decision.next is Next.WAIT_FOR_PEER:
             self._stop_timer(run)
             self._waiting_for(record, QueueWait.PEER_ONLINE)
@@ -1632,10 +1616,32 @@ class TransferController:
 
         elif decision.next is Next.ASK:
             self._stop_timer(run)
-            if is_upload:
+            if record.direction is TransferDirection.UPLOAD:
                 self._waiting_for(record, QueueWait.SLOT)
             else:
                 self._ask(record, run)
+
+    def _decide(self, record: TransferRecord) -> Schedule:
+        """What a queued transfer can do now, without changing anything"""
+        run = self._runtime.get(record.id)
+        status = self._users.status(record.username)
+        if status is None and (
+            record.username in self._asked
+            if record.direction is TransferDirection.UPLOAD
+            else self._is_status_overdue(record.username)
+        ):
+            status = UserStatus.ONLINE
+
+        next_at = record.data.retry.next_attempt_at
+        return decide(
+            SchedulingFacts(
+                session=self._online,
+                requested=run is not None and run.phase is not _Phase.NONE,
+                status=status,
+                retry_at=None if next_at is None else next_at.timestamp(),
+                now=self._clock.time(),
+            )
+        )
 
     def _is_status_overdue(self, username: str) -> bool:
         since = self._unknown.get(username)
@@ -1803,15 +1809,10 @@ class TransferController:
 
             status = self._users.status(record.username)
             if status is None:
+                # A user is waited for from the first round that needs the status
                 self._unknown.setdefault(record.username, self._clock.monotonic())
-                if not self._is_status_overdue(record.username):
-                    continue
 
-            if status is UserStatus.OFFLINE:
-                continue
-
-            next_at = record.data.retry.next_attempt_at
-            if next_at is not None and next_at.timestamp() > self._clock.time():
+            if self._decide(record).next is not Next.ASK:
                 continue
 
             if status is None:

@@ -852,6 +852,53 @@ class TestSweep:
         assert "no trigger" not in caplog.text
         assert h.peers.sent == []
 
+    async def test_it_leaves_a_timer_alone_when_the_time_of_the_system_jumps(
+        self, h: Harness, caplog: pytest.LogCaptureFixture
+    ):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        h.peers.error = lost()
+        h.policy = RetryPolicy(initial_backoff=timedelta(seconds=300), max_backoff=timedelta(seconds=300))
+        record = await h.download()
+        await h.settle()
+        timer = h.controller._runtime[record.id].timer
+        assert timer is not None
+
+        h.clock._start_time += 3600
+        await h.clock.advance(SWEEP_INTERVAL * 2)
+
+        assert h.controller._runtime[record.id].timer is timer
+        assert "no trigger" not in caplog.text
+
+    async def test_a_status_that_does_not_come_is_not_a_missing_trigger(
+        self, h: Harness, caplog: pytest.LogCaptureFixture
+    ):
+        await h.download()
+
+        await h.clock.advance(STATUS_TIMEOUT + SWEEP_INTERVAL)
+        await h.settle()
+
+        assert h.peers.asked() == 1
+        assert "no trigger" not in caplog.text
+
+    async def test_the_status_is_not_waited_for_while_a_request_is_out(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        await h.download(filename='a')
+        await h.settle()
+        del h.users.statuses['alice']
+
+        await h.clock.advance(STATUS_TIMEOUT + SWEEP_INTERVAL * 2)
+        await h.settle()
+        assert h.peers.asked() == 1
+
+        # The wait for the status starts with a download that needs it
+        await h.download(filename='b')
+        await h.settle()
+        assert h.peers.asked() == 1
+
+        await h.clock.advance(STATUS_TIMEOUT + SWEEP_INTERVAL)
+        await h.settle()
+        assert h.peers.asked() == 2
+
     async def test_it_stops_with_the_session(self, h: Harness):
         h.controller.session_ended()
 
