@@ -352,7 +352,7 @@ When there is a reason that the file is not requested yet, ``snapshot().queue.wa
 
 .. list-table::
    :header-rows: 1
-   :widths: 20 40 40
+   :widths: 28 36 36
 
    * - ``waiting_for``
      - Reason
@@ -363,7 +363,7 @@ When there is a reason that the file is not requested yet, ``snapshot().queue.wa
    * - ``RETRY``
      - Connecting to the other user failed, or the connection was lost during the download
      - Requests the file again at ``snapshot().retry.next_attempt_at``
-   * - ``REFUSED``
+   * - ``TEMPORARILY_REFUSED``
      - The other user does not allow more files to be remotely queued for now
      - Requests the file again when the other downloads from this user are complete, or after about
        10 minutes
@@ -374,7 +374,7 @@ All of this is automatic. A download that was interrupted continues with what it
 tries, unless you set one with :class:`~aioslsk.config.RetryPolicy`. After the last try the download
 is ``FAILED``
 
-**REFUSED**: ``snapshot().queue.remote_reason`` is the reason that the other user gave:
+**TEMPORARILY_REFUSED**: ``snapshot().queue.remote_reason`` is the reason that the other user gave:
 
 * ``Too many files``: you have the maximum number of files remotely queued
 * ``Too many megabytes``: the files that you have remotely queued are too large in total

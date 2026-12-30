@@ -676,7 +676,7 @@ class TestRefusedForNow:
 
         assert record.state is S.QUEUED
         assert record.activity.queue == QueueInfo(
-            QueueLocation.LOCAL, waiting_for=QueueWait.REFUSED, remote_reason=reason
+            QueueLocation.LOCAL, waiting_for=QueueWait.TEMPORARILY_REFUSED, remote_reason=reason
         )
         assert record.data.retry.attempts == 0
         assert record.data.failure is None
@@ -690,7 +690,7 @@ class TestRefusedForNow:
         assert h.peers.asked() == MIN_BATCH
         assert records[0].activity.queue == QueueInfo(QueueLocation.REMOTE)
         last = records[-1].activity.queue
-        assert last is not None and last.waiting_for is QueueWait.REFUSED
+        assert last is not None and last.waiting_for is QueueWait.TEMPORARILY_REFUSED
 
     async def test_the_last_accepted_download_that_completes_asks_again(self, h: Harness):
         h.users.statuses['alice'] = UserStatus.ONLINE
@@ -763,7 +763,7 @@ class TestRefusedForNow:
         event = h.events[-1]
         assert isinstance(event, TransferStateChanged)
         assert event.snapshot.queue is not None
-        assert event.snapshot.queue.waiting_for is QueueWait.REFUSED
+        assert event.snapshot.queue.waiting_for is QueueWait.TEMPORARILY_REFUSED
         assert event.snapshot.queue.remote_reason == 'Pending shutdown.'
 
     async def test_pausing_it_leaves_no_timer(self, h: Harness):

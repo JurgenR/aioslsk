@@ -263,7 +263,7 @@ class QueueWait(enum.StrEnum):
     SLOT = 'slot'
     PEER_ONLINE = 'peer_online'
     RETRY = 'retry'
-    REFUSED = 'refused'
+    TEMPORARILY_REFUSED = 'temporarily_refused'
     """The user does not want it in the queue for now, because there is too
     much in it already or because their client is closing. It is asked for
     again by itself

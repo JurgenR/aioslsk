@@ -1602,7 +1602,7 @@ class TransferController:
         refusal = self._waits.refusal(record)
         if refusal is not None:
             self._service.set_queue(
-                record, QueueInfo(QueueLocation.LOCAL, waiting_for=QueueWait.REFUSED, remote_reason=refusal)
+                record, QueueInfo(QueueLocation.LOCAL, waiting_for=QueueWait.TEMPORARILY_REFUSED, remote_reason=refusal)
             )
             return
 
