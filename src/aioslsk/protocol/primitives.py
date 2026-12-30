@@ -69,7 +69,7 @@ from .errors import (
 logger = logging.getLogger(__name__)
 
 
-DEFAULT_MAX_DECOMPRESSED_SIZE: int = 512 * 1024 * 1024
+DEFAULT_MAX_DECOMPRESSED_SIZE: int = 1024 * 1024 * 1024
 """Default limit on the size of an inflated payload"""
 
 _UNPARSED_LOG_BYTES: int = 64

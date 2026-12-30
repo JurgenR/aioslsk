@@ -115,11 +115,11 @@ PAUSABLE: frozenset[TransferState] = frozenset(
     {TransferState.QUEUED, TransferState.CONNECTING, TransferState.TRANSFERRING}
 )
 
-MAX_QUEUED_UPLOADS: int = 10_000
+MAX_QUEUED_UPLOADS: int = 1_000
 """Files that one user can have waiting whatever the settings say, each of them
 is a row in the database
 """
-MAX_ALL_QUEUED_UPLOADS: int = 100_000
+MAX_ALL_QUEUED_UPLOADS: int = 50_000
 """The same for all users together, whoever they say they are"""
 MAX_SPEEDS: int = 50
 """Uploads that the average speed is taken of, the last ones"""

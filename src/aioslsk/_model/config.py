@@ -257,7 +257,8 @@ class TransferConfig:
     :param upload_slots: files that are sent at the same time, each to another
         user. ``0`` sends nothing
     :param max_queued_files_per_user: files that one user can have waiting to
-        be sent, ``None`` for no limit. More are refused
+        be sent, more are refused. It is never more than 1000, also when this
+        is ``None`` or higher
     :param max_queued_bytes_per_user: the same, for the size of the files
         together
     """

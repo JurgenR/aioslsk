@@ -274,9 +274,9 @@ class TestZipBombs:
             decompress_limited(zlib.compress(b'x'), 0)
 
     def test_default_limit_fits_a_very_large_listing(self):
-        """The 512 MiB limit has to hold a 1.4M-file shares reply"""
+        """The limit is the one of version 1, a list of 1.4M files is 124 MiB"""
         limits = ProtocolLimits()
-        assert limits.max_decompressed >= 512 * MIB
+        assert limits.max_decompressed == 1024 * MIB
 
 
 class TestStrings:

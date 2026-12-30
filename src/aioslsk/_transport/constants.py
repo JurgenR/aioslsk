@@ -20,7 +20,7 @@ PEER_CONNECT_TIMEOUT: float = 10
 PEER_INDIRECT_CONNECT_TIMEOUT: float = 60
 PEER_LATE_CONNECT_TIMEOUT: float = 10
 """Time the other attempt of a race gets once the first one has succeeded"""
-PEER_INIT_TIMEOUT: float = 10
+PEER_INIT_TIMEOUT: float = 5
 """Time an incoming connection has to send its first message"""
 PEER_UNUSED_TIMEOUT: float = 10
 """Time after which a peer connection is closed on which nothing was sent or
@@ -53,7 +53,7 @@ MAX_HANDSHAKES: int = 64
 """Incoming connections that may be waiting for their first message at once"""
 MAX_CONNECT_REQUESTS: int = 1024
 """Connections the server may ask us to make at once, more are refused"""
-MAX_PEER_CONNECTIONS: int = 4
+MAX_PEER_CONNECTIONS: int = 8
 """Open connections of type ``P`` to one user, more are closed"""
 
 DECODE_BUDGET: int = 2
@@ -80,9 +80,9 @@ UPNP_MIN_CHECK_INTERVAL: float = 30
 UPNP_SEARCH_TIMEOUT: int = 10
 UPNP_MAPPING_SERVICES: tuple[str, ...] = ('WANIPC', 'WANPPP')
 
-FRAME_MEMORY: int = 256 * 1024 * 1024
+FRAME_MEMORY: int = 512 * 1024 * 1024
 """Bytes of frames, in all connections together, that may wait to be decoded"""
-MAX_POOL_CONNECTIONS: int = 1024
+MAX_POOL_CONNECTIONS: int = 2048
 """Open connections of type ``P`` in total, more are closed"""
 FRAME_READ_CHUNK: int = 256 * 1024
 """Most bytes read at a time from a body that is taken in pieces"""
