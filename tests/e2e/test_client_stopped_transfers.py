@@ -119,6 +119,21 @@ async def test_an_upload_that_we_stop(
     await sending.is_complete()
 
 
+async def test_an_upload_that_we_remove(send: Callable[[], Awaitable[Sending]]):
+    """The user does not ask again by themselves, and can do so"""
+    sending = await send()
+
+    await sending.upload.remove()
+
+    snapshot = await finished(sending.download.wait())
+    assert snapshot.state is S.FAILED  # type: ignore[attr-defined]
+    assert snapshot.failure.remote_reason == 'Cancelled'  # type: ignore[attr-defined]
+    assert sending.alice.transfers.list() == []
+
+    await sending.download.resume()
+    await sending.is_complete()
+
+
 async def test_a_user_who_is_blocked_and_unblocked(send: Callable[[], Awaitable[Sending]]):
     sending = await send()
 

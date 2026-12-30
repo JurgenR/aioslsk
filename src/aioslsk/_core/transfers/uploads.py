@@ -10,6 +10,7 @@ is no way to know that it is a part of the file as it is now
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import BinaryIO, Protocol
 
@@ -25,7 +26,7 @@ from ..._util.clock import Clock
 from ..._util.tasks import run_to_completion, run_uninterruptible
 from ...protocol import messages as m
 from ..shares.source import NotSharedError
-from .attempts import REASON_QUEUED, AttemptOutcome, TransferAttempt
+from .attempts import REASON_QUEUED, REASON_READ_ERROR, AttemptOutcome, TransferAttempt
 from .requester import PeerSender
 from .retry import failure_for_reason
 from .service import TransferService
@@ -33,12 +34,18 @@ from .upload_rules import UploadRules
 
 __all__ = ['FileConnector', 'UploadSender']
 
+logger = logging.getLogger(__name__)
+
 OFFER: int = 1
 """``direction`` of a ``PeerTransferRequest``: we send the file"""
 REPLY_TIMEOUT: float = 30.0
 """Seconds that the user has to answer that the file can come"""
 CLOSE_TIMEOUT: float = 30.0
 """Seconds that the user has to close the connection when the file is sent"""
+NOTICE_TIMEOUT: float = 5.0
+"""Seconds to tell the user that the file cannot be read, before the connection
+that carries it is closed
+"""
 
 
 class FileConnector(Protocol):
@@ -237,9 +244,31 @@ class UploadSender:
             return AttemptOutcome.failed(TransferFailure.INTERRUPTED, str(exc), progressed=attempt.moved > 0)
 
         except OSError as exc:
-            return AttemptOutcome.failed(TransferFailure.LOCAL_IO_ERROR, str(exc), progressed=attempt.moved > 0)
+            # Before the connection is closed: a user who only sees that the
+            # file stops coming asks for it again
+            told = await self._tell_unreadable(attempt)
+            return AttemptOutcome.failed(
+                TransferFailure.LOCAL_IO_ERROR, str(exc), progressed=attempt.moved > 0, told=told
+            )
 
         if taken > 0:
             attempt.speed = attempt.moved / taken
 
         return AttemptOutcome.completed()
+
+    async def _tell_unreadable(self, attempt: TransferAttempt) -> bool:
+        """Tell the user that the file cannot be read
+
+        :return: whether the message was sent
+        """
+        record = attempt.transfer
+        message = m.PeerTransferQueueFailed.Request(filename=record.remote_path, reason=REASON_READ_ERROR)
+        try:
+            async with self._clock.timeout(NOTICE_TIMEOUT):
+                await self._peers.send(record.username, message)
+
+        except (PeerError, ConnectionLost, TimeoutError) as exc:
+            logger.debug("%s : failed to notify the user : %r", record, exc)
+            return False
+
+        return True

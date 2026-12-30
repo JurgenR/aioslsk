@@ -55,6 +55,7 @@ TICKET_TIMEOUT: float = 5.0
 REASON_CANCELLED: str = 'Cancelled'
 REASON_COMPLETE: str = 'Complete'
 REASON_QUEUED: str = 'Queued'
+REASON_READ_ERROR: str = 'File read error.'
 
 AttemptKey = tuple[str, int]
 
@@ -92,6 +93,8 @@ class AttemptOutcome:
     """At least one byte moved during the try"""
     refusal: RejectReason | None = None
     """The user may not have the file of an upload, and is to be told why"""
+    told: bool = False
+    """The user knows already that the upload failed"""
 
     @classmethod
     def completed(cls) -> AttemptOutcome:
@@ -103,9 +106,15 @@ class AttemptOutcome:
 
     @classmethod
     def failed(
-        cls, failure: TransferFailure, message: str = '', *, remote_reason: str | None = None, progressed: bool = False
+        cls,
+        failure: TransferFailure,
+        message: str = '',
+        *,
+        remote_reason: str | None = None,
+        progressed: bool = False,
+        told: bool = False,
     ) -> AttemptOutcome:
-        return cls(OutcomeKind.FAILED, failure, remote_reason, message, progressed)
+        return cls(OutcomeKind.FAILED, failure, remote_reason, message, progressed, told=told)
 
     @classmethod
     def refused(cls, reason: RejectReason) -> AttemptOutcome:

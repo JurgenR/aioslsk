@@ -11,7 +11,7 @@ import pytest_asyncio
 from aioslsk._core.session import SessionInfo
 from aioslsk._core.transfers.attempts import AttemptOutcome
 from aioslsk._core.transfers.record import InvalidTransition, TransferRecord
-from aioslsk._core.transfers.controller import SWEEP_INTERVAL, _Phase
+from aioslsk._core.transfers.controller import STATUS_TIMEOUT, SWEEP_INTERVAL, _Phase
 from aioslsk._core.transfers.destination import DestinationPlanner
 from aioslsk._core.transfers.service import TransferService, to_stored
 from aioslsk._model.config import DownloadConfig, RetryPolicy, TransferConfig
@@ -148,6 +148,45 @@ class TestAsking:
         assert h.peers.sent == []
 
         h.online()
+        await h.settle()
+
+        assert h.peers.asked() == 1
+
+    async def test_a_status_that_does_not_come_is_not_waited_for_forever(self, h: Harness):
+        """Only asking tells whether the user is there"""
+        await h.download(filename='a')
+        await h.download(filename='b')
+        await h.clock.advance(STATUS_TIMEOUT)
+        await h.settle()
+        assert h.peers.sent == []
+
+        await h.clock.advance(SWEEP_INTERVAL)
+        await h.settle()
+        assert h.peers.asked() == 2
+
+        # It is known to be missing, so the next one does not wait
+        await h.download(filename='c')
+        await h.settle()
+        assert h.peers.asked() == 3
+
+    async def test_a_request_without_a_status_that_fails_waits_for_its_delay(self, h: Harness):
+        h.peers.error = lost()
+        record = await h.download()
+
+        await h.clock.advance(STATUS_TIMEOUT + SWEEP_INTERVAL)
+        await h.settle()
+
+        assert record.data.retry.attempts == 1
+        assert record.activity.queue is not None and record.activity.queue.waiting_for is QueueWait.RETRY
+
+    async def test_the_status_is_waited_for_again_in_the_next_session(self, h: Harness):
+        await h.download()
+        await h.clock.advance(STATUS_TIMEOUT + SWEEP_INTERVAL)
+        await h.settle()
+        assert h.peers.asked() == 1
+
+        h.controller.session_ended()
+        h.controller.session_started(INFO)
         await h.settle()
 
         assert h.peers.asked() == 1
@@ -444,6 +483,40 @@ class TestFailing:
         assert h.peers.asked() == 1
         assert record.data.retry.next_attempt_at is None
 
+    async def test_a_new_session_does_not_wait_for_a_delay(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        h.peers.error = lost()
+        record = await h.download()
+        await h.settle()
+        h.peers.error = None
+
+        h.controller.session_ended()
+        h.users.statuses.clear()
+        h.controller.session_started(INFO)
+        await h.settle()
+        assert h.peers.asked() == 0
+
+        h.online()
+        await h.settle()
+
+        assert h.peers.asked() == 1
+        assert record.data.retry.next_attempt_at is None
+        assert record.data.retry.attempts == 1, "only the delay is over"
+
+    async def test_a_stored_delay_is_not_waited_for(self, clock: ManualClock, scope: TaskScope):
+        h = Harness(clock, scope)
+        row = to_stored(make_record(remote_path=FILE).data)
+        await h.store.insert(replace(row, state=S.QUEUED, retry_attempts=9, retry_next_at=h.now + 600))
+        await h.service.load()
+        [record] = h.service
+
+        h.controller.session_started(INFO)
+        h.online(record.username)
+        await h.settle()
+
+        assert h.peers.asked(record.username) == 1
+        assert record.data.retry.attempts == 9
+
 
 class TestWhatThePeerSays:
     async def test_the_queue_was_refused(self, h: Harness):
@@ -465,6 +538,59 @@ class TestWhatThePeerSays:
         h.controller.queue_failed(record, 'Banned')
 
         assert record.state is S.PAUSED
+
+    @pytest.mark.parametrize('state', [S.CONNECTING, S.TRANSFERRING])
+    async def test_a_refusal_during_a_try_counts_when_it_is_over(self, h: Harness, state: TransferState):
+        """It comes on another connection than the file does"""
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        record = await h.download()
+        await h.settle()
+        h.controller._move(record, S.CONNECTING)
+        if state is S.TRANSFERRING:
+            h.controller._move(record, S.TRANSFERRING)
+
+        h.controller.queue_failed(record, 'File read error.')
+        assert record.state is state
+
+        await h.end_try(record, AttemptOutcome.failed(F.INTERRUPTED, 'it ended', progressed=True))
+
+        assert record.state is S.FAILED
+        assert record.data.failure is not None
+        assert record.data.failure.reason is F.REMOTE_READ_ERROR
+        assert record.data.failure.remote_reason == 'File read error.'
+
+    async def test_a_refusal_does_not_hide_what_went_wrong_here(self, h: Harness):
+        record = await h.download()
+        h.controller._move(record, S.CONNECTING)
+        h.controller.queue_failed(record, 'Cancelled')
+
+        await h.end_try(record, AttemptOutcome.failed(F.INSUFFICIENT_SPACE, 'the disk is full'))
+
+        assert record.data.failure is not None
+        assert record.data.failure.reason is F.INSUFFICIENT_SPACE
+
+    async def test_a_refusal_is_forgotten_with_its_try(self, h: Harness):
+        record = await h.download()
+        h.controller._move(record, S.CONNECTING)
+        h.controller.queue_failed(record, 'Cancelled')
+        h.controller._move(record, S.PAUSED)
+        h.controller._move(record, S.QUEUED)
+
+        await h.fail_try(record, F.INTERRUPTED)
+
+        assert record.state is S.QUEUED
+
+    async def test_the_news_that_a_try_failed_is_not_a_second_failure(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        record = await h.download()
+        await h.settle()
+        await h.fail_try(record, F.INTERRUPTED)
+        delay = record.data.retry
+
+        h.controller.upload_failed(record)
+
+        assert record.data.retry == delay
+        assert delay.attempts == 1
 
     async def test_the_upload_failed_is_a_failure_that_is_tried_again(self, h: Harness):
         h.users.statuses['alice'] = UserStatus.ONLINE
