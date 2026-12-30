@@ -83,7 +83,9 @@ UPNP_MAPPING_SERVICES: tuple[str, ...] = ('WANIPC', 'WANPPP')
 FRAME_MEMORY: int = 512 * 1024 * 1024
 """Bytes of frames, in all connections together, that may wait to be decoded"""
 MAX_POOL_CONNECTIONS: int = 2048
-"""Open connections of type ``P`` in total, more are closed"""
+"""Open connections of type ``P`` in total, more are closed. There are fewer when
+the system does not allow this many
+"""
 FRAME_READ_CHUNK: int = 256 * 1024
 """Most bytes read at a time from a body that is taken in pieces"""
 FRAME_PROGRESS_SIZE: int = 64 * 1024

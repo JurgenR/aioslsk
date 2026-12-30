@@ -265,7 +265,7 @@
     "Reconnect": "class Reconnect(object) init(enabled: 'bool' = True, initial_delay: 'float' = 10.0, max_delay: 'float' = 600.0) -> None",
     "RetryPolicy": "class RetryPolicy(object) init(max_failures_without_progress: 'int | None' = None, initial_backoff: 'timedelta' = datetime.timedelta(seconds=10), max_backoff: 'timedelta' = datetime.timedelta(seconds=600)) -> None",
     "RoomsConfig": "class RoomsConfig(object) init(auto_join: 'tuple[str, ...]' = (), rejoin_on_reconnect: 'bool' = True) -> None",
-    "SearchConfig": "class SearchConfig(object) init(max_results: 'int' = 100, candidate_budget: 'int' = 10000, wishlist: 'tuple[WishlistEntry, ...]' = (), max_kept_results: 'int' = 1000) -> None",
+    "SearchConfig": "class SearchConfig(object) init(max_results: 'int' = 100, candidate_budget: 'int' = 10000, wishlist: 'tuple[WishlistEntry, ...]' = (), max_kept_results: 'int' = 500) -> None",
     "ShareAccess": "enum(EVERYONE, FRIENDS, USERS)",
     "SharedDirectoryConfig": "class SharedDirectoryConfig(object) init(path: 'StrPath', alias: 'str | None' = None, access: 'ShareAccess' = <ShareAccess.EVERYONE: 'everyone'>, users: 'frozenset[str]' = frozenset(), exclude: 'tuple[StrPath, ...]' = ()) -> None",
     "SharesConfig": "class SharesConfig(object) init(directories: 'tuple[SharedDirectoryConfig, ...]' = (), reveal_locked: 'bool' = False, exclude: 'ExcludeRules' = <factory>, follow_symlinks: 'bool' = True, scan_on_start: 'bool' = True, rescan_interval: 'timedelta | None' = None) -> None",

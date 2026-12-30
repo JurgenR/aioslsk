@@ -544,7 +544,7 @@ class SearchConfig:
     max_results: int = 100
     candidate_budget: int = 10_000
     wishlist: tuple[WishlistEntry, ...] = ()
-    max_kept_results: int = 1_000
+    max_kept_results: int = 500
 
     def __post_init__(self) -> None:
         if self.max_results < 1:
