@@ -37,10 +37,11 @@ from aioslsk._model.enums import (
     TransferState,
     UserStatus,
 )
-from aioslsk._model.errors import PeerError
+from aioslsk._model.errors import PeerError, StoreError
 from aioslsk._model.events import Event
 from aioslsk._model.hooks import Allow, Reject, UploadRequest
 from aioslsk._model.users import UserSnapshot
+from aioslsk._store.transfer_store import StoredTransfer
 from aioslsk._transport.connection import FileConnection
 from aioslsk._transport.connector import IncomingPeer
 from aioslsk._transport.constants import DISCONNECT_TIMEOUT, TRANSFER_TIMEOUT
@@ -781,6 +782,69 @@ class TestLimits:
         assert s.ask('alice', 'Music\\a') is UploadAnswer.QUEUED
         assert s.ask('alice', 'Music\\b') is RejectReason.TOO_MANY_FILES
         await eventually(lambda: s.find('alice', 'Music\\a'))
+
+    @pytest.mark.parametrize(
+        ('limits', 'most', 'reason'),
+        [
+            ({'max_queued_files_per_user': 2}, None, RejectReason.TOO_MANY_FILES),
+            ({'max_queued_bytes_per_user': 20}, None, RejectReason.TOO_MANY_MEGABYTES),
+            ({}, 2, RejectReason.TOO_MANY_FILES),
+        ],
+        ids=['files', 'bytes', 'all users'],
+    )
+    async def test_an_upload_that_was_just_stored_counts_once(
+        self, s: Setup, monkeypatch: pytest.MonkeyPatch, limits: dict[str, int], most: int | None, reason: RejectReason
+    ):
+        if most is not None:
+            monkeypatch.setattr(controller_module, 'MAX_ALL_QUEUED_UPLOADS', most)
+
+        s.set(upload_slots=0, **limits)
+        for name in 'abc':
+            s.share(name, bytes(10))
+
+        assert s.ask('alice', 'Music\\a') is UploadAnswer.QUEUED
+        # As soon as it waits, the task that stored it is not over yet
+        await eventually(lambda: len(s.controller.uploads) == 1)
+
+        assert s.ask('alice', 'Music\\b') is UploadAnswer.QUEUED
+        assert s.ask('alice', 'Music\\c') is reason
+        await let_the_loop_run()
+        assert s.controller.uploads.of('alice') == (2, 20)
+        assert (s.controller._creating, s.controller._creating_count) == ({}, 0)
+
+    async def test_an_upload_that_cannot_be_stored_does_not_count(self, s: Setup, monkeypatch: pytest.MonkeyPatch):
+        s.set(upload_slots=0, max_queued_files_per_user=1)
+        s.share('a')
+        s.share('b')
+
+        async def refuse(transfer: StoredTransfer) -> StoredTransfer:
+            raise StoreError("the disk is full")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(s.store, 'insert', refuse)
+            assert s.ask('alice', 'Music\\a') is UploadAnswer.QUEUED
+            await eventually(lambda: s.controller._creating_count == 0)
+
+        assert s.ask('alice', 'Music\\b') is UploadAnswer.QUEUED
+        await eventually(lambda: s.find('alice', 'Music\\b'))
+
+    async def test_a_request_that_is_over_does_not_end_a_newer_one(self, s: Setup):
+        s.set(upload_slots=0)
+        s.share()
+        assert s.ask() is UploadAnswer.QUEUED
+        [older] = s.controller._creating['alice'].values()
+        await eventually(lambda: s.controller._creating_count == 0)
+        record = s.find()
+        assert record is not None
+        await s.controller.remove(record)
+
+        assert s.ask() is UploadAnswer.QUEUED
+        s.controller._release('alice', SONG, older)
+
+        assert s.controller._creating_count == 1
+        await eventually(lambda: s.find())
+        await let_the_loop_run()
+        assert s.controller._creating_count == 0
 
 
 class TestSlots:

@@ -163,8 +163,8 @@ class _Runtime:
     timer: Timer | None = None
     timer_token: int = 0
     dropped: bool = False
-    """The peer dropped its queue for us: a place that comes is of the past
-    until we ask again
+    """The peer does not have the file in its queue any more: a place that
+    comes is of the past until we ask again
     """
     asked: bool = False
     """The user asked for the upload again during the try"""
@@ -265,12 +265,12 @@ class TransferController:
         self._online: bool = False
         self._generation: int = 0
         """The session that is up, work queued for another is dropped"""
-        self._fanout: OrderedDict[int, tuple[TransferRecord, int, bool]] = OrderedDict()
+        self._fanout: OrderedDict[int, tuple[TransferRecord, int, RetryInfo | None]] = OrderedDict()
         self._draining: asyncio.Task[None] | None = None
         self._creating_count: int = 0
-        self._creating: dict[str, dict[str, int]] = {}
-        """The sizes of the uploads that are being stored for the first time,
-        by user and remote path
+        self._creating: dict[str, dict[str, UploadRequest]] = {}
+        """The uploads that are being stored for the first time, by user and
+        remote path. They count for the limits until they are in the queue
         """
         self._asked: set[str] = set()
         """Who asked for a file in this session: they are there, also when the
@@ -435,6 +435,10 @@ class TransferController:
         """Told once for every transfer that is created, and not for the ones
         that were there or were created by somebody else first
         """
+        if record.direction is TransferDirection.UPLOAD:
+            # The queue counts it from here on
+            self._release(record.username, record.remote_path)
+
         self._sync_upload(record)
         self._schedule(record)
         self._start_uploads()
@@ -729,7 +733,7 @@ class TransferController:
             return RejectReason.TOO_MANY_FILES
 
         limit = config.max_queued_bytes_per_user
-        if limit is not None and waiting + sum(coming.values()) + size > limit:
+        if limit is not None and waiting + sum(request.size for request in coming.values()) + size > limit:
             return RejectReason.TOO_MANY_MEGABYTES
 
         return None
@@ -742,18 +746,28 @@ class TransferController:
         except ScopeClosedError:
             return
 
-        self._creating.setdefault(username, {})[request.remote_path] = request.size
+        self._creating.setdefault(username, {})[request.remote_path] = request
         self._creating_count += 1
         self._admit_task(task)
 
-        def done(task: asyncio.Task[None]) -> None:
-            coming = self._creating[username]
-            del coming[request.remote_path]
-            self._creating_count -= 1
-            if not coming:
-                del self._creating[username]
+        # For the one that was not stored
+        task.add_done_callback(lambda task: self._release(username, request.remote_path, request))
 
-        task.add_done_callback(done)
+    def _release(self, username: str, remote_path: str, request: UploadRequest | None = None) -> None:
+        """An upload is not being stored any more
+
+        :param request: only when it is this one that is being stored, and not
+            a newer one for the same file
+        """
+        coming = self._creating.get(username, {})
+        current = coming.get(remote_path)
+        if current is None or (request is not None and current is not request):
+            return
+
+        del coming[remote_path]
+        self._creating_count -= 1
+        if not coming:
+            del self._creating[username]
 
     async def _add_upload(self, request: UploadRequest) -> None:
         try:
@@ -1196,8 +1210,8 @@ class TransferController:
     def place_in_queue(self, record: TransferRecord, place: int) -> None:
         """The peer told us the place of the transfer in its queue
 
-        A reply that was on its way when the session ended or the peer went
-        away is not a place any more: the peer dropped its queue for us then.
+        A reply that was on its way when the session ended, the peer went away
+        or the request failed is not a place any more: the peer dropped it.
         The protocol has no id on the reply, so this is all that can be told
         """
         if record.state is TransferState.QUEUED and self._can_be_placed(record):
@@ -1539,13 +1553,17 @@ class TransferController:
     def _enqueue(self, record: TransferRecord, *, clear_delay: bool = False) -> None:
         """Schedule a transfer from a task that does a few at a time: one task
         however many transfers there are, and what it finds is up to date
+
+        :param clear_delay: do not wait for the delay that there is now. One
+            of a failure that comes before the transfer has its turn stays
         """
+        cleared = record.data.retry if clear_delay else None
         earlier = self._fanout.pop(record.id, None)
         if earlier is not None and earlier[1] == self._generation:
             # What an earlier trigger asked for is not lost to a later one
-            clear_delay = clear_delay or earlier[2]
+            cleared = cleared or earlier[2]
 
-        self._fanout[record.id] = (record, self._generation, clear_delay)
+        self._fanout[record.id] = (record, self._generation, cleared)
         if self._draining is not None and not self._draining.done():
             return
 
@@ -1561,12 +1579,13 @@ class TransferController:
                 if not self._fanout:
                     break
 
-                _, (record, generation, clear_delay) = self._fanout.popitem(last=False)
+                _, (record, generation, cleared) = self._fanout.popitem(last=False)
                 if generation != self._generation or record.removed or record.state is not TransferState.QUEUED:
                     continue
 
-                if clear_delay and record.data.retry.next_attempt_at is not None and not self._is_away(record.username):
-                    self._service.set_retry(record, replace(record.data.retry, next_attempt_at=None))
+                retry = record.data.retry
+                if retry is cleared and retry.next_attempt_at is not None and not self._is_away(record.username):
+                    self._service.set_retry(record, replace(retry, next_attempt_at=None))
 
                 self._schedule(record)
 
@@ -1580,8 +1599,8 @@ class TransferController:
         return self._users.status(username) is UserStatus.OFFLINE
 
     def _lose_place(self, record: TransferRecord) -> None:
-        """The peer drops its queue for us when we or it go away: the place
-        that it told us is not a place any more
+        """The peer drops its queue for us when we or it go away, and a file
+        when it failed: the place that it told us is not a place any more
         """
         self._run(record).dropped = True
         if record.state is TransferState.QUEUED:
@@ -1779,6 +1798,7 @@ class TransferController:
                     # to wait for a delay
                     retry = replace(retry, next_attempt_at=None)
 
+                self._run(record).dropped = True
                 self._move(record, TransferState.QUEUED, retry=retry)
 
             else:
@@ -1787,6 +1807,9 @@ class TransferController:
                     retry = replace(retry, next_attempt_at=epoch_to_datetime(retry_at))
 
                 self._service.set_retry(record, retry)
+                if record.direction is TransferDirection.DOWNLOAD:
+                    self._lose_place(record)
+
                 self._schedule(record)
 
         except StaleTransferError:
