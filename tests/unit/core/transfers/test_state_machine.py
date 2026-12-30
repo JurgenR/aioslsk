@@ -197,7 +197,7 @@ class TransferMachine(RuleBasedStateMachine):
     def the_store_agrees(self) -> None:
         assert {record.id for record in self.service} == set(self.store.rows)
         for record in self.service:
-            assert self.store.rows[record.id] == to_stored(record.data)
+            assert self.store.rows[record.id] == to_stored(record.data, record.activity.bytes_transferred)
 
     @invariant()
     def a_file_has_one_transfer(self) -> None:

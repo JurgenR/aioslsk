@@ -266,9 +266,14 @@ def transition(
     if start_over or (previous in RESTARTABLE and to is S.QUEUED):
         _start_over(record)
 
-    elif previous is S.PAUSED and to is S.QUEUED and data.retry.next_attempt_at is not None:
-        # Whoever resumes does not want to wait for the delay. It is cleared
-        # here so the row and the event that follow carry the decision
+    elif previous is S.FAILED and to is S.QUEUED:
+        # Whoever resumes gives it all its tries again
+        data.retry = replace(data.retry, attempts=0, next_attempt_at=None)
+
+    elif data.retry.next_attempt_at is not None:
+        # The delay was for the state that is left: nothing is tried while a
+        # transfer is paused, and whoever resumes does not want to wait. It is
+        # cleared here so the row and the event that follow carry the decision
         data.retry = replace(data.retry, next_attempt_at=None)
 
     return previous

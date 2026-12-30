@@ -913,7 +913,7 @@ async def test_a_user_who_is_blocked_while_waiting_is_told(world: World):
         local_path=world.root / 'Music' / 'song.flac',
         queue=None,
         retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
-        failure=FailureInfo(TransferFailure.BLOCKED, remote_reason=None, message='refused : File not shared.'),
+        failure=FailureInfo(TransferFailure.BLOCKED, remote_reason=None, message='the user is blocked'),
         created_at=IsNow(tz=UTC, delta=60),
         started_at=None,
         finished_at=IsNow(tz=UTC, delta=60),

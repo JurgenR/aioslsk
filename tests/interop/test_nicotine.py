@@ -598,7 +598,9 @@ class TestStopTransfer:
             finished_at=None,
             connecting_step=None,
         )
-        assert paused.incomplete_path.stat().st_size == paused.bytes_transferred
+        # The last part can be written and not be counted yet
+        stored = paused.incomplete_path.stat().st_size
+        assert stored >= paused.bytes_transferred
 
         offsets = record_offsets(client)
         await nicotine.run_command('limit_uploads', 0)
@@ -618,11 +620,7 @@ class TestStopTransfer:
             incomplete_path=None,
             local_path=target,
             queue=None,
-            # Nicotine+ says that the upload we paused failed, sometimes after we asked again
-            retry=IsOneOf(
-                RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
-                RetryInfo(attempts=1, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
-            ),
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
             failure=None,
             created_at=IsNow(tz=UTC, delta=60),
             started_at=IsNow(tz=UTC, delta=60),
@@ -630,7 +628,7 @@ class TestStopTransfer:
             connecting_step=None,
         )
         assert filecmp.cmp(target, source, shallow=False)
-        assert offsets == [paused.bytes_transferred]
+        assert offsets == [stored]
 
     async def test_download_abort(self, nicotine: Nicotine, start_client: StartClient):
         client = await start_client()
@@ -740,7 +738,7 @@ class TestStopTransfer:
             incomplete_path=None,
             local_path=target,
             queue=None,
-            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
             failure=None,
             created_at=IsNow(tz=UTC, delta=60),
             started_at=IsNow(tz=UTC, delta=60),

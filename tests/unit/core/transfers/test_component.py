@@ -418,14 +418,12 @@ class TestPauseAndResume:
 
         assert record.state is S.QUEUED
 
-    async def test_a_resume_cancels_the_delay_of_a_retry_in_the_event_and_the_row(self, rig: Rig):
+    async def test_a_pause_cancels_the_delay_of_a_retry_in_the_event_and_the_row(self, rig: Rig):
         record = await rig.download(S.QUEUED, data=None)
         rig.transfers.service.set_retry(record, RetryInfo(2, datetime(2030, 1, 1, tzinfo=timezone.utc)))
-        await rig.transfers.controller.pause(record)
-        assert rig.store.rows[record.id].retry_next_at is not None
         rig.published.clear()
 
-        await rig.transfers.controller.resume(record)
+        await rig.transfers.controller.pause(record)
 
         assert record.data.retry.next_attempt_at is None
         assert record.data.retry.attempts == 2
@@ -645,7 +643,7 @@ class TestStart:
         order: list[str] = []
         transfers = rig.transfers
 
-        async def load() -> None:  # ruff: ignore[unused-async]
+        async def load(**kwargs: Any) -> None:  # ruff: ignore[unused-async]
             order.append('load')
 
         async def recover() -> None:  # ruff: ignore[unused-async]

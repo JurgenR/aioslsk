@@ -99,7 +99,7 @@ class Transfers:
         """Read the stored transfers and settle what a crash left half way,
         before anything is scheduled
         """
-        await self.service.load()
+        await self.service.load(keeps_partial=getattr(self.storage, 'persistent', False))
         await self.controller.start()
 
     async def stop(self) -> None:

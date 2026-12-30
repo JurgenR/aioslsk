@@ -849,6 +849,7 @@ class TestTransfers:
         )
 
         assert row.state is TransferState[state]
+        assert row.bytes_transferred == (row.size if row.state is TransferState.COMPLETE else 0)
         assert row.direction is (TransferDirection.UPLOAD if upload else TransferDirection.DOWNLOAD)
         assert (row.size, row.local_path) == (10, str(path))
         assert (row.created_at, row.started_at, row.finished_at) == (1700000000.5, 1700000000.5, 1700000001.5)
@@ -891,6 +892,7 @@ class TestTransfers:
         assert partial.read_bytes() == b'12345'
         assert not old.exists()
         assert (row.state, row.size, row.partial_size, row.local_path) == (TransferState.QUEUED, 10, 10, None)
+        assert row.bytes_transferred == partial.stat().st_size > 0
         assert (report.resumed, report.skipped) == (1, ())
 
     @pytest.mark.parametrize('state', ['PAUSED', 'DOWNLOADING', 'FAILED'])

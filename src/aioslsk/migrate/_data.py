@@ -233,6 +233,9 @@ class _Import:
         row = replace(
             row, state=state, finished_at=transfer.finished_at, local_path=None if path is None else str(path)
         )
+        if state is TransferState.COMPLETE and row.size is not None:
+            row = replace(row, bytes_transferred=row.size)
+
         return _with_failure(row, transfer.fail_reason) if state is TransferState.FAILED else row, None
 
     def _with_partial(self, row: StoredTransfer, path: Path) -> tuple[StoredTransfer, str | None]:
@@ -259,7 +262,7 @@ class _Import:
         if incomplete_directory(self._config.transfers.download) is None:
             return row, f"it starts again, there is no directory for unfinished downloads and {path} is left there"
 
-        return replace(row, incomplete_path=str(path), partial_size=row.size), None
+        return replace(row, incomplete_path=str(path), partial_size=row.size, bytes_transferred=found), None
 
     async def _go_on(self, row: StoredTransfer, transfer: V1Transfer) -> str | None:
         """Finish what an import that was stopped did not get to: a part that
@@ -353,7 +356,7 @@ class _Import:
 
     async def _start_again(self, row: StoredTransfer, why: str) -> None:
         self._skipped.append(f"download of {row.remote_path!r} : it starts again, {why}")
-        await self.store.write_through(replace(row, incomplete_path=None, partial_size=None))
+        await self.store.write_through(replace(row, incomplete_path=None, partial_size=None, bytes_transferred=0))
 
     async def _settle_move(self) -> None:
         """Finish the move that an import was stopped in, by what was noted

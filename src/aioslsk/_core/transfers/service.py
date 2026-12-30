@@ -82,8 +82,12 @@ class Follower(Protocol):
     def unfollow(self, username: str, reason: FollowReason) -> None: ...
 
 
-def to_stored(data: TransferData) -> StoredTransfer:
-    """The row that is kept of the data of a transfer"""
+def to_stored(data: TransferData, bytes_transferred: int) -> StoredTransfer:
+    """The row that is kept of a transfer
+
+    :param bytes_transferred: as it is now. It is stored with every change of
+        the state, and not while bytes move
+    """
     retry = data.retry
     failure = data.failure
     return StoredTransfer(
@@ -109,14 +113,15 @@ def to_stored(data: TransferData) -> StoredTransfer:
         partial_size=data.partial_size,
         finalisation=data.finalisation,
         local_path=_text(data.local_path),
+        bytes_transferred=bytes_transferred,
     )
 
 
 def from_stored(row: StoredTransfer) -> TransferRecord:
     """The record of a row, a try that was in progress is not any more
 
-    What a complete transfer received is its size. For what is not over
-    nothing is known until the storage opens the data
+    How much was received is what was stored last: the storage tells what there
+    really is once the data is used
     """
     failure = None
     if row.failure is not None:
@@ -146,8 +151,7 @@ def from_stored(row: StoredTransfer) -> TransferRecord:
         finalisation=row.finalisation,
         local_path=_path(row.local_path),
     )
-    received = row.size if row.state is TransferState.COMPLETE and row.size is not None else 0
-    return TransferRecord(data, TransferActivity(bytes_transferred=received))
+    return TransferRecord(data, TransferActivity(bytes_transferred=row.bytes_transferred))
 
 
 def _ended(task: asyncio.Task[None]) -> BaseException | None:
@@ -281,16 +285,26 @@ class TransferService:
 
     # Loading and creating
 
-    async def load(self) -> None:
+    async def load(self, *, keeps_partial: bool = True) -> None:
         """Read the stored transfers and put them in order
 
         A try that was in progress when the client stopped is over, so such a
         transfer waits in the queue again. A transfer that is not over is
         followed again
+
+        :param keeps_partial: whether the partial data of downloads is still
+            there after a start
         """
         rows = await self._store.load()
         for row in rows:
             record = from_stored(row)
+            if (
+                not keeps_partial
+                and record.direction is TransferDirection.DOWNLOAD
+                and row.state is not TransferState.COMPLETE
+            ):
+                record.activity.bytes_transferred = 0
+
             self._register(record)
             if row.finalisation is not None:
                 self._finalising.add(record.id)
@@ -397,7 +411,7 @@ class TransferService:
     ) -> None:
         """Store the new transfer and give it to everyone who asked for it"""
         try:
-            stored = await self._store.insert(to_stored(record.data))
+            stored = await self._store.insert(to_stored(record.data, record.activity.bytes_transferred))
             record.data.id = TransferId(stored.id)
             self._register(record)
             logger.debug("%s : added", record)
@@ -534,7 +548,7 @@ class TransferService:
         if retry is not KEEP:
             trial.data.retry = retry
 
-        stored = to_stored(trial.data)
+        stored = to_stored(trial.data, trial.activity.bytes_transferred)
         self._store.check(stored)
         self._store.put(stored)
         data = record.data
@@ -670,7 +684,7 @@ class TransferService:
         :meth:`move`
         """
         self._require_owned(record)
-        stored = to_stored(replace(record.data, retry=retry))
+        stored = to_stored(replace(record.data, retry=retry), record.activity.bytes_transferred)
         self._store.check(stored)
         # The record is changed once the store has the row
         self._store.put(stored)
@@ -687,7 +701,7 @@ class TransferService:
             directory_override=data.directory_override if directory is None else directory,
             filename_override=data.filename_override if filename is None else filename,
         )
-        stored = to_stored(changed)
+        stored = to_stored(changed, record.activity.bytes_transferred)
         self._store.check(stored)
         # The record is changed once the store has the row
         self._store.put(stored)
@@ -703,7 +717,7 @@ class TransferService:
         if data is not None:
             self._finalising.add(record.id)
 
-        await self._store.write_through(to_stored(record.data))
+        await self._store.write_through(to_stored(record.data, record.activity.bytes_transferred))
 
     async def complete_download(
         self, record: TransferRecord, local_path: Path | None, version: object = None, *, recovering: bool = False
@@ -729,7 +743,7 @@ class TransferService:
         trial = TransferRecord(copy.copy(record.data), copy.copy(record.activity), record.lock)
         _finished(trial, local_path)
         transition(trial, TransferState.COMPLETE, now, recovering=recovering)
-        stored = to_stored(trial.data)
+        stored = to_stored(trial.data, trial.activity.bytes_transferred)
         self._store.check(stored)
 
         await self._store.write_through(stored)
@@ -752,7 +766,7 @@ class TransferService:
         data.partial_size = None
         data.finalisation = None
         record.activity.bytes_transferred = 0
-        self._store.put(to_stored(data))
+        self._store.put(to_stored(data, record.activity.bytes_transferred))
         self._on_changed(record, False)
 
     def save(self, record: TransferRecord) -> None:
@@ -761,7 +775,7 @@ class TransferService:
         :raise StaleTransferError: the transfer was removed
         """
         self._require_owned(record)
-        self._store.put(to_stored(record.data))
+        self._store.put(to_stored(record.data, record.activity.bytes_transferred))
 
     async def save_durable(self, record: TransferRecord) -> None:
         """Store a record and return when it is committed, for the data that
@@ -770,7 +784,7 @@ class TransferService:
         :raise StaleTransferError: the transfer was removed
         """
         self._require_owned(record)
-        await self._store.write_through(to_stored(record.data))
+        await self._store.write_through(to_stored(record.data, record.activity.bytes_transferred))
 
     def remove(self, record: TransferRecord) -> None:
         """Forget a transfer, whatever its state
@@ -827,6 +841,7 @@ def _finished(record: TransferRecord, local_path: Path | None) -> None:
     data = record.data
     data.local_path = local_path
     data.finalisation = None
+    data.retry = RetryInfo(attempts=0)
     data.incomplete_path = data.partial_size = None
     if data.size is not None:
         record.activity.bytes_transferred = data.size
