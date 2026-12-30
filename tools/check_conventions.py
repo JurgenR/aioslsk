@@ -9,10 +9,11 @@
   only in ``_util``: every timer goes through the controllable clock
 * nothing touches the host's global state: no ``logging.basicConfig``, no
   loop exception handler
-* only the workflows decide when transfers change state. Their common
-  scheduling code can update a retry deadline, the runtime can remove a
-  record, and only the service calls the transition table. The state follows
-  from the phase, so only the service and the record assign that
+* the downloads, the uploads and the code that they share decide when a
+  transfer changes state, and the runtime does for the operations of the
+  application. All of them go through ``Workflow.move()``, and only the
+  service calls the transition table. The state follows from the phase, so
+  only the service and the record assign that
 
 It looks at the syntax tree, so the words in a docstring or a comment are
 fine. Exits with 1 and lists every violation
@@ -46,8 +47,10 @@ GLOBAL_STATE_NAMES = frozenset({'basicConfig', 'set_exception_handler'})
 TRANSFERS = Path('_core') / 'transfers'
 STATE_OWNER = TRANSFERS / 'service.py'
 PHASE_OWNERS = (STATE_OWNER, TRANSFERS / 'record.py')
+MOVERS = {'downloads.py', 'uploads.py', 'workflow.py', 'runtime.py'}
+"""Who may change a state with the ``move()`` of the downloads or the uploads"""
 LIFECYCLE_OWNERS = {
-    'move': {'downloads.py', 'uploads.py'},
+    'move': {'workflow.py'},
     'complete_download': {'downloads.py'},
     'set_retry': {'downloads.py', 'uploads.py', 'workflow.py'},
     'remove': {'runtime.py'},
@@ -134,8 +137,11 @@ def _lifecycle(tree: ast.AST, relative: Path) -> Iterator[Violation]:
             continue
 
         func = node.func
-        if isinstance(func, ast.Attribute) and _on_a_service(func):
-            allowed = LIFECYCLE_OWNERS.get(func.attr)
+        if isinstance(func, ast.Attribute):
+            allowed = LIFECYCLE_OWNERS.get(func.attr) if _on_a_service(func) else None
+            if allowed is None and func.attr == 'move':
+                allowed = MOVERS
+
             if allowed is not None and relative != STATE_OWNER and not any(relative == TRANSFERS / p for p in allowed):
                 owners = ', '.join(sorted(allowed))
                 yield Violation(relative, node.lineno, 'lifecycle', f"{func.attr}: belongs in {owners}")

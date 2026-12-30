@@ -13,7 +13,6 @@ import logging
 
 from ..._model.config import Config
 from ..._model.enums import (
-    AttemptStep,
     QueueWait,
     RejectReason,
     TransferDirection,
@@ -31,10 +30,10 @@ from ..ask import ServerSender, send_if_connected
 from ..shares.source import NotSharedError
 from .attempts import REASON_READ_ERROR, AttemptOutcome, OutcomeKind, TransferAttempt
 from .notices import RefusalNotices
-from .record import ACTIVE, TransferRecord
+from .record import ACTIVE, Phase, TransferRecord
 from .requester import PeerSender
 from .retry import GivingUp, decide_failure, sample_jitter
-from .service import KEEP, Keep
+from .schedule import Next
 from .upload_queue import UploadQueue
 from .upload_rules import SharedFiles, UploadRules
 from .sender import FileConnector
@@ -146,26 +145,27 @@ class Uploads(Workflow):
 
     def _schedule(self, record: TransferRecord) -> None:
         """Note what a queued upload waits for, and wait for a delay"""
-        if self._host.stopped or not self._host.online or record.removed or record.state is not TransferState.QUEUED:
+        if self._host.stopped or record.removed or record.state is not TransferState.QUEUED:
             return
 
-        status = self._users.status(record.username)
-        if status is None and record.username not in self._asked:
+        decision = self._decide(record)
+        if decision.next is Next.NOTHING:
             return
 
         self.cancel_timer(record.phase)
-        if status is UserStatus.OFFLINE:
+        if decision.next is Next.WAIT_FOR_PEER:
             self._waiting_for(record, QueueWait.PEER_ONLINE)
-            return
 
-        deadline = record.data.retry.next_attempt_at
-        delay = 0.0 if deadline is None else deadline.timestamp() - self._clock.time()
-        if delay > 0:
+        elif decision.next is Next.WAIT_FOR_DELAY:
             self._waiting_for(record, QueueWait.RETRY)
-            self._delay(record, delay)
+            self._delay(record, decision.delay)
 
         else:
             self._waiting_for(record, QueueWait.SLOT)
+
+    def _presumed_online(self, username: str) -> bool:
+        """Who asked for a file in this session is there"""
+        return username in self._asked
 
     def pump(self) -> None:
         self._start_uploads()
@@ -559,27 +559,12 @@ class Uploads(Workflow):
         self._speeds.append(speed)
         send_if_connected(self._server, m.SendUploadSpeed.Request(min(int(speed), MAX_UINT32)), what="upload speed")
 
-    def move(
-        self,
-        record: TransferRecord,
-        to: TransferState,
-        failure: FailureInfo | None = None,
-        *,
-        step: AttemptStep | Keep | None = KEEP,
-        attempt: TransferAttempt | None = None,
-        retry: RetryInfo | Keep = KEEP,
-        start_over: bool = False,
-    ) -> None:
-        old = record.phase
-        previous = self._service.move(
-            record, to, failure, step=step, attempt=attempt, retry=retry, start_over=start_over, publish=False
-        )
-
+    def _changed(self, record: TransferRecord, old: Phase, previous: TransferState | None) -> None:
         self.cancel_timer(old)
         self.sync(record)
 
         try:
-            if to is TransferState.QUEUED:
+            if record.state is TransferState.QUEUED:
                 self._schedule(record)
 
         finally:

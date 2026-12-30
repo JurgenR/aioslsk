@@ -32,8 +32,8 @@ from .peer_waits import PeerWaits
 from .record import ACTIVE, FINISHED, InvalidTransition, Phase, Requested, TransferRecord, Waiting
 from .requester import PeerSender, QueueRequester
 from .retry import RETRIED, GivingUp, backoff_delay, decide_failure, failure_for_reason, is_temporary, sample_jitter
-from .schedule import Next, Schedule, SchedulingFacts, decide
-from .service import KEEP, Keep, StaleTransferError
+from .schedule import Next
+from .service import KEEP, StaleTransferError
 from .workflow import Workflow, WorkflowHost
 
 __all__ = ['STATUS_TIMEOUT', 'Downloads']
@@ -422,23 +422,6 @@ class Downloads(Workflow):
         self._cancel(record.phase)
         self._waits.forget(record)
 
-    def move(
-        self,
-        record: TransferRecord,
-        to: TransferState,
-        failure: FailureInfo | None = None,
-        *,
-        step: AttemptStep | Keep | None = KEEP,
-        attempt: TransferAttempt | None = None,
-        retry: RetryInfo | Keep = KEEP,
-        start_over: bool = False,
-    ) -> None:
-        old = record.phase
-        previous = self._service.move(
-            record, to, failure, step=step, attempt=attempt, retry=retry, start_over=start_over, publish=False
-        )
-        self._changed(record, old, previous)
-
     def _changed(self, record: TransferRecord, old: Phase, previous: TransferState | None) -> None:
         self._cancel(old)
 
@@ -564,24 +547,8 @@ class Downloads(Workflow):
         else:
             self._ask(record)
 
-    def _decide(self, record: TransferRecord) -> Schedule:
-        """What a queued transfer can do now, without changing anything"""
-        status = self._users.status(record.username)
-        if status is None and self._is_status_overdue(record.username):
-            status = UserStatus.ONLINE
-
-        next_at = record.data.retry.next_attempt_at
-        return decide(
-            SchedulingFacts(
-                session=self._host.online,
-                requested=self._requested(record),
-                status=status,
-                retry_at=None if next_at is None else next_at.timestamp(),
-                now=self._clock.time(),
-            )
-        )
-
-    def _is_status_overdue(self, username: str) -> bool:
+    def _presumed_online(self, username: str) -> bool:
+        """The status is waited for long enough: asking tells whether they are"""
         since = self._unknown.get(username)
         return since is not None and self._clock.monotonic() - since >= STATUS_TIMEOUT
 

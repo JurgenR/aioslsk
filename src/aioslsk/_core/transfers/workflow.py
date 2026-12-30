@@ -21,8 +21,9 @@ from ..._util.clock import Clock
 from ..._util.config_view import ConfigView
 from ..._util.tasks import ScopeClosedError, TaskScope
 from .attempts import REASON_CANCELLED, REASON_QUEUED, AttemptOutcome, AttemptRunner, TransferAttempt
-from .record import Phase, TransferRecord, Waiting
+from .record import Phase, Requested, TransferRecord, Waiting
 from .requester import Users
+from .schedule import Schedule, SchedulingFacts, decide
 from .service import KEEP, Keep, TransferService
 
 __all__ = ['FANOUT_BATCH', 'TransferUsers', 'Workflow', 'WorkflowHost']
@@ -89,7 +90,6 @@ class Workflow(ABC):
     def attempts(self) -> AttemptRunner:
         return self._host.attempts
 
-    @abstractmethod
     def move(
         self,
         record: TransferRecord,
@@ -100,10 +100,32 @@ class Workflow(ABC):
         attempt: TransferAttempt | None = None,
         retry: RetryInfo | Keep = KEEP,
         start_over: bool = False,
-    ) -> None: ...
+    ) -> None:
+        """Change the state of a transfer, and do what goes with it before the
+        change is published
+
+        :raise InvalidTransition: the state table does not allow it
+        :raise StaleTransferError: the transfer was removed
+        """
+        old = record.phase
+        previous = self._service.move(
+            record, to, failure, step=step, attempt=attempt, retry=retry, start_over=start_over, publish=False
+        )
+        self._changed(record, old, previous)
 
     @abstractmethod
-    def _schedule(self, record: TransferRecord) -> None: ...
+    def _changed(self, record: TransferRecord, old: Phase, previous: TransferState | None) -> None:
+        """The transfer changed: end what ran for the phase that it left,
+        schedule it when it is queued, and publish the change
+        """
+
+    @abstractmethod
+    def _schedule(self, record: TransferRecord) -> None:
+        """Do what a queued transfer can do now, or note what it waits for"""
+
+    @abstractmethod
+    def _presumed_online(self, username: str) -> bool:
+        """Whether to go on as if a user is online when the status is not known"""
 
     @abstractmethod
     def apply_result(self, attempt: TransferAttempt, outcome: AttemptOutcome) -> None: ...
@@ -111,6 +133,23 @@ class Workflow(ABC):
     @abstractmethod
     def pump(self) -> None:
         """Start what a free slot allows"""
+
+    def _decide(self, record: TransferRecord) -> Schedule:
+        """What a queued transfer can do now, without changing anything"""
+        status = self._users.status(record.username)
+        if status is None and self._presumed_online(record.username):
+            status = UserStatus.ONLINE
+
+        next_at = record.data.retry.next_attempt_at
+        return decide(
+            SchedulingFacts(
+                session=self._host.online,
+                requested=isinstance(record.phase, Requested),
+                status=status,
+                retry_at=None if next_at is None else next_at.timestamp(),
+                now=self._clock.time(),
+            )
+        )
 
     @staticmethod
     def cancel_timer(phase: Phase) -> None:
