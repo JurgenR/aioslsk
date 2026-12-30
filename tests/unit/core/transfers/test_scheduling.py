@@ -11,7 +11,7 @@ import pytest_asyncio
 from aioslsk._core.session import SessionInfo
 from aioslsk._core.transfers.attempts import AttemptOutcome
 from aioslsk._core.transfers.record import InvalidTransition, TransferRecord
-from aioslsk._core.transfers.controller import STATUS_TIMEOUT, SWEEP_INTERVAL, _Phase
+from aioslsk._core.transfers.controller import STATUS_TIMEOUT, SWEEP_INTERVAL
 from aioslsk._core.transfers.destination import DestinationPlanner
 from aioslsk._core.transfers.peer_waits import MIN_BATCH, REFUSED_DELAY
 from aioslsk._core.transfers.service import TransferService, to_stored
@@ -990,7 +990,7 @@ class TestRequestsOnTheirWay:
 
         assert record.data.retry.attempts == 1
         assert record.data.retry.next_attempt_at is not None
-        assert h.controller._runtime[record.id].phase is _Phase.NONE
+        assert h.controller._runtime[record.id].request == 0
         assert h.controller.in_flight() == 1  # the retry timer
 
         # And the timer asks again
@@ -1008,7 +1008,7 @@ class TestRequestsOnTheirWay:
         h.peers.hold.set()
         await h.settle()
 
-        assert h.controller._runtime[record.id].phase is _Phase.NONE
+        assert h.controller._runtime[record.id].request == 0
         assert h.controller.in_flight() == 0
 
     async def test_a_send_that_fails_after_the_transfer_moved_on_counts_for_nothing(self, h: Harness):
@@ -1070,13 +1070,13 @@ class TestOutcomeOfAnOlderTry:
         await asyncio.gather(pausing, resuming, ending)
         await h.settle()
 
-        run = h.controller._runtime[record.id]
         assert record.state is S.QUEUED
-        assert (run.phase, run.request != 0) == (_Phase.SENDING, True)
+        assert h.controller._runtime[record.id].request != 0
+        assert record.activity.queue == QueueInfo(QueueLocation.LOCAL)
         h.peers.hold.set()
         await h.settle()
         assert h.peers.asked() == 1  # the one of the resume: the first was dropped when the try began
-        assert run.phase is _Phase.SENT
+        assert record.activity.queue == QueueInfo(QueueLocation.REMOTE)
         assert record.data.retry.attempts == 0  # the old failure counts for nothing
 
     async def test_it_is_dropped_when_the_transfer_was_paused_in_the_meantime(self, h: Harness):
@@ -1229,7 +1229,7 @@ class TestLateReplies:
         record = await h.download()
         await h.settle()
         run = h.controller._run(record)
-        run.phase, run.request = _Phase.SENDING, 99
+        run.request = 99
         h.controller.place_in_queue(record, 6)  # the reply is before the end of the send
 
         h.controller._request_done(record, 99, None)

@@ -9,10 +9,10 @@ and report how they ended, the queue requester sends the requests, the
 finisher talks to the storage
 
 Whatever touches a file, or the state that decides what happens to a file,
-holds the lock of the transfer from its first step to its last. Whatever is
-asynchronous and was started for a transfer carries a token, and a result
-whose token is not the current one is ignored: a request, a timer or an
-attempt that the transfer has left behind cannot change what it does now
+holds the lock of the transfer from its first step to its last. What a
+transfer has left behind cannot change what it does now: the result of a
+request or an attempt that is not the current one is ignored, and a timer that
+was stopped does nothing any more
 
 A download waits until its peer offers the file. An upload waits in our own queue
 until it is its turn and there is a slot, and then it is us who offer it
@@ -140,29 +140,20 @@ REFUSALS: dict[TransferState, str] = {
 }
 
 
-class _Phase(enum.Enum):
-    NONE = 'none'
-    """Nothing is asked for the transfer"""
-    SENDING = 'sending'
-    """The request is being sent"""
-    SENT = 'sent'
-    """The request is sent and nothing has invalidated it since. The peer is
-    not known to still hold the file, only not known to have dropped it
-    """
-
-
 @dataclass(slots=True, eq=False)
 class _Runtime:
     """What is running for a transfer: not data of the transfer"""
 
     attempt: TransferAttempt | None = None
     """The try that the outcome of is awaited, the token of its outcome"""
-    phase: _Phase = _Phase.NONE
     request: int = 0
-    """The token of the request in flight or sent, 0 when there is none"""
+    """The token of the request that is being sent, or that is sent and that
+    nothing has invalidated since. 0 when there is none. The peer is not known
+    to still hold the file, only not known to have dropped it
+    """
     timer: Timer | None = None
-    timer_token: int = 0
-    dropped: bool = False
+    """Runs while the transfer waits for the delay after a failure"""
+    ignore_late_positions: bool = False
     """The peer does not have the file in its queue any more: a place that
     comes is of the past until we ask again
     """
@@ -621,7 +612,7 @@ class TransferController:
 
         # The handler of the reply updates the record, a newer position that
         # came in the meantime must not be overwritten by this one
-        self._run(record).dropped = False
+        self._run(record).ignore_late_positions = False
         place = await self.queue.request_place_in_queue(record)
         self.require_running()
         return place
@@ -1184,7 +1175,7 @@ class TransferController:
         logger.debug("%s : refused for now : %s", record, reason)
         self._forget_request(record)
         # Not in the queue of the peer, a place that still comes is not one
-        self._run(record).dropped = True
+        self._run(record).ignore_late_positions = True
         self._waits.refused(record, reason)
         if record.state not in ACTIVE:
             self._schedule(record)
@@ -1204,7 +1195,7 @@ class TransferController:
         counted already
         """
         run = self._runtime.get(record.id)
-        if record.state is TransferState.QUEUED and run is not None and run.phase is not _Phase.NONE:
+        if record.state is TransferState.QUEUED and run is not None and run.request != 0:
             self._failed(record, TransferFailure.INTERRUPTED, "the peer says that its upload failed")
 
     def place_in_queue(self, record: TransferRecord, place: int) -> None:
@@ -1222,7 +1213,7 @@ class TransferController:
 
     def _can_be_placed(self, record: TransferRecord) -> bool:
         run = self._runtime.get(record.id)
-        return run is None or not run.dropped
+        return run is None or not run.ignore_late_positions
 
     # What the attempts say
 
@@ -1544,7 +1535,7 @@ class TransferController:
                 record
                 for record in self._service.unfinished(username)
                 if record.direction is TransferDirection.DOWNLOAD
-                and (record.state in ACTIVE or self._run(record).phase is not _Phase.NONE)
+                and (record.state in ACTIVE or self._run(record).request != 0)
             ]
             active = any(record.state in ACTIVE for record in accepted)
             for record in self._waits.take_refused(username, accepted=bool(accepted), active=active):
@@ -1602,7 +1593,7 @@ class TransferController:
         """The peer drops its queue for us when we or it go away, and a file
         when it failed: the place that it told us is not a place any more
         """
-        self._run(record).dropped = True
+        self._run(record).ignore_late_positions = True
         if record.state is TransferState.QUEUED:
             self._service.set_queue(record, QueueInfo(QueueLocation.LOCAL))
 
@@ -1655,7 +1646,7 @@ class TransferController:
         return decide(
             SchedulingFacts(
                 session=self._online,
-                requested=run is not None and run.phase is not _Phase.NONE,
+                requested=run is not None and run.request != 0,
                 status=status,
                 retry_at=None if next_at is None else next_at.timestamp(),
                 now=self._clock.time(),
@@ -1675,11 +1666,7 @@ class TransferController:
 
     def _start_timer(self, record: TransferRecord, run: _Runtime, delay: float) -> None:
         self._stop_timer(run)
-        token = next(self._tokens)
-        run.timer_token = token
-        run.timer = Timer(
-            self._scope, delay, lambda: self._retry_due(record, token), name=f'transfers/retry/{record.id}'
-        )
+        run.timer = Timer(self._scope, delay, lambda: self._retry_due(record), name=f'transfers/retry/{record.id}')
         run.timer.start()
 
     @staticmethod
@@ -1688,16 +1675,16 @@ class TransferController:
             run.timer.cancel()
 
         run.timer = None
-        run.timer_token = 0
 
-    async def _retry_due(self, record: TransferRecord, token: int) -> None:
-        """The delay after a failure is over"""
+    async def _retry_due(self, record: TransferRecord) -> None:
+        """The delay after a failure is over. A timer that was stopped does not
+        get here
+        """
         run = self._runtime.get(record.id)
-        if run is None or run.timer_token != token:
-            return  # the transfer moved on and set another delay or none
+        if run is None:
+            return
 
         run.timer = None
-        run.timer_token = 0
         if self._stopped or record.removed or record.state is not TransferState.QUEUED:
             return
 
@@ -1707,17 +1694,15 @@ class TransferController:
 
     def _ask(self, record: TransferRecord, run: _Runtime) -> None:
         run.request = next(self._tokens)
-        run.phase = _Phase.SENDING
-        run.dropped = False
+        run.ignore_late_positions = False
         self.queue.submit(record, run.request, self._request_done)
 
     def _request_done(self, record: TransferRecord, token: int, error: Exception | None) -> None:
         run = self._runtime.get(record.id)
-        if run is None or run.request != token or run.phase is not _Phase.SENDING or record.removed:
+        if run is None or run.request != token or record.removed:
             return  # a request of the past: the transfer has moved on since
 
         if error is not None:
-            run.phase = _Phase.NONE
             run.request = 0
             retry_at = self._waits.unreachable(
                 record, lambda failures: backoff_delay(self._retry(), failures, sample_jitter(self._rng))
@@ -1730,7 +1715,6 @@ class TransferController:
             )
             return
 
-        run.phase = _Phase.SENT
         # A place that came while the request was being sent is kept
         queue = record.activity.queue
         self._service.set_queue(
@@ -1747,11 +1731,10 @@ class TransferController:
             return
 
         self._stop_timer(run)
-        if run.request:
+        if run.request != 0:
             self.queue.cancel(run.request)
 
         run.request = 0
-        run.phase = _Phase.NONE
 
     def _failed(
         self,
@@ -1798,7 +1781,7 @@ class TransferController:
                     # to wait for a delay
                     retry = replace(retry, next_attempt_at=None)
 
-                self._run(record).dropped = True
+                self._run(record).ignore_late_positions = True
                 self._move(record, TransferState.QUEUED, retry=retry)
 
             else:
@@ -1824,7 +1807,7 @@ class TransferController:
         """
         for record in self._queued():
             run = self._runtime.get(record.id)
-            if run is not None and (run.phase is not _Phase.NONE or run.timer is not None):
+            if run is not None and (run.request != 0 or run.timer is not None):
                 continue
 
             if self._waits.refusal(record) is not None:
