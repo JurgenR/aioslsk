@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import logging
+import socket
 from collections.abc import Callable, Hashable
 from typing import TypeVar
 
@@ -20,6 +21,9 @@ from ..protocol.primitives import MessageDataclass, calc_md5
 from .connection import MessageConnection
 from .constants import (
     SERVER_CONNECT_TIMEOUT,
+    SERVER_KEEPALIVE_COUNT,
+    SERVER_KEEPALIVE_IDLE,
+    SERVER_KEEPALIVE_INTERVAL,
     SERVER_LOGIN_TIMEOUT,
     SERVER_PING_INTERVAL,
     SERVER_READ_TIMEOUT,
@@ -45,6 +49,17 @@ R = TypeVar('R', bound=MessageDataclass)
 CLIENT_VERSION: int = 175
 MINOR_VERSION: int = 1
 
+KEEPALIVE_OPTIONS: tuple[tuple[str, int], ...] = (
+    ('TCP_KEEPIDLE', SERVER_KEEPALIVE_IDLE),
+    ('TCP_KEEPALIVE', SERVER_KEEPALIVE_IDLE),  # the name of the one above on macOS
+    ('TCP_KEEPINTVL', SERVER_KEEPALIVE_INTERVAL),
+    ('TCP_KEEPCNT', SERVER_KEEPALIVE_COUNT),
+    # There are no checks while sent data is not acknowledged, this is the
+    # longest time to wait for that, in milliseconds
+    ('TCP_USER_TIMEOUT', (SERVER_KEEPALIVE_IDLE + SERVER_KEEPALIVE_INTERVAL * SERVER_KEEPALIVE_COUNT) * 1000),
+)
+"""Options of a socket and their values, not every platform has all of them"""
+
 
 @dataclass(frozen=True, slots=True)
 class ClientVersion:
@@ -61,6 +76,26 @@ class LoginResult:
     greeting: str
     ip: str
     privileged: bool | None
+
+
+def enable_keepalive(sock: socket.socket) -> None:
+    """Let the operating system check whether the other end is still there
+
+    Reading fails when it is not. Our own pings do not tell: the server does
+    not answer them
+    """
+    options = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)]
+    for name, value in KEEPALIVE_OPTIONS:
+        option = getattr(socket, name, None)
+        if option is not None:
+            options.append((socket.IPPROTO_TCP, option, value))
+
+    for level, option, value in options:
+        try:
+            sock.setsockopt(level, option, value)
+
+        except OSError as exc:
+            logger.debug("failed to set keepalive option %d : %r", option, exc)
 
 
 class ServerLink:
@@ -149,6 +184,7 @@ class ServerLink:
             read_timeout=SERVER_READ_TIMEOUT,
         )
         logger.debug("%s connected", connection)
+        enable_keepalive(writer.get_extra_info('socket'))
         connection.generation = self._requests.begin_session()
         self._connection = connection
         self._reader = None  # the one of the previous connection is not this connection's

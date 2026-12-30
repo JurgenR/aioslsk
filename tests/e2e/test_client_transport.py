@@ -21,7 +21,7 @@ from aioslsk._transport.connection import FileConnection, MessageConnection
 from aioslsk._transport.connector import IncomingPeer
 from aioslsk._transport.errors import ConnectionLost
 from aioslsk._transport.types import CloseReason, PeerKind
-from aioslsk.protocol.messages import PeerUserInfoRequest
+from aioslsk.protocol.messages import PeerPlaceInQueueReply, PeerUserInfoRequest
 from tests.e2e.mock.server import MockServer
 from tests.e2e.test_mock_server import free_port
 from tests.waiting import eventually
@@ -272,17 +272,30 @@ class TestIndirectConnections:
         await eventually(lambda: bob.incoming[PeerKind.PEER])
         await connection.close()
 
-    async def test_the_race_with_a_reachable_peer_leaves_one_connection(self, make_peer):
+    async def test_the_race_with_a_reachable_peer_keeps_both_connections(self, make_peer):
         alice = await make_peer('alice', connect_mode=PeerConnectMode.RACE)
         bob = await make_peer('bob')
 
-        connection = await alice.client._run.connector.connect('bob', PeerKind.PEER)
+        connection = await alice.client._run.pool.get('bob')
 
-        assert not connection.closed.done()  # type: ignore[union-attr]
-        # The loser is closed again: bob is not left with two
-        await eventually(lambda: bob.incoming[PeerKind.PEER])
-        await eventually(lambda: len(alice.client._run.connector) == 0)
-        await connection.close()
+        # Neither side knows which of the two the other one is going to use
+        await eventually(lambda: len(alice.client._run.pool.connections('bob')) == 2)
+        await eventually(lambda: len(bob.incoming[PeerKind.PEER]) == 2)
+        assert not connection.closed.done()
+        assert len(alice.client._run.connector) == 0
+
+    async def test_a_reply_over_the_other_connection_of_a_race(self, make_peer):
+        alice = await make_peer('alice', connect_mode=PeerConnectMode.RACE)
+        bob = await make_peer('bob')
+        connection = await alice.client._run.pool.get('bob')
+        await eventually(lambda: len(bob.incoming[PeerKind.PEER]) == 2)
+        other = next(incoming for incoming in bob.incoming[PeerKind.PEER] if incoming.indirect)
+
+        async with alice.client._run.requests.expect(PeerPlaceInQueueReply.Request, peer='bob', key='file') as reply:
+            await connection.send(PeerUserInfoRequest.Request())
+            await other.connection.send(PeerPlaceInQueueReply.Request('file', 3))
+
+            assert (await reply.wait(5)).place == 3
 
 
 class TestCannotConnect:

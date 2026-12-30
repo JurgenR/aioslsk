@@ -15,7 +15,12 @@ from aioslsk._model.errors import PeerError
 from aioslsk._transport import connector as connector_module
 from aioslsk._transport.connection import FileConnection, MessageConnection
 from aioslsk._transport.connector import IncomingPeer, PeerConnector, Streams, select_port
-from aioslsk._transport.constants import PEER_INDIRECT_CONNECT_TIMEOUT, SERVER_REQUEST_TIMEOUT
+from aioslsk._transport.constants import (
+    PEER_INDIRECT_CONNECT_TIMEOUT,
+    PEER_LATE_CONNECT_TIMEOUT,
+    PEER_UNUSED_TIMEOUT,
+    SERVER_REQUEST_TIMEOUT,
+)
 from aioslsk._transport.decoder import Decoder
 from aioslsk._transport.errors import ConnectionLost
 from aioslsk._transport.limits import RateLimits
@@ -336,27 +341,77 @@ class TestRace:
         assert len(setup.requests) == 0
         assert len(setup.connector) == 0
 
-    async def test_the_direct_connection_wins_and_the_indirect_attempt_goes_away(self, make: Callable[..., Setup]):
+    async def test_a_file_connection_does_not_keep_the_other_attempt(self, make: Callable[..., Setup]):
         setup = make(connect_mode=PeerConnectMode.RACE)
-        accepted: list[Streams] = []
+        async with listening() as (port, _):
+            connection = await setup.connector.connect('bob', PeerKind.FILE, address=Endpoint(LOCALHOST, port))
 
-        def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-            accepted.append(Streams(reader, writer, False))
-
-        server = await asyncio.start_server(accept, LOCALHOST, 0)
-        port = server.sockets[0].getsockname()[1]
-        try:
-            connection = await setup.connector.connect('bob', PeerKind.PEER, address=Endpoint(LOCALHOST, port))
-
-            assert isinstance(connection, MessageConnection)
+            assert isinstance(connection, FileConnection)
             assert len(setup.connector) == 0
             assert len(setup.requests) == 0
             await connection.close()
-        finally:
-            server.close()
-            for streams in accepted:
-                streams.close()
-            await server.wait_closed()
+
+    async def test_the_peer_connects_after_the_direct_connection_was_made(self, make: Callable[..., Setup]):
+        setup = make(connect_mode=PeerConnectMode.RACE)
+        async with listening() as (port, _), socket_pair() as (ours, _):
+            connection = await setup.connector.connect('bob', PeerKind.PEER, address=Endpoint(LOCALHOST, port))
+            ticket = setup.link.sent_of(m.ConnectToPeer.Request)[0].ticket
+
+            await setup.connector.accept(Streams(ours.reader, ours.writer, False), m.PeerPierceFirewall.Request(ticket))
+            await eventually(lambda: setup.incoming)
+
+            late = setup.incoming[0]
+            assert (late.username, late.kind, late.indirect) == ('bob', PeerKind.PEER, False)
+            assert late.connection is not connection
+            assert not late.connection.closed.done()  # type: ignore[union-attr]
+            assert not connection.closed.done()  # type: ignore[union-attr]
+            assert len(setup.connector) == 0
+            assert len(setup.requests) == 0
+            await late.connection.close()
+            await connection.close()
+
+    async def test_the_peer_does_not_connect_in_time(self, make: Callable[..., Setup], clock: ManualClock):
+        setup = make(connect_mode=PeerConnectMode.RACE)
+        async with listening() as (port, _):
+            connection = await setup.connector.connect('bob', PeerKind.PEER, address=Endpoint(LOCALHOST, port))
+
+            await clock.advance(PEER_LATE_CONNECT_TIMEOUT - 1)
+            assert len(setup.connector) == 1
+
+            await clock.advance(1)
+            await eventually(lambda: len(setup.scope) == 0)
+            assert len(setup.connector) == 0
+            assert len(setup.requests) == 0
+            assert setup.incoming == []
+            await connection.close()
+
+    async def test_the_scope_closes_while_the_peer_may_still_connect(self, make: Callable[..., Setup], clock):
+        scope = TaskScope('race-test', strict=True, clock=clock)
+        setup = make(own_scope=scope, connect_mode=PeerConnectMode.RACE)
+        async with listening() as (port, _):
+            connection = await setup.connector.connect('bob', PeerKind.PEER, address=Endpoint(LOCALHOST, port))
+            await connection.close()
+
+            await scope.close(5)
+
+            assert len(setup.connector) == 0
+            assert setup.incoming == []
+            await eventually(lambda: clock.pending_timers == 0)
+
+    async def test_only_peer_connections_are_closed_early_when_unused(self, make: Callable[..., Setup], clock):
+        setup = make()
+        async with listening() as (port, _):
+            address = Endpoint(LOCALHOST, port)
+            peer = await setup.connector.connect('bob', PeerKind.PEER, address=address)
+            distributed = await setup.connector.connect('bob', PeerKind.DISTRIBUTED, address=address)
+
+            await clock.advance(PEER_UNUSED_TIMEOUT)
+
+            assert isinstance(peer, MessageConnection) and isinstance(distributed, MessageConnection)
+            assert peer.close_reason is CloseReason.TIMEOUT
+            assert distributed.close_reason is None
+            await peer.close()
+            await distributed.close()
 
 
 class Attempts:
@@ -385,7 +440,9 @@ class Attempts:
 class TestRaceOwnership:
     """A connection that an attempt makes is delivered or closed, whatever happens"""
 
-    async def test_both_attempts_succeeding_deliver_one_and_close_the_other(self, make: Callable[..., Setup]):
+    @pytest.mark.parametrize('kind', [PeerKind.PEER, PeerKind.FILE])
+    async def test_both_attempts_succeed(self, make: Callable[..., Setup], kind: PeerKind):
+        """The direct one wins, a peer (P) may be using the other one"""
         setup = make(connect_mode=PeerConnectMode.RACE)
         async with AsyncExitStack() as stack:
             attempts = Attempts(setup, [])
@@ -400,13 +457,43 @@ class TestRaceOwnership:
             setup.connector._direct = direct  # type: ignore[method-assign]
             setup.connector._indirect = indirect  # type: ignore[method-assign]
 
-            winner = await setup.connector.connect('bob', PeerKind.PEER)
+            winner = await setup.connector.connect('bob', kind)
+            await let_the_loop_run()
 
-            assert winner in (first, second)
-            loser = second if winner is first else first
-            assert not winner.closed.done()
-            assert loser.closed.done()
-            await winner.close()
+            assert winner is first
+            assert not first.closed.done()
+            assert second.closed.done() is (kind is PeerKind.FILE)
+            assert [late.connection for late in setup.incoming] == ([second] if kind is PeerKind.PEER else [])
+            await first.close()
+            await second.close()
+
+    async def test_the_indirect_connection_wins_before_the_direct_one_is_made(self, make: Callable[..., Setup]):
+        """The peer did not hear from the direct one, so it cannot be using it"""
+        setup = make(connect_mode=PeerConnectMode.RACE)
+        cancelled = asyncio.Event()
+        async with AsyncExitStack() as stack:
+            attempts = Attempts(setup, [])
+            made = await attempts.connection(stack)
+
+            async def direct(*args: object) -> MessageConnection:
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+                raise AssertionError
+
+            async def indirect(*args: object) -> MessageConnection:
+                return made
+
+            setup.connector._direct = direct  # type: ignore[method-assign]
+            setup.connector._indirect = indirect  # type: ignore[method-assign]
+
+            assert await setup.connector.connect('bob', PeerKind.PEER) is made
+
+            assert cancelled.is_set()
+            assert len(setup.scope) == 0
+            assert setup.incoming == []
+            await made.close()
 
     async def test_cancelled_while_the_losing_attempt_cleans_up(self, make: Callable[..., Setup]):
         setup = make(connect_mode=PeerConnectMode.RACE)
@@ -428,7 +515,7 @@ class TestRaceOwnership:
 
             setup.connector._direct = direct  # type: ignore[method-assign]
             setup.connector._indirect = indirect  # type: ignore[method-assign]
-            task = asyncio.ensure_future(setup.connector.connect('bob', PeerKind.PEER))
+            task = asyncio.ensure_future(setup.connector.connect('bob', PeerKind.FILE))
             await let_the_loop_run()  # the direct attempt won, the other one is cleaning up
             assert not task.done()
 
@@ -463,7 +550,7 @@ class TestRaceOwnership:
 
             setup.connector._direct = direct  # type: ignore[method-assign]
             setup.connector._indirect = indirect  # type: ignore[method-assign]
-            task = asyncio.ensure_future(setup.connector.connect('bob', PeerKind.PEER))
+            task = asyncio.ensure_future(setup.connector.connect('bob', PeerKind.FILE))
             await let_the_loop_run()
 
             task.cancel()

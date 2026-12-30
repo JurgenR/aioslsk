@@ -25,7 +25,7 @@ from ..protocol.codec import (
 )
 from ..protocol.errors import IncompleteFrameError
 from ..protocol.primitives import uint32
-from .constants import FRAME_READ_CHUNK
+from .constants import FRAME_PROGRESS_SIZE, FRAME_READ_CHUNK
 
 __all__ = [
     'BodyReader',
@@ -185,7 +185,7 @@ async def _read_exactly(reader: FrameReader, length: int) -> bytes:
 
 
 async def _read_body(reader: FrameReader, length: int, progress: Callable[[], None] | None) -> bytes:
-    if progress is None or length <= FRAME_READ_CHUNK:
+    if progress is None or length <= FRAME_PROGRESS_SIZE:
         try:
             return await reader.readexactly(length)
         except asyncio.IncompleteReadError as exc:
@@ -194,7 +194,7 @@ async def _read_body(reader: FrameReader, length: int, progress: Callable[[], No
     body = bytearray()
     while len(body) < length:
         try:
-            body += await reader.readexactly(min(FRAME_READ_CHUNK, length - len(body)))
+            body += await reader.readexactly(min(FRAME_PROGRESS_SIZE, length - len(body)))
         except asyncio.IncompleteReadError as exc:
             raise IncompleteFrameError(length, len(body) + len(exc.partial)) from exc
         progress()
