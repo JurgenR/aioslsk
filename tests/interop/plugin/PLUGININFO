@@ -1,0 +1,4 @@
+Version = "1"
+Authors = ["aioslsk"]
+Name = "Interoperability tests"
+Description = "Runs the commands received on stdin and stores the replies"
