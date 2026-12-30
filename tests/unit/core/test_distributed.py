@@ -31,6 +31,8 @@ from tests.waiting import eventually, let_the_loop_run
 ME = INFO.username
 LEVEL = m.DistributedBranchLevel.Request
 ROOT = m.DistributedBranchRoot.Request
+DEPTH = m.DistributedChildDepth.Request
+ACCEPT = m.AcceptChildren.Request
 SEARCH = m.DistributedSearchRequest.Request(0x31, 'searcher', 7, 'some song')
 FAST = 100 * 1024 * 5
 """The speed for 100 children, with the default ratio"""
@@ -404,6 +406,131 @@ class TestChildren:
         h.told()
         await h.say(child, m.DistributedChildDepth.Request(2**32 - 1))
         assert parent.sent == [m.DistributedChildDepth.Request(2**32 - 1)]
+        assert h.told() == []
+
+
+class TestDepth:
+    """The deepest child counts, whichever said something last"""
+
+    async def test_the_deepest_child_counts(self, h: Harness):
+        deep, shallow = await h.child('deep'), await h.child('shallow')
+        h.told()
+
+        await h.say(deep, DEPTH(3))
+        await h.say(shallow, DEPTH(0))
+
+        assert h.told() == [m.ChildDepth.Request(4), m.ChildDepth.Request(4)]
+
+    async def test_a_child_that_leaves_does_not_count(self, h: Harness):
+        deep, shallow, silent = await h.child('deep'), await h.child('shallow'), await h.child('silent')
+        await h.say(deep, DEPTH(3))
+        await h.say(shallow, DEPTH(0))
+        parent = await h.parent()
+        h.told()
+
+        await h.say(silent, None)
+        assert parent.sent == []
+
+        await h.say(deep, None)
+        await h.say(shallow, None)
+        assert parent.sent == [DEPTH(1), DEPTH(0)]
+        assert h.told() == []
+
+    async def test_a_reset_tells_it_once_and_not_to_the_parent_that_is_left(self, h: Harness):
+        for depth, name in enumerate(('a', 'b', 'c')):
+            await h.say(await h.child(name), DEPTH(depth))
+
+        parent = await h.parent()
+        parent.take()
+        h.told()
+
+        await h.wire.receive(m.ResetDistributed.Response())
+        await let_the_loop_run()
+
+        assert parent.sent == []
+        assert h.told() == [*place(0, ME, True), m.ChildDepth.Request(0)]
+
+    async def test_closing_says_nothing(self, h: Harness):
+        await h.say(await h.child(), DEPTH(1))
+        parent = await h.parent()
+        parent.take()
+        h.told()
+
+        await h.distributed.close()
+
+        assert parent.sent == []
+        assert h.told() == []
+
+
+class TestRoom:
+    """The server is told when we are full, and when there is room again"""
+
+    async def full(self, h: Harness) -> list[Peer]:
+        h.distributed.speed_changed(ME, 2 * 5 * 1024)
+        children = [await h.child('a')]
+        assert h.told()[-1] == ACCEPT(True)
+        children.append(await h.child('b'))
+        return children
+
+    async def test_it_is_told_when_that_changes(self, h: Harness):
+        first, second = await self.full(h)
+        assert h.told() == [ACCEPT(False)]
+
+        await h.say(first, None)
+        assert h.told() == [ACCEPT(True)]
+
+        await h.say(second, None)
+        assert h.told() == []
+
+    async def test_a_second_connection_of_a_child_takes_no_room(self, h: Harness):
+        h.distributed.speed_changed(ME, 2 * 5 * 1024)
+        h.told()
+
+        unused = await h.child('a')
+        await h.child('a')
+        await h.say(unused, None)
+
+        assert h.told() == []
+
+    async def test_a_speed_that_leaves_no_room_for_more(self, h: Harness):
+        await h.child('a')
+        await h.child('b')
+        h.told()
+
+        h.distributed.speed_changed(ME, 2 * 5 * 1024)
+
+        assert h.told() == [ACCEPT(False)]
+        assert h.distributed.children == ('a', 'b')
+
+    async def test_the_next_session_is_told_as_well(self, h: Harness):
+        first, _ = await self.full(h)
+        h.told()
+
+        h.distributed.session_ended()
+        h.distributed.session_started(INFO)
+        assert h.told() == [*place(0, ME, True), ACCEPT(False)]
+
+        # Room that comes without a session is what the next one starts with
+        h.distributed.session_ended()
+        await h.say(first, None)
+        h.distributed.session_started(INFO)
+        assert h.told() == place(0, ME, True)
+
+    async def test_a_reset_makes_room(self, h: Harness):
+        await self.full(h)
+        h.told()
+
+        await h.wire.receive(m.ResetDistributed.Response())
+        await let_the_loop_run()
+
+        assert h.told() == [ACCEPT(True)]
+
+    async def test_closing_says_nothing(self, h: Harness):
+        await self.full(h)
+        h.told()
+
+        await h.distributed.close()
+
         assert h.told() == []
 
 
