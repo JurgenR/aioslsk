@@ -1111,7 +1111,7 @@ class TestWhatTheEventsShow:
         assert event.queue is not None and event.queue.waiting_for is QueueWait.RETRY
         assert event == h.service.snapshot(record)
 
-    async def test_the_queued_event_of_a_transfer_whose_peer_is_away_says_so(self, h: Harness):
+    async def test_the_queued_event_of_a_transfer_whose_peer_is_offline_says_so(self, h: Harness):
         h.users.statuses['alice'] = UserStatus.OFFLINE
         record = await h.download()
         await h.settle()

@@ -1584,7 +1584,7 @@ class TransferController:
                     continue
 
                 retry = record.data.retry
-                if retry is cleared and retry.next_attempt_at is not None and not self._is_away(record.username):
+                if retry is cleared and retry.next_attempt_at is not None and not self._is_offline(record.username):
                     self._service.set_retry(record, replace(retry, next_attempt_at=None))
 
                 self._schedule(record)
@@ -1592,9 +1592,9 @@ class TransferController:
             self._start_uploads()
             await self._clock.sleep(0)
 
-    def _is_away(self, username: str) -> bool:
-        """The peer is not there now: an old message that it came back does
-        not clear the delay of a peer that went away again
+    def _is_offline(self, username: str) -> bool:
+        """An old message that the peer came online does not clear the delay
+        of a peer that is offline again
         """
         return self._users.status(username) is UserStatus.OFFLINE
 
