@@ -161,8 +161,9 @@ class TestBudget:
 
         blocking.release.set()
         await asyncio.gather(*tasks)
-        assert decoder.in_flight == 0
+        # The result can be there just before the thread is done with the decode
         await decoder.close()
+        assert decoder.in_flight == 0
 
     async def test_readers_wait_when_the_queue_is_full(self, blocking: Blocking):
         decoder = Decoder(budget=1, queue=1, threshold=1)
