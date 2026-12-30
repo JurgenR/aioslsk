@@ -60,6 +60,11 @@ jobs:
       matrix:
         os: ["ubuntu-latest", "windows-latest", "macos-latest"]
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        include:
+          - os: macos-15-intel
+            python-version: "3.11"
+          - os: macos-15-intel
+            python-version: "3.15"
         exclude:
           - os: macos-latest
             python-version: "3.12"
@@ -92,9 +97,11 @@ jobs:
         run: |
           uv sync --locked
 
+      # Creating files, sockets and processes is slow on Windows, one process
+      # does not finish within the time limit
       - name: Test with pytest
         run: |
-          uv run pytest --junitxml=test-reports/report-${{ matrix.os }}-${{ matrix.python-version }}.xml -o junit_suite_name=suite-${{ matrix.os }}-${{ matrix.python-version }}
+          uv run pytest ${{ runner.os == 'Windows' && '-n 4' || '' }} --junitxml=test-reports/report-${{ matrix.os }}-${{ matrix.python-version }}.xml -o junit_suite_name=suite-${{ matrix.os }}-${{ matrix.python-version }}
 
       - uses: actions/upload-artifact@v7
         if: always()
