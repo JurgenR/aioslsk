@@ -343,6 +343,19 @@ A download that fails for a reason that can pass, such as a connection that is l
 tells when, and how often it was tried. This goes on without end, unless
 :class:`~aioslsk.config.RetryPolicy` has a maximum
 
+When the user cannot be reached, all downloads from that user wait for the same time. They are asked
+for as soon as there is contact with the user again
+
+A user can also refuse a file for now, because there is too much in the queue (``Too many files``,
+``Too many megabytes``) or because their client is closing (``Pending shutdown.``). The download
+stays ``QUEUED``: ``snapshot().queue.waiting_for`` is ``QueueWait.REFUSED`` and
+``snapshot().queue.remote_reason`` is what the user said. This does not count as a failure. The files
+that were refused are asked for again by themselves, some at a time:
+
+* when the user has sent the files that were accepted
+* after 10 minutes, when nothing is being downloaded from the user
+* when the user comes online again, or after a new login
+
 
 Managing transfers
 ------------------

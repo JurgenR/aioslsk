@@ -30,6 +30,8 @@ class QueueInfo:
     position: int | None = None
     """The place in the queue, ``None`` when it is not known"""
     waiting_for: QueueWait | None = None
+    remote_reason: str | None = None
+    """What the peer said, as it said it, when it refused the file for now"""
 
 
 @dataclass(frozen=True, slots=True)
