@@ -250,9 +250,11 @@ class QueueLocation(enum.StrEnum):
     """Who holds the transfer in its queue"""
 
     LOCAL = 'local'
-    """Our own queue, an upload that waits for a slot"""
+    """We do: an upload, or a download that is not remotely queued"""
     REMOTE = 'remote'
-    """The queue of the peer, a download that waits for the peer to start it"""
+    """The peer does: a download that is remotely queued. It was requested and
+    the peer did not refuse it, a peer does not confirm it
+    """
 
 
 class QueueWait(enum.StrEnum):
@@ -261,6 +263,11 @@ class QueueWait(enum.StrEnum):
     SLOT = 'slot'
     PEER_ONLINE = 'peer_online'
     RETRY = 'retry'
+    TEMPORARILY_REFUSED = 'temporarily_refused'
+    """The user does not want it in the queue for now, because there is too
+    much in it already or because their client is closing. It is asked for
+    again by itself
+    """
 
 
 class AttemptStep(enum.StrEnum):

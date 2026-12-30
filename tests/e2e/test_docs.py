@@ -263,6 +263,16 @@ async def during_progress(world: World) -> None:
         await world.clock.advance(0.5)
 
 
+async def during_queued(world: World) -> None:
+    """A download from a user who is not there"""
+    await eventually(lambda: 'print_queued' in world.names)
+    away = await world.start('away')
+    await away.stop()
+    transfer = await world.names['client'].transfers.download('away', 'Music\\Artist\\01 - Track.flac')
+    await eventually(lambda: transfer.snapshot().queue.waiting_for is not None)
+    world.names['print_queued'](transfer)
+
+
 async def during_wishlist(world: World) -> None:
     await eventually(lambda: 'on_started' in world.names)
     await world.clock.advance(3600)
@@ -293,6 +303,7 @@ DURING: Mapping[str, Callable[[World], Awaitable[None]]] = {
     'raw': during_raw,
     'disconnected': during_disconnected,
     'progress': during_progress,
+    'queued': during_queued,
     'wishlist': during_wishlist,
     'chat': during_chat,
 }
@@ -364,6 +375,7 @@ DONE: Mapping[str, Done] = {
     'download': Done(('complete', '01 - Track.flac'), downloaded),
     'manage': Done(('Music\\Artist\\01 - Track.flac',), lambda w: downloaded(w) and not client_of(w).transfers.list()),
     'progress': Done(('Music\\Artist\\01 - Track.flac', f'of {len(TRACK)}')),
+    'queued': Done(('user is offline : away',)),
     'read-download': Done(check=lambda w: w.names['digest'].digest() == hashlib.sha256(TRACK).digest()),
     'download-directory': Done((str(Path('Artist') / '01 - Track.flac'),)),
     'destination-policy': Done(check=policy),

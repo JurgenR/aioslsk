@@ -13,6 +13,7 @@ from aioslsk._core.transfers.attempts import AttemptOutcome
 from aioslsk._core.transfers.record import InvalidTransition, TransferRecord
 from aioslsk._core.transfers.controller import STATUS_TIMEOUT, SWEEP_INTERVAL, _Phase
 from aioslsk._core.transfers.destination import DestinationPlanner
+from aioslsk._core.transfers.peer_waits import MIN_BATCH, REFUSED_DELAY
 from aioslsk._core.transfers.service import TransferService, to_stored
 from aioslsk._model.config import DownloadConfig, RetryPolicy, TransferConfig
 from aioslsk._model.enums import (
@@ -25,7 +26,7 @@ from aioslsk._model.enums import (
 )
 from aioslsk._model.errors import PeerError
 from aioslsk._model.events import Event, TransferStateChanged
-from aioslsk._model.transfers import QueueInfo
+from aioslsk._model.transfers import QueueInfo, RetryInfo
 from aioslsk._transport.requests import RequestRegistry
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
@@ -652,6 +653,170 @@ class TestWhatThePeerSays:
         assert len(h.requests) == 0
 
 
+class TestRefusedForNow:
+    """The peer can take the file later: too much is in the queue, or the
+    client is closing
+    """
+
+    async def refused(self, h: Harness, count: int, reason: str = 'Too many files') -> list[TransferRecord]:
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        records = [await h.download(filename=f'f{number}') for number in range(count)]
+        await h.settle()
+        for record in records:
+            h.controller.queue_failed(record, reason)
+
+        h.peers.sent.clear()
+        return records
+
+    @pytest.mark.parametrize('reason', ['Too many files', 'Too many megabytes', 'Pending shutdown.', 'too many files.'])
+    async def test_the_download_waits_and_says_why(self, h: Harness, reason: str):
+        h.policy = RetryPolicy(max_failures_without_progress=1)
+
+        [record] = await self.refused(h, 1, reason)
+
+        assert record.state is S.QUEUED
+        assert record.activity.queue == QueueInfo(
+            QueueLocation.LOCAL, waiting_for=QueueWait.TEMPORARILY_REFUSED, remote_reason=reason
+        )
+        assert record.data.retry.attempts == 0
+        assert record.data.failure is None
+
+    async def test_it_is_asked_for_again_in_parts(self, h: Harness):
+        records = await self.refused(h, MIN_BATCH + 1)
+
+        await h.clock.advance(REFUSED_DELAY)
+        await h.settle()
+
+        assert h.peers.asked() == MIN_BATCH
+        assert records[0].activity.queue == QueueInfo(QueueLocation.REMOTE)
+        last = records[-1].activity.queue
+        assert last is not None and last.waiting_for is QueueWait.TEMPORARILY_REFUSED
+
+    async def test_the_last_accepted_download_that_completes_asks_again(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        accepted = await h.download(filename='accepted')
+        await self.refused(h, 1)
+
+        h.controller._move(accepted, S.CONNECTING)
+        h.controller._move(accepted, S.TRANSFERRING)
+        await h.settle()
+        assert h.peers.asked() == 0
+
+        h.controller._move(accepted, S.COMPLETE)
+        await h.settle()
+        assert h.peers.asked() == 1
+
+    async def test_the_user_who_comes_back_is_asked_at_once(self, h: Harness):
+        [record] = await self.refused(h, 1)
+
+        h.online('alice', UserStatus.OFFLINE)
+        await h.settle()
+        assert record.activity.queue == QueueInfo(QueueLocation.LOCAL, waiting_for=QueueWait.PEER_ONLINE)
+        assert h.controller.in_flight() == 0
+
+        h.online()
+        await h.settle()
+        assert h.peers.asked() == 1
+
+    async def test_a_new_session_asks_at_once(self, h: Harness):
+        [record] = await self.refused(h, 1)
+        h.controller.session_ended()
+        assert record.activity.queue == QueueInfo(QueueLocation.LOCAL)
+        h.controller.queue_failed(record, 'Too many files')  # was on its way
+
+        h.controller.session_started(INFO)
+        await h.settle()
+
+        assert h.peers.asked() == 1
+
+    async def test_the_sweep_leaves_it_alone(self, h: Harness, caplog: pytest.LogCaptureFixture):
+        await self.refused(h, 1)
+        caplog.clear()
+
+        await h.clock.advance(SWEEP_INTERVAL * 3)
+        await h.settle()
+
+        assert h.peers.asked() == 0
+        assert caplog.records == []
+
+    async def test_the_peer_that_offers_the_file_anyway(self, h: Harness):
+        [record] = await self.refused(h, 1)
+
+        h.controller._move(record, S.CONNECTING)
+
+        assert h.controller.in_flight() == 0
+
+    @pytest.mark.parametrize('progressed', [False, True])
+    async def test_during_a_try(self, h: Harness, progressed: bool):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        record = await h.download()
+        await h.settle()
+        h.service.set_retry(record, RetryInfo(attempts=2))
+        h.controller._move(record, S.CONNECTING)
+        h.controller.queue_failed(record, 'Pending shutdown.')
+        assert record.state is S.CONNECTING
+
+        await h.end_try(record, AttemptOutcome.failed(F.INTERRUPTED, 'it failed', progressed=progressed))
+
+        assert record.state is S.QUEUED
+        assert record.data.retry.attempts == (0 if progressed else 2)
+        event = h.events[-1]
+        assert isinstance(event, TransferStateChanged)
+        assert event.snapshot.queue is not None
+        assert event.snapshot.queue.waiting_for is QueueWait.TEMPORARILY_REFUSED
+        assert event.snapshot.queue.remote_reason == 'Pending shutdown.'
+
+    async def test_pausing_it_leaves_no_timer(self, h: Harness):
+        [record] = await self.refused(h, 1)
+
+        await h.controller.pause(record)
+
+        assert h.controller.in_flight() == 0
+
+
+class TestUnreachableUser:
+    async def test_the_downloads_wait_together(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        h.peers.error = lost()
+        first = await h.download(filename='a')
+        await h.settle()
+        await h.clock.advance(1)
+        second = await h.download(filename='b')
+        await h.settle()
+
+        next_at = first.data.retry.next_attempt_at
+        assert next_at is not None and second.data.retry.next_attempt_at == next_at
+
+    async def test_a_request_that_is_sent_releases_the_others(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        h.peers.error = lost()
+        first = await h.download(filename='a')
+        await h.settle()
+        h.peers.error = None
+        h.peers.sent.clear()
+
+        await h.download(filename='b')
+        await h.settle()
+
+        assert h.peers.asked() == 2
+        assert first.data.retry.next_attempt_at is None
+        assert h.controller.in_flight() == 0
+
+    async def test_an_interrupted_download_keeps_its_own_delay(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        interrupted = await h.download(filename='a')
+        await h.settle()
+        await h.fail_try(interrupted)
+        next_at = interrupted.data.retry.next_attempt_at
+        assert next_at is not None
+
+        await h.download(filename='b')
+        await h.settle()
+
+        assert interrupted.data.retry.next_attempt_at == next_at
+        assert h.controller.in_flight() == 1
+
+
 class TestSweep:
     async def test_what_no_trigger_started_is_started_and_said(self, h: Harness, caplog: pytest.LogCaptureFixture):
         record = await h.download()
@@ -931,6 +1096,60 @@ class TestWhatTheEventsShow:
         h.online('alice', UserStatus.OFFLINE)
 
         assert record.activity.queue is not None and record.activity.queue.position is None
+
+
+class TestRemotelyQueued:
+    """Whether the peer has the file in the queue, as far as is known"""
+
+    def where(self, record: TransferRecord) -> QueueLocation:
+        assert record.activity.queue is not None
+        return record.activity.queue.where
+
+    async def test_only_once_the_request_is_sent(self, h: Harness):
+        h.peers.hold = asyncio.Event()
+        record = await h.download()
+        await h.settle()
+        assert self.where(record) is QueueLocation.LOCAL  # the status is not known
+
+        h.online()
+        await h.settle()
+        assert self.where(record) is QueueLocation.LOCAL  # it is being sent
+
+        h.peers.hold.set()
+        await h.settle()
+        assert self.where(record) is QueueLocation.REMOTE
+
+    async def test_not_when_the_request_fails(self, h: Harness):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        h.peers.error = lost()
+
+        record = await h.download()
+        await h.settle()
+
+        assert self.where(record) is QueueLocation.LOCAL
+
+    @pytest.mark.parametrize('end', ['offline', 'session', 'refused', 'failed', 'paused'])
+    async def test_not_any_more(self, h: Harness, end: str):
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        record = await h.download()
+        await h.settle()
+        assert self.where(record) is QueueLocation.REMOTE
+
+        if end == 'offline':
+            h.online(status=UserStatus.OFFLINE)
+        elif end == 'session':
+            h.controller.session_ended()
+        elif end == 'refused':
+            h.controller.queue_failed(record, 'Too many files')
+        elif end == 'failed':
+            h.controller.upload_failed(record)
+        else:
+            h.peers.hold = asyncio.Event()
+            await h.controller.pause(record)
+            await h.controller.resume(record)
+
+        await h.settle()
+        assert self.where(record) is QueueLocation.LOCAL
 
 
 class TestLateReplies:

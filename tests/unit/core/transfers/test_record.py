@@ -187,7 +187,7 @@ class TestFields:
         go(record, S.QUEUED)
 
         assert record.activity.queue is not None
-        assert record.activity.queue.where is QueueLocation.REMOTE
+        assert record.activity.queue.where is QueueLocation.LOCAL
         assert (record.activity.step, record.activity.speed) == (None, 0.0)
 
         go(record, S.CONNECTING)
