@@ -41,6 +41,7 @@ dev = [
     "import-linter>=2.1,<3",
     "hypothesis>=6.100,<7",
     "pytest-xdist>=3.6,<4.0",
+    "dirty-equals>=0.11,<0.12",
 ]
 tools = [
     "pyshark>=0.6,<0.7",
