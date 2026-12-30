@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 import hashlib
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -126,6 +127,30 @@ async def world(tmp_path: Path, mock_server: tuple[MockServer, int]) -> AsyncIte
     yield world
     for client in world.clients:
         await client.stop()
+
+
+@asynccontextmanager
+async def cannot_be_reached(server: MockServer, *usernames: str) -> AsyncIterator[None]:
+    """The server gives a port of these users that nobody listens on
+
+    Two users who both cannot be reached cannot connect to each other: the
+    server asks the other one to connect when a direct connection fails
+    """
+    users = [server.find_peer_by_name(username).user for username in usernames]
+    # A client tells its port after it is logged in
+    await eventually(lambda: all(user.port for user in users))
+    ports = [user.port for user in users]
+    # Not one that is taken without listening: macOS does not refuse a
+    # connection to that, it takes until the time is up
+    for user in users:
+        user.port = free_port()
+
+    try:
+        yield
+
+    finally:
+        for user, port in zip(users, ports, strict=True):
+            user.port = port
 
 
 async def finished(transfer_wait: Awaitable[Any]) -> Any:
@@ -664,6 +689,114 @@ class TestWaitingAndFailing:
             finished_at=IsNow(tz=UTC, delta=60),
             connecting_step=None,
         )
+
+    async def test_a_user_who_is_online_and_cannot_be_reached(self, world: World, mock_server: tuple[MockServer, int]):
+        alice = await world.uploader()
+        bob = StrictClient(world.config('bob', backoff=3600))
+        world.clients.append(bob)
+        await bob.start()
+
+        async with cannot_be_reached(mock_server[0], 'alice', 'bob'):
+            transfer = await bob.transfers.download('alice', FILE)
+            await eventually(lambda: transfer.snapshot().retry.attempts)
+
+        in_an_hour = datetime.now(UTC) + timedelta(hours=1)
+        assert transfer.snapshot() == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.QUEUED,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=None,
+            queue=QueueInfo(QueueLocation.LOCAL, position=None, waiting_for=QueueWait.RETRY, remote_reason=None),
+            retry=RetryInfo(
+                attempts=1,
+                next_attempt_at=IsDatetime(approx=in_an_hour, delta=timedelta(minutes=13)),
+                last_failure=TransferFailure.CONNECTION_FAILED,
+            ),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=None,
+            connecting_step=None,
+        )
+        assert alice.queued == []
+
+    async def test_a_user_who_can_be_reached_again(self, world: World, mock_server: tuple[MockServer, int]):
+        alice = await world.uploader()
+        bob = await world.start('bob')
+
+        async with cannot_be_reached(mock_server[0], 'alice', 'bob'):
+            transfer = await bob.transfers.download('alice', FILE)
+            await eventually(lambda: transfer.snapshot().retry.attempts)
+            assert alice.queued == []
+
+        snapshot = await finished(transfer.wait())
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=world.target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert digest(world.target.read_bytes()) == digest(DATA)
+        assert alice.queued == [FILE]
+
+    async def test_a_user_who_cannot_be_reached_too_often(self, world: World, mock_server: tuple[MockServer, int]):
+        alice = await world.uploader()
+        config = world.config('bob')
+        retry = replace(config.transfers.retry, max_failures_without_progress=2)
+        bob = StrictClient(replace(config, transfers=replace(config.transfers, retry=retry)))
+        world.clients.append(bob)
+        await bob.start()
+
+        async with cannot_be_reached(mock_server[0], 'alice', 'bob'):
+            transfer = await bob.transfers.download('alice', FILE)
+            snapshot = await finished(transfer.wait())
+
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.FAILED,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=2, next_attempt_at=None, last_failure=TransferFailure.CONNECTION_FAILED),
+            failure=FailureInfo(
+                TransferFailure.ATTEMPTS_EXHAUSTED,
+                remote_reason=None,
+                message='2 failures without progress, the last : connection_failed',
+            ),
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert alice.queued == []
 
     async def test_a_download_that_fails_too_often(self, world: World):
         await world.uploader(cut_at=0)
