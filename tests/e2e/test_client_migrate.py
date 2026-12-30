@@ -5,14 +5,16 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from datetime import UTC
 import errno
 import os
 from pathlib import Path
 
+from dirty_equals import IsNow, IsPositiveInt
 import pytest
 import pytest_asyncio
 
-from aioslsk import ShareStatus
+from aioslsk import RetryInfo, ShareStatus, TransferDirection, TransferSnapshot
 from aioslsk._core.shares import walk
 from aioslsk._model.config import SharedDirectoryConfig, SharesConfig
 from aioslsk._model.enums import TransferState
@@ -61,8 +63,26 @@ async def test_a_download_goes_on_where_version_1_was(world: World):
     snapshot = await finished(transfer.wait())
 
     assert report.resumed == 1
-    assert snapshot.state is TransferState.COMPLETE  # type: ignore[attr-defined]
-    assert snapshot.local_path == world.target  # type: ignore[attr-defined]
+    assert snapshot == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=FILE,
+        state=TransferState.COMPLETE,
+        size=len(DATA),
+        bytes_transferred=len(DATA),
+        speed=0.0,
+        destination=world.target,
+        incomplete_path=None,
+        local_path=world.target,
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
     assert digest(world.target.read_bytes()) == digest(DATA)
     assert [offer.offset for offer in alice.offers] == [RECEIVED]
 
@@ -90,15 +110,56 @@ async def test_others_get_a_file_by_the_name_of_version_1(world: World):
     transfer = await bob.transfers.download('carol', '@@abcde\\Album\\song.flac')
     snapshot = await finished(transfer.wait())
 
-    assert digest(snapshot.local_path.read_bytes()) == digest(DATA)  # type: ignore[attr-defined]
+    target = world.root / 'downloads' / 'song.flac'
+    assert snapshot == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='carol',
+        remote_path='@@abcde\\Album\\song.flac',
+        state=TransferState.COMPLETE,
+        size=len(DATA),
+        bytes_transferred=len(DATA),
+        speed=0.0,
+        destination=target,
+        incomplete_path=None,
+        local_path=target,
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
+    assert digest(target.read_bytes()) == digest(DATA)
+    await eventually(lambda: carol.transfers.list()[0].state is TransferState.COMPLETE)
+    [upload] = carol.transfers.list()
+    assert upload.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path='@@abcde\\Album\\song.flac',
+        state=TransferState.COMPLETE,
+        size=len(DATA),
+        bytes_transferred=len(DATA),
+        speed=0.0,
+        destination=None,
+        incomplete_path=None,
+        local_path=music / 'Album' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
     [found] = (await carol.shares.search('song')).files
     assert (found.remote_path, found.attributes.duration) == ('@@abcde\\Album\\song.flac', 200)
 
 
 @pytest.mark.parametrize('moved', [False, True])
-async def test_a_download_after_an_import_that_crashed(
-    world: World, moved: bool, monkeypatch: pytest.MonkeyPatch
-):
+async def test_a_download_after_an_import_that_crashed(world: World, moved: bool, monkeypatch: pytest.MonkeyPatch):
     """Before the part got its new name, or before that was stored"""
     alice = await world.uploader()
     world.target.parent.mkdir()
@@ -131,7 +192,27 @@ async def test_a_download_after_an_import_that_crashed(
     snapshot = await finished(transfer.wait())
 
     assert [offer.offset for offer in alice.offers] == [RECEIVED]
-    assert digest(snapshot.local_path.read_bytes()) == digest(DATA)  # type: ignore[attr-defined]
+    assert snapshot == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=FILE,
+        state=TransferState.COMPLETE,
+        size=len(DATA),
+        bytes_transferred=len(DATA),
+        speed=0.0,
+        destination=world.target,
+        incomplete_path=None,
+        local_path=world.target,
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
+    assert digest(world.target.read_bytes()) == digest(DATA)
 
 
 async def test_a_share_that_was_not_finished_is_scanned(world: World, monkeypatch: pytest.MonkeyPatch):

@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 import os
 from pathlib import Path
 import shutil
 import threading
 
+from dirty_equals import IsPositiveInt
 import pytest
 import pytest_asyncio
 
@@ -23,10 +24,14 @@ from aioslsk import (
     DirectoryListing,
     RemoteFile,
     RemoteSharesStatus,
+    RetryInfo,
     SearchKind,
     ShareAccess,
     ShareId,
     ShareStatus,
+    TransferDirection,
+    TransferSnapshot,
+    TransferState,
 )
 from aioslsk.config import DownloadConfig, NetworkConfig, SharedDirectoryConfig, SharesConfig, TransferConfig
 from aioslsk.errors import ClientStoppedError, PeerError, ShareError
@@ -103,9 +108,7 @@ async def make(clock: ManualClock, tmp_path: Path) -> AsyncIterator[Callable[...
     def build(*directories: SharedDirectoryConfig, extractor=lambda path: None, **shares: object) -> Sharer:
         config = Config(
             Credentials('alice', 'secret'),
-            NetworkConfig(
-                server_host=LOCALHOST, server_port=port, listening_port=0, obfuscated_port=0, upnp=False
-            ),
+            NetworkConfig(server_host=LOCALHOST, server_port=port, listening_port=0, obfuscated_port=0, upnp=False),
             data_dir=tmp_path / 'data',
             shares=SharesConfig(directories, **shares),  # type: ignore[arg-type]
         )
@@ -694,9 +697,7 @@ async def test_a_disk_that_is_gone_after_a_restart(make, music: Path, monkeypatc
 
 
 @pytest.mark.parametrize('at_once', [True, False])
-async def test_files_that_were_moved_off_a_disk(
-    make, music: Path, at_once: bool, monkeypatch: pytest.MonkeyPatch
-):
+async def test_files_that_were_moved_off_a_disk(make, music: Path, at_once: bool, monkeypatch: pytest.MonkeyPatch):
     """The directory is added again to say that it is not on the disk any more"""
     mounts = {str(music.resolve()), str(music.parent.resolve())}
     monkeypatch.setattr(os.path, 'ismount', lambda path: str(path) in mounts)
@@ -781,13 +782,51 @@ async def test_downloading_a_directory_of_another_client(make, music: Path, tmp_
     try:
         transfers = await bob.transfers.download_directory('alice', 'Music\\album')
         async with asyncio.timeout(20):
-            for transfer in transfers:
-                await transfer.wait()
+            snapshots = [await transfer.wait() for transfer in transfers]
 
-        assert [transfer.remote_path for transfer in transfers] == [
-            'Music\\album\\song.mp3',
-            'Music\\album\\CD1\\first.mp3',
-        ]
+        album = tmp_path / 'downloads' / 'album'
+        song, first = snapshots
+        # The clock of the clients stands still
+        assert song == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path='Music\\album\\song.mp3',
+            state=TransferState.COMPLETE,
+            size=len('x'),
+            bytes_transferred=len('x'),
+            speed=0.0,
+            destination=album / 'song.mp3',
+            incomplete_path=None,
+            local_path=album / 'song.mp3',
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC),
+            started_at=datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC),
+            finished_at=datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC),
+            connecting_step=None,
+        )
+        assert first == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path='Music\\album\\CD1\\first.mp3',
+            state=TransferState.COMPLETE,
+            size=len('first'),
+            bytes_transferred=len('first'),
+            speed=0.0,
+            destination=album / 'CD1' / 'first.mp3',
+            incomplete_path=None,
+            local_path=album / 'CD1' / 'first.mp3',
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC),
+            started_at=datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC),
+            finished_at=datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC),
+            connecting_step=None,
+        )
         assert (tmp_path / 'downloads' / 'album' / 'song.mp3').read_text() == 'x'
         assert (tmp_path / 'downloads' / 'album' / 'CD1' / 'first.mp3').read_text() == 'first'
 

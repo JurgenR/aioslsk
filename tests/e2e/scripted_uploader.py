@@ -13,6 +13,7 @@ import logging
 
 from aioslsk import Client
 from aioslsk._transport.connection import FileConnection, MessageConnection
+from aioslsk._transport.errors import ConnectionLost
 from aioslsk._transport.types import PeerKind
 from aioslsk.protocol import messages as m
 
@@ -107,6 +108,9 @@ class ScriptedUploader:
 
             await file.send_from(_Source(body), len(body), lambda count: None)
             offer.sent = len(body)
+
+        except ConnectionLost:
+            logger.debug("the downloader does not want %s any more", filename)
 
         finally:
             await file.close()

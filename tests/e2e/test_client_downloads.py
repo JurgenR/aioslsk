@@ -10,13 +10,29 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 import hashlib
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
+from dirty_equals import IsDatetime, IsInstance, IsNow, IsOneOf, IsPositiveInt, IsStr
 import pytest
 import pytest_asyncio
 
-from aioslsk import Client, ClientState, Config, Credentials, ShareStatus
+from aioslsk import (
+    AttemptStep,
+    Client,
+    ClientState,
+    Config,
+    Credentials,
+    FailureInfo,
+    QueueInfo,
+    QueueLocation,
+    QueueWait,
+    RetryInfo,
+    ShareStatus,
+    TransferDirection,
+    TransferSnapshot,
+)
 from aioslsk._core.storage.memory import MemoryDownloadStorage
 from aioslsk._model.config import (
     DownloadConfig,
@@ -34,7 +50,7 @@ from aioslsk.errors import (
     TransferFailedError,
     TransferRemovedError,
 )
-from aioslsk.events import TransferAdded, TransferEvent, TransferStateChanged
+from aioslsk.events import TransferAdded, TransferEvent, TransferRemoved, TransferStateChanged
 from tests.e2e.mock.server import MockServer
 from tests.e2e.scripted_uploader import ScriptedUploader
 from tests.e2e.test_mock_server import free_port
@@ -112,7 +128,7 @@ async def world(tmp_path: Path, mock_server: tuple[MockServer, int]) -> AsyncIte
         await client.stop()
 
 
-async def finished(transfer_wait: Awaitable[object]) -> object:
+async def finished(transfer_wait: Awaitable[Any]) -> Any:
     async with asyncio.timeout(DEADLINE):
         return await transfer_wait
 
@@ -125,11 +141,28 @@ class TestDownload:
         transfer = await bob.transfers.download('alice', FILE)
         snapshot = await finished(transfer.wait())
 
-        assert snapshot.state is TransferState.COMPLETE  # type: ignore[attr-defined]
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=world.target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert snapshot.created_at <= snapshot.started_at <= snapshot.finished_at
         assert digest(world.target.read_bytes()) == digest(DATA)
-        assert snapshot.local_path == world.target  # type: ignore[attr-defined]
-        assert snapshot.destination == world.target  # type: ignore[attr-defined]
-        assert snapshot.bytes_transferred == len(DATA)  # type: ignore[attr-defined]
         assert alice.queued == [FILE]
         # What is left of the partial data goes after the download is complete
         await eventually(lambda: not list((world.root / 'downloads' / '.incomplete').iterdir()))
@@ -145,8 +178,28 @@ class TestDownload:
         await eventually(lambda: bob.shares.directories[0].status is ShareStatus.READY)
 
         transfer = await bob.transfers.download('alice', FILE)
-        await finished(transfer.wait())
+        snapshot = await finished(transfer.wait())
 
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=world.target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
         await eventually(lambda: bob.shares.stats().files == 1)
         file = await bob.shares.get_file('downloads\\01 - Track.flac')
         assert file is not None
@@ -160,17 +213,98 @@ class TestDownload:
 
         transfer = await bob.transfers.download('alice', FILE)
         await finished(transfer.wait())
-        await eventually(
-            lambda: (
-                events
-                and getattr(events[-1], 'snapshot', None) is not None
-                and events[-1].snapshot.state is TransferState.COMPLETE
-            )
-        )  # type: ignore[attr-defined]
+        await eventually(lambda: len(events) == 4)
 
-        assert isinstance(events[0], TransferAdded)
-        states = [e.snapshot.state for e in events if isinstance(e, TransferStateChanged)]
-        assert states == [TransferState.CONNECTING, TransferState.TRANSFERRING, TransferState.COMPLETE]
+        added, connecting, transferring, complete = events
+        assert isinstance(added, TransferAdded)
+        assert added.snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.QUEUED,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=None,
+            queue=QueueInfo(QueueLocation.LOCAL, position=None, waiting_for=None, remote_reason=None),
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=None,
+            connecting_step=None,
+        )
+        assert isinstance(connecting, TransferStateChanged)
+        assert connecting.previous is TransferState.QUEUED
+        assert connecting.snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.CONNECTING,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=None,
+            connecting_step=AttemptStep.NEGOTIATING,
+        )
+        assert isinstance(transferring, TransferStateChanged)
+        assert transferring.previous is TransferState.CONNECTING
+        assert transferring.snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.TRANSFERRING,
+            size=len(DATA),
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=IsInstance(Path),
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=None,
+            connecting_step=AttemptStep.TRANSFERRING,
+        )
+        assert transferring.snapshot.incomplete_path.parent == world.target.parent / '.incomplete'
+        assert transferring.snapshot.incomplete_path.name.endswith(world.target.name)
+        assert isinstance(complete, TransferStateChanged)
+        assert complete.previous is TransferState.TRANSFERRING
+        assert complete.snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=world.target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
 
     async def test_a_download_that_exists_is_returned(self, world: World):
         await world.uploader()
@@ -183,20 +317,72 @@ class TestDownload:
         assert len({first, second}) == 1
         assert bob.transfers.get(first.id) == first
         assert bob.transfers.list() == [first]
-        await finished(first.wait())
+        snapshot = await finished(first.wait())
+        assert (
+            snapshot
+            == second.snapshot()
+            == TransferSnapshot(
+                id=IsPositiveInt,
+                direction=TransferDirection.DOWNLOAD,
+                username='alice',
+                remote_path=FILE,
+                state=TransferState.COMPLETE,
+                size=len(DATA),
+                bytes_transferred=len(DATA),
+                speed=0.0,
+                destination=world.target,
+                incomplete_path=None,
+                local_path=world.target,
+                queue=None,
+                retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+                failure=None,
+                created_at=IsNow(tz=UTC, delta=60),
+                started_at=IsNow(tz=UTC, delta=60),
+                finished_at=IsNow(tz=UTC, delta=60),
+                connecting_step=None,
+            )
+        )
 
-    async def test_a_refusal_fails_the_transfer(self, world: World):
-        await world.uploader(refuse='File not shared.')
+    @pytest.mark.parametrize(
+        ('reason', 'failure'),
+        [
+            ('File not shared.', TransferFailure.FILE_NOT_SHARED),
+            ('File read error.', TransferFailure.REMOTE_READ_ERROR),
+            ('Banned', TransferFailure.REMOTE_REJECTED),
+        ],
+    )
+    async def test_a_refusal_fails_the_transfer(self, world: World, reason: str, failure: TransferFailure):
+        await world.uploader(refuse=reason)
         bob = await world.start('bob')
 
         transfer = await bob.transfers.download('alice', FILE)
         snapshot = await finished(transfer.wait())
 
-        assert snapshot.state is TransferState.FAILED  # type: ignore[attr-defined]
-        assert snapshot.failure.reason is TransferFailure.FILE_NOT_SHARED  # type: ignore[attr-defined]
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.FAILED,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=FailureInfo(failure, remote_reason=reason, message=f'the peer refused : {reason}'),
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
         with pytest.raises(TransferFailedError) as caught:
             await transfer.wait(raise_on_failure=True)
-        assert caught.value.failure.reason is TransferFailure.FILE_NOT_SHARED
+        assert caught.value.failure == FailureInfo(
+            failure, remote_reason=reason, message=f'the peer refused : {reason}'
+        )
         assert caught.value.transfer_id == transfer.id
 
     async def test_a_download_in_a_folder_and_under_a_name(self, world: World):
@@ -207,7 +393,26 @@ class TestDownload:
         snapshot = await finished(transfer.wait())
 
         expected = world.root / 'downloads' / 'albums' / 'one' / 'renamed.flac'
-        assert snapshot.local_path == expected  # type: ignore[attr-defined]
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=expected,
+            incomplete_path=None,
+            local_path=expected,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
         assert digest(expected.read_bytes()) == digest(DATA)
 
     async def test_a_cut_connection_is_resumed(self, world: World):
@@ -217,7 +422,26 @@ class TestDownload:
         transfer = await bob.transfers.download('alice', FILE)
         snapshot = await finished(transfer.wait())
 
-        assert snapshot.state is TransferState.COMPLETE  # type: ignore[attr-defined]
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=world.target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
         assert digest(world.target.read_bytes()) == digest(DATA)
         assert [offer.offset for offer in alice.offers] == [0, 120_000]
 
@@ -233,9 +457,35 @@ class TestDownload:
         )
         snapshots = [await finished(transfer.wait()) for transfer in (first, second)]
 
-        paths = [snapshot.local_path for snapshot in snapshots]  # type: ignore[attr-defined]
+        numbered = world.target.with_name('01 - Track (1).flac')
+        for snapshot, remote_path in zip(snapshots, (FILE, other), strict=True):
+            assert snapshot == TransferSnapshot(
+                id=IsPositiveInt,
+                direction=TransferDirection.DOWNLOAD,
+                username='alice',
+                remote_path=remote_path,
+                state=TransferState.COMPLETE,
+                size=len(DATA),
+                bytes_transferred=len(DATA),
+                speed=0.0,
+                destination=world.target,
+                incomplete_path=None,
+                local_path=IsOneOf(world.target, numbered),
+                queue=None,
+                retry=IsOneOf(
+                    RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+                    RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+                ),
+                failure=None,
+                created_at=IsNow(tz=UTC, delta=60),
+                started_at=IsNow(tz=UTC, delta=60),
+                finished_at=IsNow(tz=UTC, delta=60),
+                connecting_step=None,
+            )
+
+        paths = [snapshot.local_path for snapshot in snapshots]
         assert [digest(path.read_bytes()) for path in paths] == [digest(DATA), digest(DATA[::-1])]
-        assert {path.name for path in paths} == {'01 - Track.flac', '01 - Track (1).flac'}
+        assert set(paths) == {world.target, numbered}
 
     async def test_a_file_that_is_there_is_replaced(self, world: World):
         await world.uploader()
@@ -249,21 +499,81 @@ class TestDownload:
 
         snapshot = await finished((await bob.transfers.download('alice', FILE)).wait())
 
-        assert snapshot.local_path == world.target  # type: ignore[attr-defined]
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=world.target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
         assert digest(world.target.read_bytes()) == digest(DATA)
 
     async def test_a_restart_downloads_the_file_again(self, world: World):
         alice = await world.uploader()
         bob = await world.start('bob')
         transfer = await bob.transfers.download('alice', FILE)
-        await finished(transfer.wait())
+        first = await finished(transfer.wait())
+        assert first == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=world.target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
 
         await transfer.restart()
         await transfer.set_destination(filename='again.flac')
         snapshot = await finished(transfer.wait())
 
         again = world.root / 'downloads' / 'again.flac'
-        assert snapshot.local_path == again  # type: ignore[attr-defined]
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=again,
+            incomplete_path=None,
+            local_path=again,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert (snapshot.id, snapshot.created_at) == (first.id, first.created_at)
+        assert first.finished_at <= snapshot.started_at <= snapshot.finished_at
         assert digest(again.read_bytes()) == digest(world.target.read_bytes()) == digest(DATA)
         assert [offer.offset for offer in alice.offers] == [0, 0]
 
@@ -280,10 +590,329 @@ class TestDownload:
         transfer = await bob.transfers.download('alice', FILE)
         snapshot = await finished(transfer.wait())
 
-        assert snapshot.local_path == world.target  # type: ignore[attr-defined]
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=world.target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
         await eventually(lambda: alice.offers and alice.offers[0].reply is not None)
         assert (alice.offers[0].reply.allowed, alice.offers[0].offset) == (False, None)  # type: ignore[union-attr]
         assert [path.name for path in world.target.parent.iterdir() if path.is_file()] == [world.target.name]
+
+
+class TestWaitingAndFailing:
+    async def test_a_user_who_is_not_there_yet(self, world: World):
+        alice = await world.uploader()
+        await alice.client.stop()
+        bob = await world.start('bob')
+
+        transfer = await bob.transfers.download('alice', FILE)
+        await eventually(lambda: transfer.snapshot().queue.waiting_for is not None)
+        assert transfer.snapshot() == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.QUEUED,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=None,
+            queue=QueueInfo(QueueLocation.LOCAL, position=None, waiting_for=QueueWait.PEER_ONLINE, remote_reason=None),
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=None,
+            connecting_step=None,
+        )
+        await alice.client.start()
+        ScriptedUploader(alice.client, {FILE: DATA})
+
+        snapshot = await finished(transfer.wait())
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=world.target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+
+    async def test_a_download_that_fails_too_often(self, world: World):
+        await world.uploader(cut_at=0)
+        config = world.config('bob')
+        retry = replace(config.transfers.retry, max_failures_without_progress=1)
+        bob = StrictClient(replace(config, transfers=replace(config.transfers, retry=retry)))
+        world.clients.append(bob)
+        await bob.start()
+
+        transfer = await bob.transfers.download('alice', FILE)
+        snapshot = await finished(transfer.wait())
+
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.FAILED,
+            size=len(DATA),
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=IsInstance(Path),
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=FailureInfo(
+                TransferFailure.ATTEMPTS_EXHAUSTED,
+                remote_reason=None,
+                message='1 failures without progress, the last : interrupted',
+            ),
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+
+    async def test_a_disk_that_is_too_full(self, world: World):
+        alice = await world.uploader()
+        config = world.config('bob')
+        download = replace(config.transfers.download, min_free_space=2**60)
+        bob = StrictClient(replace(config, transfers=replace(config.transfers, download=download)))
+        world.clients.append(bob)
+        await bob.start()
+
+        transfer = await bob.transfers.download('alice', FILE)
+        snapshot = await finished(transfer.wait())
+
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.FAILED,
+            size=len(DATA),
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=FailureInfo(TransferFailure.INSUFFICIENT_SPACE, remote_reason=None, message=IsStr(min_length=1)),
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert [offer.offset for offer in alice.offers] == [None]
+
+    async def test_a_download_directory_that_cannot_be_made(self, world: World):
+        await world.uploader()
+        # A file has its name
+        world.target.parent.write_bytes(b'')
+        bob = await world.start('bob')
+
+        transfer = await bob.transfers.download('alice', FILE)
+        snapshot = await finished(transfer.wait())
+
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.FAILED,
+            size=len(DATA),
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=FailureInfo(TransferFailure.LOCAL_IO_ERROR, remote_reason=None, message=IsStr(min_length=1)),
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+
+        world.target.parent.unlink()
+        await transfer.resume()
+        snapshot = await finished(transfer.wait())
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=world.target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert digest(world.target.read_bytes()) == digest(DATA)
+
+    async def test_a_file_that_got_another_size(self, world: World):
+        """What was received is of the old file, so it starts at the beginning"""
+        alice = await world.uploader(cut_at=120_000)
+        bob = StrictClient(world.config('bob', backoff=3600))
+        world.clients.append(bob)
+        await bob.start()
+        transfer = await bob.transfers.download('alice', FILE)
+        await eventually(lambda: transfer.snapshot().retry.last_failure is not None)
+        changed = DATA[::-1][:200_000]
+        alice.files[FILE] = changed
+        await transfer.pause()
+        await transfer.resume()
+
+        snapshot = await finished(transfer.wait())
+
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(changed),
+            bytes_transferred=len(changed),
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=world.target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert digest(world.target.read_bytes()) == digest(changed)
+        assert [offer.offset for offer in alice.offers] == [0, 0]
+
+    async def test_another_destination_while_it_is_paused(self, world: World):
+        await world.uploader()
+        bob = await world.start('bob')
+        transfer = await bob.transfers.download('alice', FILE, paused=True)
+
+        await transfer.set_destination(directory='albums', filename='renamed.flac')
+
+        expected = world.root / 'downloads' / 'albums' / 'renamed.flac'
+        assert transfer.snapshot() == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.PAUSED,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=expected,
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=None,
+            connecting_step=None,
+        )
+        await transfer.resume()
+        snapshot = await finished(transfer.wait())
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=expected,
+            incomplete_path=None,
+            local_path=expected,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert digest(expected.read_bytes()) == digest(DATA)
+
+    async def test_a_download_that_is_kept_in_memory(self, world: World):
+        await world.uploader()
+        bob = StrictClient(world.config('bob', root=False), download_storage=MemoryDownloadStorage())
+        world.clients.append(bob)
+        await bob.start()
+
+        transfer = await bob.transfers.download('alice', FILE)
+        snapshot = await finished(transfer.wait())
+
+        # There is no file on the disk
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=None,
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert digest(b''.join([chunk async for chunk in transfer.iter_bytes()])) == digest(DATA)
 
 
 class TestReading:
@@ -292,6 +921,26 @@ class TestReading:
         alice = await world.uploader(cut_at=120_000)
         bob = await world.start('bob')
         transfer = await bob.transfers.download('alice', FILE, paused=True)
+        assert transfer.snapshot() == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.PAUSED,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=None,
+            connecting_step=None,
+        )
         received = bytearray()
 
         async def play() -> None:
@@ -305,14 +954,54 @@ class TestReading:
 
         assert digest(received) == digest(DATA)
         assert [offer.offset for offer in alice.offers] == [0, 120_000]
-        await finished(transfer.wait())
+        snapshot = await finished(transfer.wait())
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=world.target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
 
     async def test_a_part_of_a_finished_file(self, world: World):
         """What a browser asks with ``Range: bytes=1000-1999``"""
         await world.uploader()
         bob = await world.start('bob')
         transfer = await bob.transfers.download('alice', FILE)
-        await finished(transfer.wait())
+        snapshot = await finished(transfer.wait())
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=world.target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
 
         part = b''.join([chunk async for chunk in transfer.iter_bytes(1000, 2000, chunk_size=300)])
 
@@ -329,7 +1018,56 @@ class TestReading:
         transfer = await first.transfers.download('alice', FILE)
         await eventually(lambda: alice.offers and transfer.snapshot().bytes_transferred == 120_000)
         await eventually(lambda: transfer.state is TransferState.QUEUED)
+        in_an_hour = datetime.now(UTC) + timedelta(hours=1)
+        waiting = transfer.snapshot()
+        assert waiting == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.QUEUED,
+            size=len(DATA),
+            bytes_transferred=120_000,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=IsInstance(Path),
+            local_path=None,
+            queue=QueueInfo(QueueLocation.LOCAL, position=None, waiting_for=QueueWait.RETRY, remote_reason=None),
+            retry=RetryInfo(
+                attempts=0,
+                next_attempt_at=IsDatetime(approx=in_an_hour, delta=timedelta(minutes=13)),
+                last_failure=TransferFailure.INTERRUPTED,
+            ),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=None,
+            connecting_step=None,
+        )
+        assert waiting.incomplete_path.parent == world.target.parent / '.incomplete'
+        assert waiting.incomplete_path.name.endswith(world.target.name)
         await transfer.pause()
+        paused = transfer.snapshot()
+        assert paused == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.PAUSED,
+            size=len(DATA),
+            bytes_transferred=120_000,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=waiting.incomplete_path,
+            local_path=None,
+            queue=None,
+            retry=waiting.retry,
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=None,
+            connecting_step=None,
+        )
         await first.stop()
 
         second = StrictClient(config)
@@ -337,6 +1075,27 @@ class TestReading:
         await second.start()
         again = second.transfers.get(transfer.id)
         assert again is not None
+        # What is on the disk is counted when it is used
+        assert again.snapshot() == TransferSnapshot(
+            id=transfer.id,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.PAUSED,
+            size=len(DATA),
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=waiting.incomplete_path,
+            local_path=None,
+            queue=None,
+            retry=waiting.retry,
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=None,
+            connecting_step=None,
+        )
         async with again.open_reader() as reader:
             assert (reader.size, reader.available) == (len(DATA), 120_000)
             received = bytearray(await reader.read(50_000))
@@ -346,7 +1105,27 @@ class TestReading:
                     received.extend(chunk)
 
         assert digest(received) == digest(DATA)
-        await finished(again.wait())
+        snapshot = await finished(again.wait())
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=world.target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
 
     async def test_a_stop_ends_a_reader(self, world: World):
         bob = await world.start('bob')
@@ -365,9 +1144,55 @@ class TestHandle:
         await world.uploader()
         bob = await world.start('bob')
         transfer = await bob.transfers.download('alice', FILE, paused=True)
-        assert transfer.state is TransferState.PAUSED
+        assert transfer.snapshot() == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.PAUSED,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=None,
+            connecting_step=None,
+        )
+        removed: list[TransferRemoved] = []
+        bob.events.on(TransferRemoved, removed.append)
 
         await transfer.remove()
+
+        await eventually(lambda: removed)
+        [event] = removed
+        # One that is not over is aborted first
+        assert event.transfer_id == transfer.id
+        assert event.snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.ABORTED,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
 
         with pytest.raises(TransferRemovedError):
             transfer.snapshot()
@@ -379,10 +1204,34 @@ class TestHandle:
         await world.uploader()
         bob = await world.start('bob')
         transfer = await bob.transfers.download('alice', FILE)
-        await finished(transfer.wait())
+        snapshot = await finished(transfer.wait())
 
         with pytest.raises(InvalidTransferOperation):
             await transfer.abort()
+        assert (
+            transfer.snapshot()
+            == snapshot
+            == TransferSnapshot(
+                id=IsPositiveInt,
+                direction=TransferDirection.DOWNLOAD,
+                username='alice',
+                remote_path=FILE,
+                state=TransferState.COMPLETE,
+                size=len(DATA),
+                bytes_transferred=len(DATA),
+                speed=0.0,
+                destination=world.target,
+                incomplete_path=None,
+                local_path=world.target,
+                queue=None,
+                retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+                failure=None,
+                created_at=IsNow(tz=UTC, delta=60),
+                started_at=IsNow(tz=UTC, delta=60),
+                finished_at=IsNow(tz=UTC, delta=60),
+                connecting_step=None,
+            )
+        )
         await transfer.remove()
 
         assert world.target.exists()
@@ -395,10 +1244,49 @@ class TestHandle:
         # Once the server told us that alice is online, a queued download would have been asked for
         await eventually(lambda: bob._run.users.status('alice') is not None)
         assert alice.queued == []
+        assert transfer.snapshot() == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.PAUSED,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=None,
+            connecting_step=None,
+        )
         await transfer.resume()
         snapshot = await finished(transfer.wait())
 
-        assert snapshot.state is TransferState.COMPLETE  # type: ignore[attr-defined]
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=world.target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
 
     async def test_a_stopped_client_refuses_and_a_handle_reads(self, world: World):
         await world.uploader()
@@ -407,7 +1295,26 @@ class TestHandle:
 
         await bob.stop()
 
-        assert transfer.state is TransferState.PAUSED
+        assert transfer.snapshot() == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.PAUSED,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=None,
+            connecting_step=None,
+        )
         with pytest.raises(ClientStoppedError):
             await transfer.resume()
         with pytest.raises(ClientStoppedError):
@@ -427,10 +1334,49 @@ class TestRestart:
         with pytest.raises((AioSlskError, OSError)):
             await bob.start()
 
-        assert transfer.state is TransferState.QUEUED
+        assert transfer.snapshot() == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='nobody',
+            remote_path=FILE,
+            state=TransferState.QUEUED,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=None,
+            queue=QueueInfo(QueueLocation.LOCAL, position=None, waiting_for=None, remote_reason=None),
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=None,
+            connecting_step=None,
+        )
         await bob.update_config(config)
         await bob.start()
-        assert transfer.state is TransferState.QUEUED
+        await eventually(lambda: transfer.snapshot().queue.waiting_for is not None)
+        assert transfer.snapshot() == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='nobody',
+            remote_path=FILE,
+            state=TransferState.QUEUED,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=None,
+            queue=QueueInfo(QueueLocation.LOCAL, position=None, waiting_for=QueueWait.PEER_ONLINE, remote_reason=None),
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=None,
+            connecting_step=None,
+        )
 
     async def test_a_handle_is_not_found_in_another_database(self, world: World):
         bob = await world.start('bob')
@@ -454,9 +1400,34 @@ class TestRestart:
         transfer = await bob.transfers.download('alice', FILE)
         await eventually(lambda: alice.offers and alice.offers[0].sent == 120_000)
         await eventually(lambda: transfer.snapshot().retry.next_attempt_at is not None)  # type: ignore[union-attr]
-        assert transfer.state is TransferState.QUEUED
-        partial = transfer.snapshot().incomplete_path
-        assert partial is not None
+        in_ten_minutes = datetime.now(UTC) + timedelta(minutes=10)
+        waiting = transfer.snapshot()
+        assert waiting == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.QUEUED,
+            size=len(DATA),
+            bytes_transferred=120_000,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=IsInstance(Path),
+            local_path=None,
+            queue=QueueInfo(QueueLocation.LOCAL, position=None, waiting_for=QueueWait.RETRY, remote_reason=None),
+            retry=RetryInfo(
+                attempts=0,
+                next_attempt_at=IsDatetime(approx=in_ten_minutes, delta=timedelta(minutes=3)),
+                last_failure=TransferFailure.INTERRUPTED,
+            ),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=None,
+            connecting_step=None,
+        )
+        assert waiting.incomplete_path.parent == world.target.parent / '.incomplete'
+        assert waiting.incomplete_path.name.endswith(world.target.name)
 
         await bob.stop()
         await bob.start()
@@ -468,7 +1439,31 @@ class TestRestart:
         await again.resume()
         snapshot = await finished(again.wait())
 
-        assert snapshot.state is TransferState.COMPLETE  # type: ignore[attr-defined]
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=world.target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert (snapshot.id, snapshot.created_at, snapshot.started_at) == (
+            waiting.id,
+            waiting.created_at,
+            waiting.started_at,
+        )
         assert alice.offers[1].offset == 120_000
         assert digest(world.target.read_bytes()) == digest(DATA)
 
@@ -482,10 +1477,48 @@ class TestWithoutADownloadDirectory:
         music = world.root / 'music'
 
         transfer = await bob.transfers.download('alice', FILE, directory=music)
-        assert transfer.snapshot().destination == music / '01 - Track.flac'
+        assert transfer.snapshot() == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.QUEUED,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=music / '01 - Track.flac',
+            incomplete_path=None,
+            local_path=None,
+            queue=QueueInfo(QueueLocation.LOCAL, position=None, waiting_for=None, remote_reason=None),
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=None,
+            connecting_step=None,
+        )
         snapshot = await finished(transfer.wait())
 
-        assert snapshot.state is TransferState.COMPLETE  # type: ignore[attr-defined]
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=music / '01 - Track.flac',
+            incomplete_path=None,
+            local_path=music / '01 - Track.flac',
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
         assert digest((music / '01 - Track.flac').read_bytes()) == digest(DATA)
         await eventually(lambda: not list((music / '.incomplete').iterdir()))
 
@@ -522,7 +1555,26 @@ class TestStopWhileTheApplicationIsBusy:
         await aborting
         await stopping
 
-        assert transfer.state is TransferState.ABORTED
+        assert transfer.snapshot() == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.ABORTED,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
         assert client.state is ClientState.STOPPED
 
     async def test_an_operation_after_stop_is_refused(self, world: World):
@@ -532,3 +1584,23 @@ class TestStopWhileTheApplicationIsBusy:
 
         with pytest.raises(ClientStoppedError):
             await transfer.abort()
+        assert transfer.snapshot() == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=FILE,
+            state=TransferState.PAUSED,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=world.target,
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=None,
+            connecting_step=None,
+        )

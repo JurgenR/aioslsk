@@ -8,10 +8,11 @@ from datetime import UTC
 from pathlib import Path
 import sys
 
-from dirty_equals import IsInstance, IsInt, IsNow, IsPositiveInt
+from dirty_equals import IsInstance, IsInt, IsNow, IsPositiveFloat, IsPositiveInt
 import pytest
 
 from aioslsk import (
+    AttemptStep,
     BlockFlag,
     Client,
     Config,
@@ -26,7 +27,7 @@ from aioslsk import (
     TransferState,
 )
 from aioslsk.config import LimitsConfig, SharedDirectoryConfig, SharesConfig, UsersConfig
-from aioslsk.events import TransferAdded, TransferStateChanged
+from aioslsk.events import TransferAdded, TransfersProgressed, TransferStateChanged
 from aioslsk.hooks import Allow, Reject, RejectReason, UploadRequest
 from aioslsk.protocol import messages as m
 from tests.e2e.test_client_downloads import (  # ruff: ignore[unused-import]
@@ -125,11 +126,277 @@ async def test_a_file_goes_from_one_client_to_the_other(world: World):
     )
     assert snapshot.created_at <= snapshot.started_at <= snapshot.finished_at
     assert upload.created_at <= upload.started_at <= upload.finished_at
-    await eventually(lambda: events[-1].snapshot.state is S.COMPLETE)
-    assert isinstance(events[0], TransferAdded)
-    assert [e.snapshot.state for e in events[1:]] == [S.CONNECTING, S.TRANSFERRING, S.COMPLETE]
+    await eventually(lambda: len(events) == 4)
+    added, connecting, transferring, complete = events
+    assert isinstance(added, TransferAdded)
+    assert added.snapshot == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path=SONG,
+        state=TransferState.QUEUED,
+        size=len(DATA),
+        bytes_transferred=0,
+        speed=0.0,
+        destination=None,
+        incomplete_path=None,
+        local_path=world.root / 'Music' / 'song.flac',
+        queue=QueueInfo(QueueLocation.LOCAL, position=None, waiting_for=None, remote_reason=None),
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=None,
+        finished_at=None,
+        connecting_step=None,
+    )
+    assert isinstance(connecting, TransferStateChanged)
+    assert connecting.previous is TransferState.QUEUED
+    assert connecting.snapshot == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path=SONG,
+        state=TransferState.CONNECTING,
+        size=len(DATA),
+        bytes_transferred=0,
+        speed=0.0,
+        destination=None,
+        incomplete_path=None,
+        local_path=world.root / 'Music' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=None,
+        finished_at=None,
+        connecting_step=AttemptStep.NEGOTIATING,
+    )
+    assert isinstance(transferring, TransferStateChanged)
+    assert transferring.previous is TransferState.CONNECTING
+    assert transferring.snapshot == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path=SONG,
+        state=TransferState.TRANSFERRING,
+        size=len(DATA),
+        bytes_transferred=0,
+        speed=0.0,
+        destination=None,
+        incomplete_path=None,
+        local_path=world.root / 'Music' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=None,
+        connecting_step=AttemptStep.TRANSFERRING,
+    )
+    assert isinstance(complete, TransferStateChanged)
+    assert complete.previous is TransferState.TRANSFERRING
+    assert complete.snapshot == upload
     stats = alice.transfers.stats()
     assert (stats.upload_slots, stats.free_upload_slots, stats.queued_uploads) == (2, 2, 0)
+
+
+async def test_the_progress_of_both_sides(world: World):
+    alice = await sharer(world, {'song.flac': DATA})
+    await alice.update_config(limited(alice, LimitsConfig(upload_kbps=100)))
+    bob = await world.start('bob')
+    for client in (alice, bob):
+        transfers = replace(client.config.transfers, progress_interval=0.05)
+        await client.update_config(replace(client.config, transfers=transfers))
+
+    sent: list[TransfersProgressed] = []
+    received: list[TransfersProgressed] = []
+    alice.events.on(TransfersProgressed, sent.append)
+    bob.events.on(TransfersProgressed, received.append)
+
+    transfer = await bob.transfers.download('alice', SONG)
+    await eventually(lambda: len(sent) > 1 and len(received) > 1)
+
+    [upload] = sent[1].updates
+    assert upload == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path=SONG,
+        state=TransferState.TRANSFERRING,
+        size=len(DATA),
+        bytes_transferred=IsInt(gt=0, lt=len(DATA)),
+        speed=IsPositiveFloat,
+        destination=None,
+        incomplete_path=None,
+        local_path=world.root / 'Music' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=None,
+        connecting_step=AttemptStep.TRANSFERRING,
+    )
+    [download] = received[1].updates
+    assert download == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=SONG,
+        state=TransferState.TRANSFERRING,
+        size=len(DATA),
+        bytes_transferred=IsInt(gt=0, lt=len(DATA)),
+        speed=IsPositiveFloat,
+        destination=world.root / 'downloads' / 'song.flac',
+        incomplete_path=IsInstance(Path),
+        local_path=None,
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=None,
+        connecting_step=AttemptStep.TRANSFERRING,
+    )
+    await alice.update_config(limited(alice, LimitsConfig()))
+    await finished(transfer.wait())
+
+
+async def test_more_files_than_a_user_can_have_waiting(world: World):
+    alice = await sharer(world, {'1.flac': DATA, '2.flac': DATA})
+    transfers = replace(alice.config.transfers, upload_slots=0, max_queued_files_per_user=1)
+    await alice.update_config(replace(alice.config, transfers=transfers))
+    bob = await world.start('bob')
+
+    first = await bob.transfers.download('alice', 'Music\\1.flac')
+    await eventually(lambda: uploads(alice))
+    second = await bob.transfers.download('alice', 'Music\\2.flac')
+    await eventually(lambda: second.snapshot().queue.remote_reason is not None)
+
+    assert first.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path='Music\\1.flac',
+        state=TransferState.QUEUED,
+        size=None,
+        bytes_transferred=0,
+        speed=0.0,
+        destination=world.root / 'downloads' / '1.flac',
+        incomplete_path=None,
+        local_path=None,
+        queue=QueueInfo(QueueLocation.REMOTE, position=None, waiting_for=None, remote_reason=None),
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=None,
+        finished_at=None,
+        connecting_step=None,
+    )
+    assert second.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path='Music\\2.flac',
+        state=TransferState.QUEUED,
+        size=None,
+        bytes_transferred=0,
+        speed=0.0,
+        destination=world.root / 'downloads' / '2.flac',
+        incomplete_path=None,
+        local_path=None,
+        queue=QueueInfo(
+            QueueLocation.LOCAL,
+            position=None,
+            waiting_for=QueueWait.TEMPORARILY_REFUSED,
+            remote_reason='Too many files',
+        ),
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=None,
+        finished_at=None,
+        connecting_step=None,
+    )
+    [upload] = uploads(alice)
+    assert upload == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path='Music\\1.flac',
+        state=TransferState.QUEUED,
+        size=len(DATA),
+        bytes_transferred=0,
+        speed=0.0,
+        destination=None,
+        incomplete_path=None,
+        local_path=world.root / 'Music' / '1.flac',
+        queue=QueueInfo(QueueLocation.LOCAL, position=None, waiting_for=QueueWait.SLOT, remote_reason=None),
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=None,
+        finished_at=None,
+        connecting_step=None,
+    )
+
+    await alice.update_config(replace(alice.config, transfers=replace(transfers, upload_slots=1)))
+    for transfer, name in ((first, '1.flac'), (second, '2.flac')):
+        snapshot = await finished(transfer.wait())
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username='alice',
+            remote_path=f'Music\\{name}',
+            state=TransferState.COMPLETE,
+            size=len(DATA),
+            bytes_transferred=len(DATA),
+            speed=0.0,
+            destination=world.root / 'downloads' / name,
+            incomplete_path=None,
+            local_path=world.root / 'downloads' / name,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+
+
+async def test_the_place_in_the_queue(world: World):
+    alice = await sharer(world, {'1.flac': DATA, '2.flac': DATA})
+    await alice.update_config(replace(alice.config, transfers=replace(alice.config.transfers, upload_slots=0)))
+    bob = await world.start('bob')
+    await bob.transfers.download('alice', 'Music\\1.flac')
+    await eventually(lambda: len(uploads(alice)) == 1)
+    transfer = await bob.transfers.download('alice', 'Music\\2.flac')
+    await eventually(lambda: len(uploads(alice)) == 2)
+
+    place = await finished(transfer.request_place_in_queue())
+
+    assert place == 2
+    assert transfer.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path='Music\\2.flac',
+        state=TransferState.QUEUED,
+        size=None,
+        bytes_transferred=0,
+        speed=0.0,
+        destination=world.root / 'downloads' / '2.flac',
+        incomplete_path=None,
+        local_path=None,
+        queue=QueueInfo(QueueLocation.REMOTE, position=2, waiting_for=None, remote_reason=None),
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=None,
+        finished_at=None,
+        connecting_step=None,
+    )
 
 
 async def test_an_empty_file(world: World):
@@ -223,7 +490,8 @@ async def test_many_files_arrive_one_after_the_other(world: World):
         )
         for name, data in files.items()
     ]
-    assert uploads(alice) == [
+    # They can be asked for in another order
+    assert sorted(uploads(alice), key=lambda upload: upload.size) == [
         TransferSnapshot(
             id=IsPositiveInt,
             direction=TransferDirection.UPLOAD,
