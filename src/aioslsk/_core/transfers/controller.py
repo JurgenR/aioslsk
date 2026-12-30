@@ -260,7 +260,7 @@ class TransferController:
         )
         self.queue: QueueRequester = QueueRequester(peers, requests, scope, max_requests=max_requests)
 
-        self._waits: PeerWaits = PeerWaits(scope, clock, self._ask_again)
+        self._waits: PeerWaits = PeerWaits(clock)
         self._runtime: dict[int, _Runtime] = {}
         self._tokens = itertools.count(1)
         self._waiting: dict[int, set[asyncio.Future[Any]]] = {}
@@ -299,7 +299,7 @@ class TransferController:
     def in_flight(self) -> int:
         """The requests and the timers that are out: none when idle"""
         timers = sum(1 for run in self._runtime.values() if run.timer is not None)
-        return len(self.queue) + timers + self._waits.timers()
+        return len(self.queue) + timers
 
     # Starting and stopping
 
@@ -670,7 +670,7 @@ class TransferController:
         if self._stopped:
             return UploadAnswer.BUSY
 
-        self._waits.reachable(username)
+        self._reached(username)
 
         if record is not None and record.state in ACTIVE:
             # The connection may be gone without us knowing it yet
@@ -1071,7 +1071,7 @@ class TransferController:
         back and the peer is told. A reservation lasts as long as the attempt
         does, which includes the finalisation of the file
         """
-        self._waits.reachable(record.username)
+        self._reached(record.username)
         if record.state in REFUSALS:
             self.refuse(connection, ticket, REFUSALS[record.state])
             return
@@ -1149,7 +1149,7 @@ class TransferController:
         """The peer could not queue the file or stopped sending it, with
         ``reason``. During a try it is kept until the try is over
         """
-        self._waits.reachable(record.username)
+        self._reached(record.username)
         if record.state in ACTIVE:
             self._run(record).refusal = reason
 
@@ -1399,8 +1399,12 @@ class TransferController:
         # file, and a transfer that comes back is a new request
         self._forget_request(record)
         self._sync_upload(record)
-        if record.direction is TransferDirection.DOWNLOAD:
-            self._sync_waits(record)
+        if record.state is TransferState.COMPLETE and record.direction is TransferDirection.DOWNLOAD:
+            self._waits.completed(record.username)
+            self._ask_refused()
+
+        if record.state is not TransferState.QUEUED:
+            self._waits.forget(record)
 
         try:
             if record.state is TransferState.QUEUED:
@@ -1415,22 +1419,9 @@ class TransferController:
         if record.state in FINISHED and record.id not in self._removing:
             self._settle(record)
 
-    def _sync_waits(self, record: TransferRecord) -> None:
-        """Keep what the downloads from a user wait for in line with the state
-        of one
-        """
-        if record.state in ACTIVE:
-            self._waits.asked(record)
-
-        elif record.state is TransferState.QUEUED:
-            self._waits.interrupted(record)
-
-        else:
-            self._waits.ended(record, completed=record.state is TransferState.COMPLETE)
-
     def _removed(self, record: TransferRecord) -> None:
         self.attempts.cancel(record)
-        self._waits.ended(record)
+        self._waits.forget(record)
         self.uploads.forget(record)
         self._forget_request(record)
         self._runtime.pop(record.id, None)
@@ -1504,7 +1495,7 @@ class TransferController:
         if status is UserStatus.OFFLINE or previous is UserStatus.OFFLINE:
             # A peer drops what it holds for a user who goes away, also for
             # the transfers that are paused: they ask again when they resume
-            self._waits.forget(username)
+            self._waits.forget_user(username)
             for record in downloads:
                 self._forget_request(record)
                 self._lose_place(record)
@@ -1513,7 +1504,7 @@ class TransferController:
         # back, or that is there in a new session
         back = previous in (None, UserStatus.OFFLINE) and status is not None and status is not UserStatus.OFFLINE
         if back:
-            self._waits.reachable(username)
+            self._reached(username)
 
         for record in unfinished:
             if record.state is TransferState.QUEUED:
@@ -1526,10 +1517,23 @@ class TransferController:
             if record.direction is TransferDirection.DOWNLOAD and record.state is TransferState.QUEUED
         ]
 
-    def _ask_again(self, records: list[TransferRecord]) -> None:
-        """What the downloads from a user waited for is over"""
-        for record in records:
+    def _reached(self, username: str) -> None:
+        """There is contact with a user: nothing waits for that any more"""
+        for record in self._waits.reached(username):
             self._enqueue(record, clear_delay=True)
+
+    def _ask_refused(self) -> None:
+        """Ask again for what users refused for now, when it is time"""
+        for username in self._waits.refusing:
+            accepted = [
+                record
+                for record in self._service.unfinished(username)
+                if record.direction is TransferDirection.DOWNLOAD
+                and (record.state in ACTIVE or self._run(record).phase is not _Phase.NONE)
+            ]
+            active = any(record.state in ACTIVE for record in accepted)
+            for record in self._waits.take_refused(username, accepted=bool(accepted), active=active):
+                self._enqueue(record)
 
     def _enqueue(self, record: TransferRecord, *, clear_delay: bool = False) -> None:
         """Schedule a transfer from a task that does a few at a time: one task
@@ -1631,8 +1635,7 @@ class TransferController:
 
         elif decision.next is Next.WAIT_FOR_DELAY:
             self._waiting_for(record, QueueWait.RETRY)
-            if not self._waits.is_unsent(record):
-                self._start_timer(record, run, decision.delay)
+            self._start_timer(record, run, decision.delay)
 
         elif decision.next is Next.ASK:
             self._stop_timer(run)
@@ -1686,7 +1689,6 @@ class TransferController:
         run.request = next(self._tokens)
         run.phase = _Phase.SENDING
         run.dropped = False
-        self._waits.asked(record)
         self.queue.submit(record, run.request, self._request_done)
 
     def _request_done(self, record: TransferRecord, token: int, error: Exception | None) -> None:
@@ -1714,7 +1716,7 @@ class TransferController:
         self._service.set_queue(
             record, QueueInfo(QueueLocation.REMOTE, position=None if queue is None else queue.position)
         )
-        self._waits.reachable(record.username)
+        self._reached(record.username)
 
     def _forget_request(self, record: TransferRecord) -> None:
         """Nothing is known to be asked for the transfer, and a request that
@@ -1783,9 +1785,6 @@ class TransferController:
                 if retry_at is not None:
                     retry = replace(retry, next_attempt_at=epoch_to_datetime(retry_at))
 
-                elif record.direction is TransferDirection.DOWNLOAD:
-                    self._waits.interrupted(record)
-
                 self._service.set_retry(record, retry)
                 self._schedule(record)
 
@@ -1804,7 +1803,7 @@ class TransferController:
             if run is not None and (run.phase is not _Phase.NONE or run.timer is not None):
                 continue
 
-            if self._waits.is_unsent(record) or self._waits.refusal(record) is not None:
+            if self._waits.refusal(record) is not None:
                 continue
 
             status = self._users.status(record.username)
@@ -1827,6 +1826,7 @@ class TransferController:
 
             self._schedule(record)
 
+        self._ask_refused()
         if self._unchecked:
             self._check_uploads()
 

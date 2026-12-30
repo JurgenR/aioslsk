@@ -784,7 +784,6 @@ class TestUnreachableUser:
         second = await h.download(filename='b')
         await h.settle()
 
-        assert h.controller.in_flight() == 1
         next_at = first.data.retry.next_attempt_at
         assert next_at is not None and second.data.retry.next_attempt_at == next_at
 

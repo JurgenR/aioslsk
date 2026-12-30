@@ -1,12 +1,10 @@
-"""When the downloads from one user are asked for again"""
+"""What the downloads from one user wait for together"""
 
 import pytest
 
 from aioslsk._core.transfers.peer_waits import MIN_BATCH, REFUSED_DELAY, PeerWaits
 from aioslsk._core.transfers.record import TransferRecord
-from aioslsk._model.enums import TransferState
 from aioslsk._util.clock import ManualClock
-from aioslsk._util.tasks import TaskScope
 from tests.unit.core.transfers.helpers import make_record
 
 REASON = 'Too many files'
@@ -14,153 +12,123 @@ DELAY = 60.0
 
 
 class World:
-    def __init__(self, scope: TaskScope, clock: ManualClock) -> None:
-        self.released: list[int] = []
-        self.waits = PeerWaits(scope, clock, lambda records: self.released.extend(r.id for r in records))
+    def __init__(self, clock: ManualClock) -> None:
+        self.waits = PeerWaits(clock)
 
-    def records(self, count: int, first: int = 1, username: str = 'alice') -> list[TransferRecord]:
-        return [make_record(number, f'f{number}', username=username) for number in range(first, first + count)]
-
-    def refuse(self, records: list[TransferRecord]) -> None:
-        for record in records:
-            self.waits.asked(record)
-
+    def refuse(self, numbers: range | list[int], username: str = 'alice') -> list[TransferRecord]:
+        records = [make_record(number, f'f{number}', username=username) for number in numbers]
         for record in records:
             self.waits.refused(record, REASON)
+
+        return records
+
+    def take(self, username: str = 'alice', accepted: bool = False, active: bool = False) -> list[int]:
+        return [record.id for record in self.waits.take_refused(username, accepted=accepted, active=active)]
 
     def fail(self, record: TransferRecord) -> float:
         return self.waits.unreachable(record, lambda failures: DELAY * failures)
 
 
 @pytest.fixture
-def w(scope: TaskScope, clock: ManualClock) -> World:
-    return World(scope, clock)
+def w(clock: ManualClock) -> World:
+    return World(clock)
 
 
 class TestRefused:
-    async def test_a_batch_is_released_after_a_while_the_oldest_first(self, w: World, clock: ManualClock):
-        w.refuse(w.records(MIN_BATCH + 2))
-
+    async def test_a_batch_is_taken_after_a_while_the_oldest_first(self, w: World, clock: ManualClock):
+        w.refuse(range(1, MIN_BATCH + 3))
         await clock.advance(REFUSED_DELAY - 1)
-        assert w.released == []
+        assert w.take() == []
 
         await clock.advance(1)
-        assert w.released == [1, 2, 3, 4, 5]
+        assert w.take() == [1, 2, 3, 4, 5]
+        assert w.take() == []
 
         await clock.advance(REFUSED_DELAY)
-        assert w.released == [1, 2, 3, 4, 5, 6, 7]
-        assert w.waits.timers() == 0
+        assert w.take() == [6, 7]
+        assert w.waits.refusing == ()
 
     async def test_what_is_refused_again_goes_to_the_back(self, w: World, clock: ManualClock):
-        records = w.records(MIN_BATCH + 1)
-        w.refuse(records)
-        await clock.advance(REFUSED_DELAY)
-        w.refuse(records[:MIN_BATCH])
-        w.released.clear()
+        w.refuse(range(1, MIN_BATCH + 2))
+        w.refuse([1])
 
         await clock.advance(REFUSED_DELAY)
 
-        assert w.released == [6, 1, 2, 3, 4]
+        assert w.take() == [2, 3, 4, 5, 6]
 
-    async def test_a_batch_is_as_large_as_what_was_accepted(self, w: World):
-        accepted = w.records(8)
-        for record in accepted:
-            w.waits.asked(record)
+    async def test_a_batch_is_as_large_as_what_was_sent(self, w: World):
+        w.refuse(range(20))
+        for _ in range(8):
+            w.waits.completed('alice')
 
-        w.refuse(w.records(20, first=100))
-        for record in accepted:
-            assert w.released == []
-            w.waits.ended(record, completed=True)
+        assert w.take(accepted=True) == []
+        assert w.take() == list(range(8))
 
-        assert w.released == list(range(100, 108))
+    async def test_nothing_is_taken_before_something_was_sent(self, w: World):
+        w.refuse([1])
 
-    async def test_what_ends_without_being_sent_does_not_release(self, w: World):
-        accepted, *refused = w.records(3)
-        w.waits.asked(accepted)
-        w.refuse(refused)
-
-        w.waits.ended(accepted)
-
-        assert w.released == []
+        assert w.take() == []
 
     async def test_a_transfer_in_progress_is_waited_for(self, w: World, clock: ManualClock):
-        active, *refused = w.records(3)
-        w.waits.asked(active)
-        active.data.state = TransferState.TRANSFERRING
-        w.refuse(refused)
+        w.refuse([1])
+        await clock.advance(REFUSED_DELAY)
 
-        await clock.advance(REFUSED_DELAY * 2)
-        assert w.released == []
-
-        w.waits.ended(active)
-        assert w.released == [2, 3]
+        assert w.take(accepted=True, active=True) == []
+        assert w.take(accepted=True) == [1]
 
     async def test_users_do_not_wait_for_each_other(self, w: World, clock: ManualClock):
-        w.refuse(w.records(1))
+        w.refuse([1])
         await clock.advance(REFUSED_DELAY / 2)
-        w.refuse(w.records(1, first=2, username='bob'))
+        w.refuse([2], username='bob')
 
         await clock.advance(REFUSED_DELAY / 2)
 
-        assert w.released == [1]
+        assert w.take() == [1]
+        assert w.take('bob') == []
 
 
 class TestUnreachable:
     async def test_all_downloads_of_a_round_wait_for_the_same_time(self, w: World, clock: ManualClock):
-        first, second = w.records(2)
-
+        first, second = make_record(1), make_record(2)
         assert w.fail(first) == w.fail(second) == clock.time() + DELAY
-        assert w.waits.timers() == 1
 
         await clock.advance(DELAY)
-        assert w.released == [1, 2]
 
         # The second round, not the third failure
         assert w.fail(first) == w.fail(second) == clock.time() + DELAY * 2
 
-    async def test_contact_releases_all_and_starts_over(self, w: World, clock: ManualClock):
-        first, second = w.records(2)
+    async def test_contact_gives_all_back_and_starts_over(self, w: World, clock: ManualClock):
+        first, second = make_record(1), make_record(2)
         w.fail(first)
         w.fail(second)
 
-        w.waits.reachable('alice')
-
-        assert w.released == [1, 2]
-        assert w.waits.timers() == 0
+        assert w.waits.reached('alice') == [first, second]
+        assert w.waits.reached('alice') == []
         assert w.fail(first) == clock.time() + DELAY
 
-    async def test_contact_does_not_release_what_was_refused(self, w: World):
-        refused, unsent = w.records(2)
-        w.refuse([refused])
+    async def test_contact_does_not_change_what_was_refused(self, w: World):
+        [refused], unsent = w.refuse([1]), make_record(2)
         w.fail(unsent)
 
-        w.waits.reachable('alice')
-
-        assert w.released == [2]
+        assert w.waits.reached('alice') == [unsent]
         assert w.waits.refusal(refused) == REASON
 
 
 class TestNothingIsLeft:
-    async def test_when_every_download_ended(self, w: World):
-        refused, unsent = w.records(2)
-        w.refuse([refused])
+    async def test_when_every_download_is_forgotten(self, w: World):
+        [refused], unsent = w.refuse([1]), make_record(2)
         w.fail(unsent)
 
-        w.waits.ended(refused)
-        w.waits.ended(unsent)
+        w.waits.forget(refused)
+        w.waits.forget(unsent)
 
-        assert w.waits.timers() == 0
         assert w.waits._peers == {}
 
-    async def test_when_the_user_goes_away(self, w: World, clock: ManualClock):
-        refused, unsent = w.records(2)
-        w.refuse([refused])
+    async def test_when_the_user_goes_away(self, w: World):
+        [refused], unsent = w.refuse([1]), make_record(2)
         w.fail(unsent)
 
-        w.waits.forget('alice')
-        await clock.advance(REFUSED_DELAY)
+        w.waits.forget_user('alice')
 
-        assert w.released == []
-        assert w.waits.timers() == 0
         assert w.waits.refusal(refused) is None
-        assert not w.waits.is_unsent(unsent)
+        assert w.waits.reached('alice') == []
