@@ -54,18 +54,18 @@ jobs:
           uv run --isolated --no-project --with . --with-requirements docs/requirements.txt sphinx-build -b html docs/source docs/build/hosted
 
   tests:
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 10 || 15 }}
+    timeout-minutes: ${{ matrix.os == 'macos-15' && 10 || 15 }}
     strategy:
       fail-fast: false
       matrix:
-        os: ["ubuntu-latest", "windows-latest", "macos-latest"]
+        os: ["ubuntu-latest", "windows-latest", "macos-15"]
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
         exclude:
-          - os: macos-latest
+          - os: macos-15
             python-version: "3.12"
-          - os: macos-latest
+          - os: macos-15
             python-version: "3.13"
-          - os: macos-latest
+          - os: macos-15
             python-version: "3.14"
           - os: windows-latest
             python-version: "3.12"
