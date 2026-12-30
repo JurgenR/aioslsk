@@ -39,6 +39,23 @@ class TestTimer:
         assert calls == []
         assert clock.pending_timers == 0
 
+    async def test_cancel_at_the_moment_it_fires(self, scope: TaskScope, clock: ManualClock):
+        calls: list[int] = []
+
+        async def callback() -> None:
+            calls.append(1)
+
+        timer = Timer(scope, 30, callback)
+        timer.start()
+        await clock.settle()
+        # The time is up and the task of the timer did not get its turn yet
+        [(_, _, handle)] = clock._heap
+        handle.callback(*handle.args)
+        timer.cancel()
+
+        await clock.settle()
+        assert calls == []
+
     async def test_cancel_while_the_callback_runs(self, scope: TaskScope, clock: ManualClock):
         started = asyncio.Event()
         cancelled: list[bool] = []
