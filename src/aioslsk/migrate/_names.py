@@ -2,7 +2,7 @@
 
 This is the one source for the tables of the migration guide, the ``scan``
 command and the conversion of the settings. A test compares the names on the
-left with what version 1.7.4 has, and looks up the ones on the right in this
+left with what version 1.7.5 has, and looks up the ones on the right in this
 version
 """
 
@@ -169,7 +169,7 @@ NETWORK_NAMES: list[Replacement] = [
     _name('network.network.PeerConnectMode', 'config.PeerConnectMode', with_members=True),
     *(
         _name(f'network.network.{name}', note=INTERNAL, with_members=True)
-        for name in ('ExpectedResponse', 'PeerFuture', 'WatchdogContext')
+        for name in ('ExpectedResponse', 'PeerConnectionAttempt', 'PeerFuture', 'WatchdogContext')
     ),
     _name('peer.PeerManager', note=INTERNAL, with_members=True),
     _name('distributed.DistributedNetwork', 'client.session.distributed', note=ONLY_READ),
@@ -240,7 +240,7 @@ MANAGER_NAMES: list[Replacement] = [
     *_without(
         'client.searches',
         INTERNAL,
-        'excluded_search_phrases load_data register_listeners search_inactivity_timeout start stop store_data',
+        'excluded_search_phrases load_data register_listeners server_inactivity_timeout start stop store_data',
     ),
 ]
 
@@ -972,6 +972,8 @@ TRANSFER_TYPE_NAMES: list[Replacement] = [
         bytes_transfered='TransferSnapshot.bytes_transferred',
         bytes_transferred='TransferSnapshot.bytes_transferred',
         remotely_queued='QueueInfo.where',
+        queue_denied_reason='QueueInfo.remote_reason|QueueWait.TEMPORARILY_REFUSED',
+        last_queue_denied="when the user refused the file is not kept",
         place_in_queue='QueueInfo.position',
         fail_reason='FailureInfo.reason|FailureInfo.remote_reason',
         abort_reason='FailureInfo.reason',
@@ -1012,8 +1014,15 @@ TRANSFER_TYPE_NAMES: list[Replacement] = [
         complete_time='TransferSnapshot.finished_at',
         fail_reason='FailureInfo.reason|FailureInfo.remote_reason',
         abort_reason='FailureInfo.reason',
+        queue_denied_reason='QueueInfo.remote_reason|QueueWait.TEMPORARILY_REFUSED',
     ),
     _name('transfer.model.FailReason', 'TransferFailure', 'hooks.RejectReason', with_members=True),
+    *_members(
+        'transfer.model.FailReason',
+        PENDING_SHUTDOWN='QueueWait.TEMPORARILY_REFUSED',
+        TOO_MANY_FILES='QueueWait.TEMPORARILY_REFUSED|hooks.RejectReason.TOO_MANY_FILES',
+        TOO_MANY_MEGABYTES='QueueWait.TEMPORARILY_REFUSED|hooks.RejectReason.TOO_MANY_MEGABYTES',
+    ),
     _name('transfer.model.AbortReason', 'TransferFailure', with_members=True),
     _name('transfer.state.TransferState', 'TransferState', note="is an enum, see the states"),
     *_members(

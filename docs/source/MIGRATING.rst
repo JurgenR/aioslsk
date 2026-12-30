@@ -333,8 +333,8 @@ Users and rooms
 
 **Joining rooms by itself works**
    Before 1.7.5 version 1 did the opposite of ``rooms.auto_join``. The rooms in
-   :attr:`.RoomsConfig.auto_join` are joined after every login. After a reconnect the others that we were in are joined as well, unless
-   ``rejoin_on_reconnect`` is off
+   :attr:`.RoomsConfig.auto_join` are joined after every login. After a reconnect the others that we
+   were in are joined as well, unless ``rejoin_on_reconnect`` is off
 
 Settings
 --------
