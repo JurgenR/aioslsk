@@ -348,44 +348,75 @@ case:
 * ``REMOTE``: the download is remotely queued
 * ``LOCAL``: the file still has to be requested from the other user
 
-When there is a reason that the file is not requested yet, ``snapshot().queue.waiting_for`` has it:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 28 36 36
-
-   * - ``waiting_for``
-     - Reason
-     - What the library does
-   * - ``PEER_ONLINE``
-     - The other user is offline
-     - Requests the file when the user comes online
-   * - ``RETRY``
-     - Connecting to the other user failed, or the connection was lost during the download
-     - Requests the file again at ``snapshot().retry.next_attempt_at``
-   * - ``TEMPORARILY_REFUSED``
-     - The other user does not allow more files to be remotely queued for now
-     - Requests the file again when the other downloads from this user are complete, or after about
-       10 minutes
-
-All of this is automatic. A download that was interrupted continues with what it already received
-
-**RETRY**: the time between two tries gets longer with every failure. There is no maximum number of
-tries, unless you set one with :class:`~aioslsk.config.RetryPolicy`. After the last try the download
-is ``FAILED``
-
-**TEMPORARILY_REFUSED**: ``snapshot().queue.remote_reason`` is the reason that the other user gave:
-
-* ``Too many files``: you have the maximum number of files remotely queued
-* ``Too many megabytes``: the files that you have remotely queued are too large in total
-* ``Pending shutdown.``: the client of the other user is closing
-
-With any other reason, such as ``File not shared.``, the download is ``FAILED`` and the file is not
-requested again
-
 .. note::
    Users do not confirm that a file is in their upload queue, they only tell when they refuse it. The
    download is ``REMOTE`` as soon as the request is sent
+
+When something holds up the request, ``snapshot().queue.waiting_for`` tells what it is. The library
+requests the file by itself when that is over, and an interrupted download continues with what it
+already received:
+
+.. code-block:: python
+   :name: queued
+
+   from aioslsk import QueueLocation, QueueWait, Transfer, TransferDirection, TransferState
+
+   def print_queued(download: Transfer) -> None:
+       snapshot = download.snapshot()
+       if snapshot.queue.where is QueueLocation.REMOTE:
+           print("remotely queued :", snapshot.remote_path)
+
+       elif snapshot.queue.waiting_for is QueueWait.PEER_ONLINE:
+           print("user is offline :", snapshot.username)
+
+       elif snapshot.queue.waiting_for is QueueWait.RETRY:
+           print("trying again at :", snapshot.retry.next_attempt_at)
+
+       elif snapshot.queue.waiting_for is QueueWait.TEMPORARILY_REFUSED:
+           print("refused for now :", snapshot.queue.remote_reason)
+
+   for download in client.transfers.list(direction=TransferDirection.DOWNLOAD):
+       if download.state is TransferState.QUEUED:
+           print_queued(download)
+
+
+**PEER_ONLINE**
+   The other user is offline. The file is requested as soon as the user comes online, however long that
+   takes
+
+**RETRY**
+   Something went wrong: it was not possible to connect to the other user, the connection was lost
+   during the download, or the other user reported that the upload failed. ``snapshot().retry`` has the
+   number of failures and the time of the next try
+
+   The library waits about 10 seconds before it tries again. That time doubles with every failure, up to 10 minutes, and
+   starts over when the download makes progress. The file is requested sooner when the user goes
+   offline and comes back. :class:`~aioslsk.config.RetryPolicy` has these times. It can also set a
+   maximum number of failures, after which the download is ``FAILED``. There is none by default
+
+**TEMPORARILY_REFUSED**
+   The other user is online but did not add the file to the upload queue. The user can accept it later.
+   ``snapshot().queue.remote_reason`` has the reason that the user gave:
+
+   ``Too many files``
+      Users can limit how many files somebody can have in their upload queue, and you reached that
+      limit. This happens when you download many files from one user
+
+   ``Too many megabytes``
+      The same, for the total size of your files in the upload queue
+
+   ``Pending shutdown.``
+      The client of the user is closing. It finishes the uploads that are busy and does not accept new
+      files
+
+   The file is requested again when your other downloads from this user are complete. If that takes
+   long, it is requested after 10 minutes, unless a file is being downloaded from the user at that
+   moment. When many files were refused they are not all requested at once, but at least 5 at a time.
+   This does not count as a failure
+
+Any other reason is final. ``File not shared.``, for example, means that the file is not there or that
+you are not allowed to download it. The download is then ``FAILED``, and
+``snapshot().failure.remote_reason`` has the reason. :meth:`.Transfer.resume` requests the file again
 
 
 Managing transfers
