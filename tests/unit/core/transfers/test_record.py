@@ -231,6 +231,25 @@ def test_resuming_a_paused_transfer_cancels_the_delay_of_its_retry() -> None:
     assert record.data.retry == RetryInfo(attempts=2, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED)
 
 
+def test_nothing_is_tried_at_a_time_while_a_transfer_is_paused() -> None:
+    record = make(S.QUEUED)
+    when = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    record.data.retry = RetryInfo(attempts=2, next_attempt_at=when, last_failure=TransferFailure.INTERRUPTED)
+
+    go(record, S.PAUSED)
+
+    assert record.data.retry == RetryInfo(attempts=2, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED)
+
+
+def test_resuming_a_failed_transfer_gives_it_all_its_tries() -> None:
+    record = make(S.FAILED)
+    record.data.retry = RetryInfo(attempts=3, last_failure=TransferFailure.INTERRUPTED)
+
+    go(record, S.QUEUED)
+
+    assert record.data.retry == RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED)
+
+
 @pytest.mark.parametrize('previous', [S.COMPLETE, S.ABORTED])
 def test_a_restart_forgets_the_previous_run(previous: TransferState) -> None:
     record = make(previous)

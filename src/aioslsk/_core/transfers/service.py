@@ -827,6 +827,7 @@ def _finished(record: TransferRecord, local_path: Path | None) -> None:
     data = record.data
     data.local_path = local_path
     data.finalisation = None
+    data.retry = RetryInfo(attempts=0)
     data.incomplete_path = data.partial_size = None
     if data.size is not None:
         record.activity.bytes_transferred = data.size

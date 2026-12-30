@@ -618,11 +618,7 @@ class TestStopTransfer:
             incomplete_path=None,
             local_path=target,
             queue=None,
-            # Nicotine+ says that the upload we paused failed, sometimes after we asked again
-            retry=IsOneOf(
-                RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
-                RetryInfo(attempts=1, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
-            ),
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
             failure=None,
             created_at=IsNow(tz=UTC, delta=60),
             started_at=IsNow(tz=UTC, delta=60),
@@ -740,7 +736,7 @@ class TestStopTransfer:
             incomplete_path=None,
             local_path=target,
             queue=None,
-            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
             failure=None,
             created_at=IsNow(tz=UTC, delta=60),
             started_at=IsNow(tz=UTC, delta=60),

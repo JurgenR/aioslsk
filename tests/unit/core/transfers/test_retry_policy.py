@@ -139,9 +139,11 @@ class TestDecideFailure:
         [F.REMOTE_REJECTED, F.FILE_NOT_SHARED, F.REMOTE_READ_ERROR, F.LOCAL_IO_ERROR, F.INSUFFICIENT_SPACE, F.BLOCKED],
     )
     def test_a_failure_that_cannot_pass_ends_the_transfer(self, failure: TransferFailure):
-        decision = decide_failure(RetryPolicy(), RetryInfo(attempts=0), failure, 'why', remote_reason='Banned', now=NOW)
+        before = RetryInfo(2, at(5.0), F.INTERRUPTED)
 
-        assert decision == GivingUp(FailureInfo(failure, 'Banned', 'why'))
+        decision = decide_failure(RetryPolicy(), before, failure, 'why', remote_reason='Banned', now=NOW)
+
+        assert decision == GivingUp(FailureInfo(failure, 'Banned', 'why'), RetryInfo(2, None, F.INTERRUPTED))
 
     @pytest.mark.parametrize(
         ('limit', 'before', 'progressed', 'gives_up'),
@@ -169,3 +171,4 @@ class TestDecideFailure:
         if isinstance(decision, GivingUp):
             assert decision.failure.reason is F.ATTEMPTS_EXHAUSTED
             assert F.CONNECTION_FAILED.value in decision.failure.message
+            assert decision.retry == RetryInfo(before + 1, None, F.CONNECTION_FAILED)

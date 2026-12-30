@@ -435,7 +435,7 @@ class TestDownload:
             incomplete_path=None,
             local_path=world.target,
             queue=None,
-            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
             failure=None,
             created_at=IsNow(tz=UTC, delta=60),
             started_at=IsNow(tz=UTC, delta=60),
@@ -472,10 +472,7 @@ class TestDownload:
                 incomplete_path=None,
                 local_path=IsOneOf(world.target, numbered),
                 queue=None,
-                retry=IsOneOf(
-                    RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
-                    RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
-                ),
+                retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
                 failure=None,
                 created_at=IsNow(tz=UTC, delta=60),
                 started_at=IsNow(tz=UTC, delta=60),
@@ -692,7 +689,7 @@ class TestWaitingAndFailing:
             incomplete_path=IsInstance(Path),
             local_path=None,
             queue=None,
-            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            retry=RetryInfo(attempts=1, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
             failure=FailureInfo(
                 TransferFailure.ATTEMPTS_EXHAUSTED,
                 remote_reason=None,
@@ -820,7 +817,7 @@ class TestWaitingAndFailing:
             incomplete_path=None,
             local_path=world.target,
             queue=None,
-            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
             failure=None,
             created_at=IsNow(tz=UTC, delta=60),
             started_at=IsNow(tz=UTC, delta=60),
@@ -968,7 +965,7 @@ class TestReading:
             incomplete_path=None,
             local_path=world.target,
             queue=None,
-            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
             failure=None,
             created_at=IsNow(tz=UTC, delta=60),
             started_at=IsNow(tz=UTC, delta=60),
@@ -1061,7 +1058,7 @@ class TestReading:
             incomplete_path=waiting.incomplete_path,
             local_path=None,
             queue=None,
-            retry=waiting.retry,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
             failure=None,
             created_at=IsNow(tz=UTC, delta=60),
             started_at=IsNow(tz=UTC, delta=60),
@@ -1075,27 +1072,7 @@ class TestReading:
         await second.start()
         again = second.transfers.get(transfer.id)
         assert again is not None
-        # What is on the disk is counted when it is used
-        assert again.snapshot() == TransferSnapshot(
-            id=transfer.id,
-            direction=TransferDirection.DOWNLOAD,
-            username='alice',
-            remote_path=FILE,
-            state=TransferState.PAUSED,
-            size=len(DATA),
-            bytes_transferred=0,
-            speed=0.0,
-            destination=world.target,
-            incomplete_path=waiting.incomplete_path,
-            local_path=None,
-            queue=None,
-            retry=waiting.retry,
-            failure=None,
-            created_at=IsNow(tz=UTC, delta=60),
-            started_at=IsNow(tz=UTC, delta=60),
-            finished_at=None,
-            connecting_step=None,
-        )
+        assert again.snapshot() == paused
         async with again.open_reader() as reader:
             assert (reader.size, reader.available) == (len(DATA), 120_000)
             received = bytearray(await reader.read(50_000))
@@ -1119,7 +1096,7 @@ class TestReading:
             incomplete_path=None,
             local_path=world.target,
             queue=None,
-            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
             failure=None,
             created_at=IsNow(tz=UTC, delta=60),
             started_at=IsNow(tz=UTC, delta=60),
@@ -1452,7 +1429,7 @@ class TestRestart:
             incomplete_path=None,
             local_path=world.target,
             queue=None,
-            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
             failure=None,
             created_at=IsNow(tz=UTC, delta=60),
             started_at=IsNow(tz=UTC, delta=60),

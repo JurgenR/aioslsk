@@ -112,6 +112,9 @@ class UploadRules:
         )
         return Reject(RejectReason.FILE_NOT_SHARED)
 
+    def is_blocked(self, username: str) -> bool:
+        return BlockFlag.UPLOADS in self._describe(username).blocked
+
     def rank(self, upload: TransferSnapshot) -> int:
         try:
             return self._policy.rank(upload, self._describe(upload.username))

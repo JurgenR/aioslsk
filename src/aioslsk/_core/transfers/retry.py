@@ -11,7 +11,7 @@ count over. A failure that cannot pass ends the transfer
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import random
 
 from ..._model.config import RetryPolicy
@@ -56,9 +56,10 @@ class Retrying:
 
 @dataclass(frozen=True, slots=True)
 class GivingUp:
-    """The transfer fails"""
+    """The transfer fails, with this accounting"""
 
     failure: FailureInfo
+    retry: RetryInfo
 
 
 def sample_jitter(rng: random.Random) -> float:
@@ -111,12 +112,15 @@ def decide_failure(
     """
     attempts = 0 if progressed else current.attempts + 1
     if failure not in RETRIED:
-        return GivingUp(FailureInfo(failure, remote_reason, message))
+        return GivingUp(FailureInfo(failure, remote_reason, message), replace(current, next_attempt_at=None))
 
     limit = policy.max_failures_without_progress
     if limit is not None and attempts >= limit:
         text = f"{attempts} failures without progress, the last : {failure.value}"
-        return GivingUp(FailureInfo(TransferFailure.ATTEMPTS_EXHAUSTED, remote_reason, text))
+        return GivingUp(
+            FailureInfo(TransferFailure.ATTEMPTS_EXHAUSTED, remote_reason, text),
+            RetryInfo(attempts, last_failure=failure),
+        )
 
     delay = backoff_delay(policy, attempts, jitter)
     return Retrying(RetryInfo(attempts, epoch_to_datetime(now + delay), failure), delay)

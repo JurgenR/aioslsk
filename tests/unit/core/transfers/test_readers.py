@@ -243,9 +243,7 @@ class TestWaiting:
         assert await reader.read(100) == DATA[:100]
         await download.end(S.PAUSED)
 
-    async def test_a_reader_is_not_woken_for_bytes_before_its_position(
-        self, rig: Rig, download: Download, start: Any
-    ):
+    async def test_a_reader_is_not_woken_for_bytes_before_its_position(self, rig: Rig, download: Download, start: Any):
         await download.begin()
         reader = download.reader()
         reader.seek(1000)
@@ -852,6 +850,40 @@ class TestAfterAStart:
         return download, answers, reached, release
 
 
+class TestCountingAtTheStart:
+    @staticmethod
+    async def paused(rig: Rig) -> Download:
+        download = Download(rig, await rig.transfers.download('alice', REMOTE))
+        await download.begin()
+        await download.receive(DATA[:1000])
+        await download.end(S.PAUSED, None)
+        forget_what_is_known(download.record)
+        return download
+
+    async def test_the_snapshot_tells_what_is_stored(self, files: Rig):
+        download = await self.paused(files)
+
+        await files.transfers.readers.count_all()
+
+        assert files.transfers.service.snapshot(download.record).bytes_transferred == 1000
+
+    async def test_a_storage_that_cannot_tell_does_not_stop_the_start(
+        self, files: Rig, monkeypatch: pytest.MonkeyPatch
+    ):
+        download = await self.paused(files)
+
+        async def denied(snapshot: Any) -> int:
+            raise PermissionError("denied")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(files.storage, 'stored_size', denied)
+            await files.transfers.readers.count_all()
+
+        assert files.transfers.service.snapshot(download.record).bytes_transferred == 0
+        await files.transfers.readers.count(download.record)
+        assert download.record.available == 1000
+
+
 class TestAnotherFile:
     """The finished file is replaced while it is read"""
 
@@ -1121,9 +1153,7 @@ class TestAnotherFile:
         finaliser._use_links = how == 'link'
         files.ops.moves_open_files = how != 'rename'
         if how == 'overwrite':
-            files.config = replace(
-                files.config, download=replace(files.config.download, on_exists=OnExists.OVERWRITE)
-            )
+            files.config = replace(files.config, download=replace(files.config.download, on_exists=OnExists.OVERWRITE))
 
         download = Download(files, await files.transfers.download('alice', REMOTE))
         await download.begin()

@@ -876,7 +876,12 @@ class TransferController:
             if shared and self._rules.has_access(record.username, record.remote_path)
             else TransferFailure.FILE_NOT_SHARED
         )
-        self._move(record, TransferState.FAILED, FailureInfo(failure, None, f"refused : {reason.value}"))
+        # The user is told that the file is not shared, the application is not
+        message = f"refused : {reason.value}"
+        if failure is TransferFailure.BLOCKED and self._rules.is_blocked(record.username):
+            message = "the user is blocked"
+
+        self._move(record, TransferState.FAILED, FailureInfo(failure, None, message))
 
     def _tell_refused(self, record: TransferRecord, reason: RejectReason | str) -> None:
         if self._online and self._users.status(record.username) is not UserStatus.OFFLINE:
@@ -1763,7 +1768,7 @@ class TransferController:
         )
         try:
             if isinstance(decision, GivingUp):
-                self._move(record, TransferState.FAILED, decision.failure)
+                self._move(record, TransferState.FAILED, decision.failure, retry=decision.retry)
                 reason = None if told else FAILURE_REASONS.get(failure)
                 if record.direction is TransferDirection.UPLOAD and remote_reason is None and reason is not None:
                     self._tell_refused(record, reason)
