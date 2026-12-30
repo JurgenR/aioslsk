@@ -13,7 +13,6 @@ import hashlib
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-import socket
 from typing import Any
 
 from dirty_equals import IsDatetime, IsInstance, IsNow, IsOneOf, IsPositiveInt, IsStr
@@ -141,17 +140,17 @@ async def cannot_be_reached(server: MockServer, *usernames: str) -> AsyncIterato
     # A client tells its port after it is logged in
     await eventually(lambda: all(user.port for user in users))
     ports = [user.port for user in users]
-    with socket.socket() as closed:
-        closed.bind((LOCALHOST, 0))
-        for user in users:
-            user.port = closed.getsockname()[1]
+    # Not one that is taken without listening: macOS does not refuse a
+    # connection to that, it takes until the time is up
+    for user in users:
+        user.port = free_port()
 
-        try:
-            yield
+    try:
+        yield
 
-        finally:
-            for user, port in zip(users, ports, strict=True):
-                user.port = port
+    finally:
+        for user, port in zip(users, ports, strict=True):
+            user.port = port
 
 
 async def finished(transfer_wait: Awaitable[Any]) -> Any:
