@@ -268,13 +268,14 @@ class _Conversion:
         if favorites and auto_join:
             self.warn(
                 "rooms.auto_join was on, the rooms in rooms.favorites are joined after a login. "
-                "Version 1 did the opposite of this setting and did not join them"
+                "Before 1.7.5 version 1 did the opposite of this setting and did not join them"
             )
 
         elif favorites:
             self.warn(
                 "rooms.auto_join was off, the rooms in rooms.favorites are not joined and were not taken over. "
-                "Version 1 did the opposite of this setting and joined them, put them in rooms.auto_join to keep that"
+                "Before 1.7.5 version 1 did the opposite of this setting and joined them, put them in rooms.auto_join "
+                "to keep that"
             )
 
         invites = self._flag('rooms.private_room_invites', True)

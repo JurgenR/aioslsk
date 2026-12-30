@@ -646,25 +646,22 @@ class Rooms:
                 room = self._rooms[name] = _Room(name)
 
             room.user_count = count
+            room.private = name not in listing.public
 
         for name in (*listing.private_owned, *listing.private, *listing.private_operated):
             self._private_room(name)
 
         if me is not None:
-            self._reconcile_roles(
-                me, set(listed), set(listing.private_owned), set(listing.private), set(listing.private_operated)
-            )
+            self._reconcile_roles(me, set(listing.private_owned), set(listing.private), set(listing.private_operated))
 
         self._publish(RoomListUpdated(listing))
 
-    def _reconcile_roles(
-        self, me: str, listed: set[str], owned: set[str], member: set[str], operated: set[str]
-    ) -> None:
-        """What the list says about us replaces what an earlier list said, the
-        rooms that it does not mention keep what we know of them
+    def _reconcile_roles(self, me: str, owned: set[str], member: set[str], operated: set[str]) -> None:
+        """What the list says about us replaces what was known, also for a room
+        that it does not mention: only public rooms can be missing from it.
+        What is known of others stays
         """
-        for name in listed | operated:
-            room = self._rooms[name]
+        for name, room in self._rooms.items():
             if name in owned:
                 room.owner = me
 
@@ -735,6 +732,9 @@ class Rooms:
             self._set_operator(message.room, me, False)
 
     def _set_member(self, name: str, username: str, granted: bool) -> None:
+        if not granted and name not in self._rooms:
+            return  # it was forgotten, this does not bring it back
+
         room = self._private_room(name)
         if (username in room.private_members) == granted:
             return
@@ -751,6 +751,9 @@ class Rooms:
         self._publish(RoomMembershipChanged(name, username, granted))
 
     def _set_operator(self, name: str, username: str, granted: bool) -> None:
+        if not granted and name not in self._rooms:
+            return  # it was forgotten, this does not bring it back
+
         room = self._private_room(name)
         if (username in room.operators) == granted:
             return
