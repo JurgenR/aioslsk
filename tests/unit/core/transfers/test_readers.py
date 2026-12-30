@@ -56,7 +56,7 @@ class Download:
         return DownloadReader(self.rig.transfers.open_reader(self.record))
 
     def move(self, state: TransferState, failure: FailureInfo | None = None) -> None:
-        self.rig.transfers.controller._move(self.record, state, failure)
+        self.rig.transfers.runtime.downloads.move(self.record, state, failure)
 
     async def begin(self, size: int = SIZE, *, resume: bool = False) -> None:
         self.move(S.CONNECTING)
@@ -81,7 +81,7 @@ class Download:
     async def finish(self) -> None:
         assert self.writer is not None
         await self.writer.close()
-        await self.rig.transfers.controller.finalise(self.record)
+        await self.rig.transfers.runtime.downloads.finalise(self.record)
 
 
 @pytest_asyncio.fixture(params=['files', 'memory'])
@@ -397,7 +397,7 @@ class TestEndings:
         task = start(getattr(reader, call)())
         await waits(rig, task)
 
-        await getattr(rig.transfers.controller, operation)(download.record)
+        await getattr(rig.transfers.runtime, operation)(download.record)
 
         assert type(await task) is error
         with pytest.raises(error):
@@ -422,7 +422,7 @@ class TestEndings:
             await discard(*args)
 
         monkeypatch.setattr(files.storage, 'discard', held)
-        removing = start(files.transfers.controller.remove(download.record))
+        removing = start(files.transfers.runtime.remove(download.record))
         await until_reached(reached, removing)
         await let_the_loop_run()
         state = download.record.state
@@ -472,7 +472,7 @@ class TestStartedOver:
         used, unused = download.reader(), download.reader()
         await used.read(10)
 
-        await rig.transfers.controller.restart(download.record)
+        await rig.transfers.runtime.downloads.restart(download.record)
 
         await self.assert_over(used)
         # It was given nothing, so nothing that it was given is wrong
@@ -503,7 +503,7 @@ class TestStartedOver:
         monkeypatch.setattr(rig.storage, 'read_at', held)
         task = start(download.reader().read(10))
         await until_reached(reached, task)
-        await rig.transfers.controller.restart(download.record)
+        await rig.transfers.runtime.downloads.restart(download.record)
         await download.begin()
         await download.receive(DATA[1000:2000])
         await download.end(S.FAILED, failure)
@@ -571,7 +571,7 @@ class TestStartedOver:
         download.move(S.CONNECTING)
 
         async with download.service.lock(download.record):
-            assert await files.transfers.controller.finisher.adopt_existing_locked(download.record, SIZE)
+            assert await files.transfers.runtime.downloads.finisher.adopt_existing_locked(download.record, SIZE)
 
         await self.assert_over(reader)
         assert await rest(new) == DATA[::-1]
@@ -637,7 +637,7 @@ class TestFinished:
         task = start(download.reader().read())
         await waits(files, task)
 
-        await files.transfers.controller.abort(download.record)
+        await files.transfers.runtime.abort(download.record)
 
         assert isinstance(await task, TransferAbortedError)
 
@@ -730,7 +730,7 @@ class TestFinished:
         await waits(files, task)
 
         monkeypatch.setattr(files.transfers.service, 'complete_download', complete)
-        await files.transfers.controller.finalise(download.record)
+        await files.transfers.runtime.downloads.finalise(download.record)
 
         assert await task == DATA
 
@@ -794,7 +794,7 @@ class TestAfterAStart:
         reader = download.reader()
         task = start(reader.read())
         await until_reached(reached, task)
-        await files.transfers.controller.restart(download.record)
+        await files.transfers.runtime.downloads.restart(download.record)
         await download.begin()
         await download.receive(DATA[:received])
         await download.end(S.PAUSED)
@@ -815,7 +815,7 @@ class TestAfterAStart:
         download, answers, reached, release = await self.asked(files, monkeypatch, S.FAILED)
         task = start(download.reader().read())
         await until_reached(reached, task)
-        await files.transfers.controller.restart(download.record)
+        await files.transfers.runtime.downloads.restart(download.record)
 
         release.set()
         await eventually(lambda: answers == [1000])
@@ -983,7 +983,7 @@ class TestAnotherFile:
 
         alice.move(S.QUEUED)
         async with alice.service.lock(alice.record):
-            await files.transfers.controller.finisher.settle_locked(alice.record)
+            await files.transfers.runtime.downloads.finisher.settle_locked(alice.record)
 
         assert alice.record.state is S.COMPLETE
         if read_between:
@@ -1004,7 +1004,7 @@ class TestAnotherFile:
         download = Download(files, await files.transfers.download('alice', REMOTE))
         download.move(S.CONNECTING)
         async with download.service.lock(download.record):
-            assert await files.transfers.controller.finisher.adopt_existing_locked(download.record, SIZE)
+            assert await files.transfers.runtime.downloads.finisher.adopt_existing_locked(download.record, SIZE)
 
         version = files.ops.stamp(files.target)
 

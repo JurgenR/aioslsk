@@ -6,7 +6,7 @@ of the transfer for the whole of an operation, which settles who is first: an
 abort that takes it before a finalisation starts wins, and the finalisation
 then finds the transfer aborted and does nothing. A finalisation that holds it
 first completes the transfer, and the abort that waits finds it complete. The
-moves that an operation ends in are made by the controller, which the storage
+moves that an operation ends in are made by the download workflow, which the storage
 reaches through the log
 """
 
@@ -145,6 +145,7 @@ class StorageFinisher:
         if getattr(self._storage, 'needs_target', True):
             try:
                 target = self._planner.target_of(record)
+
             except UnsafeDownloadPathError as exc:
                 raise OSError(errno.EPERM, str(exc)) from exc
 
@@ -224,6 +225,7 @@ class StorageFinisher:
         await self._storage.discard(self._service.snapshot(record), _Log(self._service, self._decisions, record))
         try:
             self._service.forget_partial(record)
+
         except StaleTransferError:
             pass
 
@@ -290,6 +292,7 @@ class StorageFinisher:
             # The file is there: a paused or a failed transfer catches up
             if record.data.finalisation is None:
                 await self._decisions.commit_locked(record, verdict.local_path, verdict.version, recovering=True)
+
             else:
                 kind = await self._end_locked(record, resuming)
 

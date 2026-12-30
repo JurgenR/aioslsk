@@ -61,7 +61,7 @@ async def main(root: Path, point: str, kind: str, across: bool) -> None:
         target = root / 'downloads' / 'track.flac'
         target.write_bytes((root / 'taken').read_bytes())
 
-    await controller.finalise(record)
+    await controller.downloads.finalise(record)
 
     # The point was never reached
     await storage.close()

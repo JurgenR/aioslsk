@@ -1,7 +1,7 @@
-"""What a queued download does next, as a function of what is known
+"""What a queued transfer does next, as a function of what is known
 
-The controller collects the facts and asks, the answer is one thing to do.
-Nothing here reads a clock, a status or a setting itself
+The downloads and the uploads collect the facts and ask, the answer is one
+thing to do. Nothing here reads a clock, a status or a setting itself
 """
 
 from __future__ import annotations
@@ -20,7 +20,9 @@ class Next(enum.Enum):
     user is not known yet, which comes as a status change
     """
     ASK = 'ask'
-    """Ask the peer to queue the file"""
+    """Nothing is in the way: the peer is asked for a download, and an upload
+    can have a slot
+    """
     WAIT_FOR_PEER = 'wait_for_peer'
     """The peer is offline"""
     WAIT_FOR_DELAY = 'wait_for_delay'
@@ -47,7 +49,7 @@ class Schedule:
 
 
 def decide(facts: SchedulingFacts) -> Schedule:
-    """What a queued download does now"""
+    """What a queued transfer does now"""
     if not facts.session or facts.requested:
         return Schedule(Next.NOTHING)
 

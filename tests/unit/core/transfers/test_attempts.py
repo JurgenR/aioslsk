@@ -8,19 +8,18 @@ import struct
 import pytest
 
 from aioslsk._core.transfers.attempts import (
-    FILE_CONNECTION_TIMEOUT,
     TICKET_TIMEOUT,
     AttemptOutcome,
     AttemptRunner,
     OutcomeKind,
 )
+from aioslsk._core.transfers.receiver import FILE_CONNECTION_TIMEOUT, DownloadReceiver
 from aioslsk._core.transfers.record import TransferRecord
-from aioslsk._core.transfers.record import InvalidTransition
 from aioslsk._core.transfers.service import StaleTransferError, TransferService
 from aioslsk._model.config import LimitsConfig
 from aioslsk._model.events import TransferStateChanged
 from aioslsk._model.enums import AttemptStep, TransferFailure, TransferState
-from aioslsk._model.transfers import FailureInfo, RetryInfo
+from aioslsk._model.transfers import FailureInfo
 from aioslsk._transport.connection import FileConnection
 from aioslsk._transport.connector import IncomingPeer
 from aioslsk._transport.constants import TRANSFER_TIMEOUT
@@ -84,7 +83,8 @@ class World:
         self.finisher = Finisher(self.service)
         self.hooks = Hooks(self.service, self.finisher)
         self.ended: list[tuple[TransferRecord, AttemptOutcome]] = self.hooks.ended
-        self.registry = AttemptRunner(self.service, self.storage, self.hooks, scope, clock)
+        receiver = DownloadReceiver(self.service, self.storage, self.hooks, clock)
+        self.registry = AttemptRunner(self.service, self.hooks, scope, receive=receiver.receive)
         self.peer = FakePeerConnection()
         self.limits = RateLimits(ConfigView.fixed(LimitsConfig()), clock)
 
@@ -123,7 +123,7 @@ class TestDownload:
 
             # The peer has been asked to send, and the attempt waits for it
             assert record.state is S.CONNECTING
-            await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
             assert [(r.ticket, r.allowed) for r in world.peer.sent] == [(TICKET, True)]  # type: ignore[attr-defined]
 
             world.offer(ours)
@@ -147,7 +147,7 @@ class TestDownload:
 
         async with socket_pair() as (ours, theirs):
             world.start(record)
-            await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
             world.offer(ours)
             uploader = Uploader(theirs)
             await uploader.send_ticket()
@@ -166,7 +166,7 @@ class TestDownload:
 
         async with socket_pair() as (ours, theirs):
             world.start(record)
-            await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
             world.offer(ours)
             uploader = Uploader(theirs)
             await uploader.send_ticket()
@@ -185,7 +185,7 @@ class TestDownload:
 
         async with socket_pair() as (ours, theirs):
             world.start(record)
-            await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
             world.offer(ours)
             uploader = Uploader(theirs)
             await uploader.send_ticket()
@@ -208,7 +208,7 @@ class TestDownload:
 
         async with socket_pair() as (ours, theirs):
             world.start(record)
-            await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
             world.offer(ours)
             uploader = Uploader(theirs)
             await uploader.send_ticket()
@@ -225,7 +225,7 @@ class TestDownload:
 
         async with socket_pair() as (ours, theirs):
             world.start(record)
-            await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
             world.offer(ours)
             uploader = Uploader(theirs)
             await uploader.send_ticket()
@@ -243,7 +243,7 @@ class TestDownload:
         async with socket_pair() as (ours, theirs):
             world.start(record)
             await let_the_loop_run()
-            assert record.activity.step is AttemptStep.NEGOTIATING
+            assert record.step is AttemptStep.NEGOTIATING
 
             world.offer(ours)
             uploader = Uploader(theirs)
@@ -273,7 +273,7 @@ class TestFailures:
         record = await world.download()
 
         world.start(record)
-        await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+        await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
         await world.clock.advance(FILE_CONNECTION_TIMEOUT - 1)
         assert not world.ended
         await world.clock.advance(1)
@@ -310,7 +310,7 @@ class TestFailures:
 
         async with socket_pair() as (ours, theirs):
             world.start(record)
-            await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
             world.offer(ours)
             uploader = Uploader(theirs)
             await uploader.send_ticket()
@@ -331,7 +331,7 @@ class TestFailures:
 
         async with socket_pair() as (ours, theirs):
             world.start(record)
-            await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
             world.offer(ours)
             uploader = Uploader(theirs)
             await uploader.send_ticket()
@@ -355,7 +355,7 @@ class TestFailures:
 
         async with socket_pair() as (ours, theirs):
             world.start(record)
-            await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
             world.offer(ours)
             uploader = Uploader(theirs)
             await uploader.send_ticket()
@@ -372,7 +372,7 @@ class TestFailures:
 
         async with socket_pair() as (ours, theirs):
             world.start(record)
-            await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
             world.offer(ours)
             uploader = Uploader(theirs)
             await uploader.send_ticket()
@@ -387,7 +387,7 @@ class TestFailures:
 
         async with socket_pair() as (ours, theirs):
             world.start(record)
-            await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
             world.offer(ours)
             uploader = Uploader(theirs)
             await uploader.send_ticket()
@@ -415,7 +415,7 @@ class TestStopping:
 
         async with socket_pair() as (ours, theirs):
             world.start(record)
-            await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
             world.offer(ours)
             uploader = Uploader(theirs)
             await uploader.send_ticket()
@@ -438,7 +438,7 @@ class TestStopping:
     async def test_cancelling_it_after_the_transfer_left_its_try_ends_it(self, world: World, to: TransferState):
         record = await world.download()
         world.start(record)
-        await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+        await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
 
         world.service.move(record, to, FAILURE if to is S.FAILED else None)
         world.registry.cancel(record)
@@ -447,10 +447,27 @@ class TestStopping:
         assert world.outcome.kind is OutcomeKind.CANCELLED
         assert record.state is to
 
+    async def test_a_paused_file_ignores_progress_before_the_socket_is_released(self, world: World):
+        record = await world.download()
+        attempt = world.start(record)
+        await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
+
+        world.service.move(record, S.PAUSED)
+        assert world.registry.get(record) is attempt
+        with pytest.raises(StaleTransferError):
+            world.registry.own(attempt)
+
+        world.registry.moved(attempt, 17)
+        assert record.activity.bytes_transferred == 0
+
+        world.registry.cancel(record)
+        await eventually(lambda: world.ended)
+        assert len(world.registry) == 0
+
     async def test_cancelling_it_after_the_transfer_is_removed_ends_it(self, world: World):
         record = await world.download()
         world.start(record)
-        await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+        await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
 
         world.service.remove(record)
         world.registry.cancel(record)
@@ -462,7 +479,7 @@ class TestStopping:
     async def test_the_scope_closing_ends_it(self, world: World, scope: TaskScope):
         record = await world.download()
         world.start(record)
-        await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+        await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
 
         await scope.close(timeout=1)
 
@@ -476,7 +493,7 @@ class TestStopping:
 
         async with socket_pair() as (ours, theirs):
             world.start(record)
-            await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
             world.offer(ours)
             uploader = Uploader(theirs)
             await uploader.send_ticket()
@@ -508,6 +525,7 @@ class TestRegistry:
         assert len(world.registry) == 2
         for record in (alice, bob):
             world.registry.cancel(record)
+
         await eventually(lambda: len(world.ended) == 2)
 
     async def test_a_transfer_has_one_attempt(self, world: World):
@@ -543,7 +561,7 @@ class TestFileConnections:
     async def test_of_another_user_it_is_closed(self, world: World):
         record = await world.download()
         world.start(record)
-        await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+        await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
 
         async with socket_pair() as (ours, theirs):
             world.offer(ours, username='mallory')
@@ -559,7 +577,7 @@ class TestFileConnections:
     async def test_with_another_ticket_it_is_closed(self, world: World):
         record = await world.download()
         world.start(record)
-        await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+        await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
 
         async with socket_pair() as (ours, theirs):
             world.offer(ours)
@@ -585,7 +603,7 @@ class TestFileConnections:
         # came late was held open by nobody
         record = await world.download()
         world.start(record)
-        await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+        await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
         await world.clock.advance(FILE_CONNECTION_TIMEOUT)
         await eventually(lambda: world.ended)
 
@@ -602,13 +620,13 @@ class TestFileConnections:
         """
         record = await world.download()
         world.start(record)
-        await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+        await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
         await world.clock.advance(FILE_CONNECTION_TIMEOUT)
         await eventually(lambda: world.ended)
         world.ended.clear()
         world.service.move(record, S.QUEUED)
         world.start(record, ticket=TICKET + 1)
-        await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+        await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
 
         async with socket_pair() as (a_ours, a_theirs), socket_pair() as (b_ours, b_theirs):
             world.offer(a_ours)
@@ -628,7 +646,7 @@ class TestFileConnections:
     async def test_a_second_one_for_the_same_ticket_is_closed(self, world: World):
         record = await world.download()
         world.start(record)
-        await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+        await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
 
         async with socket_pair() as (a_ours, a_theirs), socket_pair() as (b_ours, b_theirs):
             world.offer(a_ours)
@@ -674,7 +692,7 @@ class TestPathlessStorage:
 
         async with socket_pair() as (ours, theirs):
             world.start(record)
-            await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
             world.offer(ours)
             uploader = Uploader(theirs)
             await uploader.send_ticket()
@@ -693,7 +711,7 @@ class TestPathlessStorage:
 
         async with socket_pair() as (ours, theirs):
             world.start(record)
-            await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
             world.offer(ours)
             uploader = Uploader(theirs)
             await uploader.send_ticket()
@@ -899,7 +917,7 @@ class TestAcceptorCancelled:
 
         async with socket_pair() as (ours, theirs):
             world.start(record)
-            await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
             world.offer(ours)
             uploader = Uploader(theirs)
             await uploader.send_ticket()

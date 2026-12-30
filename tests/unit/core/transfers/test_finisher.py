@@ -51,7 +51,7 @@ class Setup:
             scope,
             clock,
         )
-        self.finisher = self.controller.finisher
+        self.finisher = self.controller.downloads.finisher
         self.scope = scope
         self.clock = clock
 
@@ -108,7 +108,7 @@ class TestComplete:
         record = await s.download()
         incomplete = record.data.incomplete_path
 
-        await s.controller.finalise(record)
+        await s.controller.downloads.finalise(record)
 
         assert record.state is S.COMPLETE
         assert record.data.local_path == s.target
@@ -119,7 +119,7 @@ class TestComplete:
     async def test_complete_is_stored_durably(self, s: Setup):
         record = await s.download()
 
-        await s.controller.finalise(record)
+        await s.controller.downloads.finalise(record)
 
         row = s.store.durable[-1]
         assert row.state is S.COMPLETE
@@ -132,7 +132,7 @@ class TestComplete:
         record.data.layout_dir = 'Album'
         record.data.filename_override = 'Renamed.flac'
 
-        await s.controller.finalise(record)
+        await s.controller.downloads.finalise(record)
 
         assert record.data.local_path == s.root / 'downloads' / 'Album' / 'Renamed.flac'
 
@@ -140,7 +140,7 @@ class TestComplete:
         record = await s.download()
         s.config = DownloadConfig(directory=tmp_path / 'moved', min_free_space=0)
 
-        await s.controller.finalise(record)
+        await s.controller.downloads.finalise(record)
 
         assert record.data.local_path == tmp_path / 'moved' / 'track.flac'
 
@@ -150,7 +150,7 @@ class TestComplete:
         s.target.write_bytes(b'old')
         record = await s.download()
 
-        await s.controller.finalise(record)
+        await s.controller.downloads.finalise(record)
 
         assert s.target.read_bytes() == DATA
         assert record.data.local_path == s.target
@@ -159,7 +159,7 @@ class TestComplete:
         record = await s.download()
         s.service.move(record, S.ABORTED)
 
-        await s.controller.finalise(record)
+        await s.controller.downloads.finalise(record)
 
         assert record.state is S.ABORTED
         assert not s.target.exists()
@@ -169,7 +169,7 @@ class TestComplete:
         record = await s.download()
         s.service.move(record, S.PAUSED)
 
-        await s.controller.finalise(record)
+        await s.controller.downloads.finalise(record)
 
         assert record.state is S.PAUSED
 
@@ -177,7 +177,7 @@ class TestComplete:
         record = await s.download()
         s.service.remove(record)
 
-        await s.controller.finalise(record)
+        await s.controller.downloads.finalise(record)
 
         assert not s.target.exists()
 
@@ -185,7 +185,7 @@ class TestComplete:
         record = await s.download(data=None)
 
         with pytest.raises(OSError) as caught:
-            await s.controller.finalise(record)
+            await s.controller.downloads.finalise(record)
 
         assert caught.value.errno == errno.EINVAL
 
@@ -194,7 +194,7 @@ class TestComplete:
         record.data.layout_dir = '../../escape'
 
         with pytest.raises(OSError) as caught:
-            await s.controller.finalise(record)
+            await s.controller.downloads.finalise(record)
 
         assert caught.value.errno == errno.EPERM
         assert record.state is S.TRANSFERRING
@@ -204,7 +204,7 @@ class TestComplete:
         s.config = DownloadConfig()
 
         with pytest.raises(OSError, match="no download directory"):
-            await s.controller.finalise(record)
+            await s.controller.downloads.finalise(record)
 
     async def test_a_storage_that_does_not_commit_is_a_bug(self, s: Setup):
         record = await s.download()
@@ -216,7 +216,7 @@ class TestComplete:
         controller = s.with_storage(Forgetful())
 
         with pytest.raises(RuntimeError, match="without committing"):
-            await controller.finalise(record)
+            await controller.downloads.finalise(record)
 
     async def test_the_memory_storage_completes_without_a_path(self, s: Setup):
         record = await s.service.add_download('alice', 'x')
@@ -228,7 +228,7 @@ class TestComplete:
         s.config = DownloadConfig()  # no download directory: there is no file
         controller = s.with_storage(memory)
 
-        await controller.finalise(record)
+        await controller.downloads.finalise(record)
 
         assert record.state is S.COMPLETE
         assert record.data.local_path is None
@@ -250,7 +250,7 @@ class TestLock:
             return await original(*args, **kwargs)
 
         s.storage.finalise = slow  # type: ignore[method-assign]
-        completing = asyncio.ensure_future(s.controller.finalise(record))
+        completing = asyncio.ensure_future(s.controller.downloads.finalise(record))
         await until_reached(inside, completing)
 
         aborting = asyncio.ensure_future(s.abort(record, stopped))
@@ -276,7 +276,7 @@ class TestLock:
 
         aborting = asyncio.ensure_future(s.abort(record, slow_stop))
         await until_reached(inside, aborting)
-        completing = asyncio.ensure_future(s.controller.finalise(record))
+        completing = asyncio.ensure_future(s.controller.downloads.finalise(record))
         await let_the_loop_run()
         assert not completing.done()
 
@@ -291,7 +291,7 @@ class TestLock:
     async def test_the_lock_is_free_afterwards(self, s: Setup):
         record = await s.download()
 
-        await s.controller.finalise(record)
+        await s.controller.downloads.finalise(record)
 
         assert not s.service.lock(record).locked()
 
@@ -300,7 +300,7 @@ class TestLock:
         s.ops.fail('link', OSError(errno.EIO, 'input/output error'))
 
         with pytest.raises(OSError):
-            await s.controller.finalise(record)
+            await s.controller.downloads.finalise(record)
 
         assert not s.service.lock(record).locked()
         assert record.state is S.TRANSFERRING
@@ -348,7 +348,7 @@ class TestAbort:
 
     async def test_a_completed_download_cannot_be_aborted_and_keeps_its_file(self, s: Setup):
         record = await s.download()
-        await s.controller.finalise(record)
+        await s.controller.downloads.finalise(record)
 
         with pytest.raises(InvalidTransition):
             await s.abort(record, stopped)
@@ -430,9 +430,9 @@ class TestRecover:
         record = await s.download()
         s.ops.fail('fsync_dir', OSError(errno.EIO, 'sync'))
         with pytest.raises(OSError, match='sync'):
-            await s.controller.finalise(record)
+            await s.controller.downloads.finalise(record)
 
-        s.controller._move(record, state)
+        s.controller.workflow(record).move(record, state)
         return record
 
     @pytest.mark.parametrize('operation', ['stamp', 'identity', 'fsync_dir'])
@@ -451,7 +451,7 @@ class TestRecover:
         assert s.store.durable[-1].finalisation == record.data.finalisation
 
         s.ops.faults.clear()
-        await s.controller.resume(record)
+        await s.controller.downloads.resume(record)
 
         assert (record.state, record.data.local_path) == (S.COMPLETE, s.target)
         assert s.target.read_bytes() == DATA
@@ -472,10 +472,10 @@ class TestRecover:
         s.ops.fail('stat_size', OSError(errno.EIO, 'the disk'))
 
         with pytest.raises(InvalidTransition, match='the disk'):
-            await s.controller.resume(record)
+            await s.controller.downloads.resume(record)
 
         assert record.state is S.FAILED and record.data.finalisation is not None
-        await s.controller.resume(record)
+        await s.controller.downloads.resume(record)
         assert (record.state, record.data.local_path) == (S.COMPLETE, s.target)
 
     @pytest.mark.parametrize('how', ['start', 'resume'])
@@ -490,10 +490,10 @@ class TestRecover:
             await s.finisher.recover()
         else:
             with pytest.raises(InvalidTransition, match='sync'):
-                await s.controller.resume(record)
+                await s.controller.downloads.resume(record)
 
         assert record.state is S.FAILED and record.data.finalisation is not None
-        await s.controller.resume(record)
+        await s.controller.downloads.resume(record)
         assert (record.state, record.data.local_path) == (S.COMPLETE, s.target)
         assert s.target.read_bytes() == DATA
 
@@ -515,7 +515,7 @@ class TestRecover:
             await s.finisher.recover()
         else:
             with pytest.raises(InvalidTransition, match='what is there now is not it'):
-                await s.controller.resume(record)
+                await s.controller.downloads.resume(record)
 
         assert record.state is S.FAILED and record.data.local_path is None
         assert s.target.read_bytes() == DATA[::-1]
@@ -524,7 +524,7 @@ class TestRecover:
         record = await self.cut_short(s, S.PAUSED)
         s.ops.fail('unlink', OSError(errno.EIO, 'the disk'))
 
-        await s.controller.resume(record)
+        await s.controller.downloads.resume(record)
 
         assert (record.state, record.data.finalisation) == (S.COMPLETE, None)
 
@@ -632,7 +632,7 @@ class TestCleanup:
         record = await s.download()
         incomplete = record.data.incomplete_path
         assert incomplete is not None
-        await s.controller.finalise(record)
+        await s.controller.downloads.finalise(record)
         incomplete.write_bytes(b'left behind by a crash after the commit')
 
         await s.finisher.cleanup()

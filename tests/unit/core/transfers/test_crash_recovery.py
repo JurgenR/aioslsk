@@ -66,7 +66,7 @@ async def start_again(
     controller = make_controller(
         service, storage, DestinationPlanner(view), ConfigView.fixed(TransferConfig(download=config)), scope, clock
     )
-    finisher = controller.finisher
+    finisher = controller.downloads.finisher
     await finisher.recover()
     await finisher.cleanup()
     return database, service, finisher, storage

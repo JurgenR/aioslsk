@@ -11,6 +11,7 @@ on the disk have to be the ones that the transfers say
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 import errno
 from pathlib import Path
@@ -69,6 +70,17 @@ index = st.integers(min_value=0, max_value=5)
 
 
 class DownloadMachine(RuleBasedStateMachine):
+    def command(self, name: str) -> Callable[..., Awaitable[None]]:
+        commands: dict[str, Callable[..., Awaitable[None]]] = {
+            'abort': self.controller.abort,
+            'pause': self.controller.pause,
+            'remove': self.controller.remove,
+            'restart': self.controller.downloads.restart,
+            'resume': self.controller.downloads.resume,
+            'set_destination': self.controller.downloads.set_destination,
+        }
+        return commands[name]
+
     def __init__(self) -> None:
         super().__init__()
         self.loop = asyncio.new_event_loop()
@@ -174,7 +186,7 @@ class DownloadMachine(RuleBasedStateMachine):
     def download(self, path: str) -> None:
         known = {record.id for record in self.service} | self.over
         self.events.clear()
-        record = self.run(self.controller.download('alice', path))
+        record = self.run(self.controller.downloads.download('alice', path))
         self.run(self._settle())
         if any(isinstance(event, TransferAdded) for event in self.events):
             assert record.id not in known, "an id was given out again"
@@ -188,7 +200,7 @@ class DownloadMachine(RuleBasedStateMachine):
         record = self._pick(number)
         before = record.state
         try:
-            self.run(getattr(self.controller, operation)(record))
+            self.run(self.command(operation)(record))
 
         except InvalidTransition:
             assert operation != 'remove'
@@ -209,7 +221,7 @@ class DownloadMachine(RuleBasedStateMachine):
     def choose_a_place(self, number: int, directory: str | None, filename: str | None) -> None:
         record = self._pick(number)
         try:
-            self.run(self.controller.set_destination(record, directory, filename))
+            self.run(self.controller.downloads.set_destination(record, directory, filename))
 
         except InvalidTransition:
             assert record.state is S.COMPLETE
@@ -255,13 +267,13 @@ class DownloadMachine(RuleBasedStateMachine):
         self.tickets += 1
         content = CONTENT[record.remote_path]
         self.controller.ended.clear()
-        self.controller.peer_offered(record, self.tickets, len(content), FakePeerConnection())  # type: ignore[arg-type]
+        self.controller.downloads.peer_offered(record, self.tickets, len(content), FakePeerConnection())  # type: ignore[arg-type]
         if record.state is not S.CONNECTING:
             return
 
         ended = self.controller.ended
         async with socket_pair() as (ours, theirs):
-            await eventually(lambda: ended or record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            await eventually(lambda: ended or record.step is AttemptStep.AWAITING_CONNECTION)
             if not ended:
                 connection = FileConnection(
                     ours.reader, ours.writer, username='alice', limits=self.limits, clock=self.clock

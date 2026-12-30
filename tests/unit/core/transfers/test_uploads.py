@@ -18,14 +18,15 @@ import pytest_asyncio
 
 from aioslsk._core.session import SessionInfo
 from aioslsk._core.shares.source import NotSharedError
-from aioslsk._core.transfers import controller as controller_module
-from aioslsk._core.transfers import uploads as uploads_module
-from aioslsk._core.transfers.controller import SWEEP_INTERVAL, UploadAnswer
+from aioslsk._core.transfers import uploads as upload_module
+from aioslsk._core.transfers import sender as sender_module
+from aioslsk._core.transfers.runtime import SWEEP_INTERVAL
+from aioslsk._core.transfers.uploads import UploadAnswer
 from aioslsk._core.transfers.destination import DestinationPlanner
 from aioslsk._core.transfers.record import TransferRecord
 from aioslsk._core.transfers.service import TransferService
 from aioslsk._core.transfers.upload_rules import DefaultUploadPolicy
-from aioslsk._core.transfers.uploads import CLOSE_TIMEOUT, REPLY_TIMEOUT
+from aioslsk._core.transfers.sender import CLOSE_TIMEOUT, REPLY_TIMEOUT
 from aioslsk._model.config import Config, Credentials, DownloadConfig, SharesConfig, TransferConfig, UsersConfig
 from aioslsk._model.enums import (
     AttemptStep,
@@ -181,7 +182,7 @@ class Setup:
         return path
 
     def ask(self, username: str = 'alice', path: str = SONG) -> UploadAnswer | RejectReason:
-        return self.controller.upload_requested(username, path)
+        return self.controller.uploads.upload_requested(username, path)
 
     def find(self, username: str = 'alice', path: str = SONG) -> TransferRecord | None:
         return self.service.find(username, path, UP)
@@ -219,7 +220,7 @@ class Setup:
     def set(self, **changes: object) -> None:
         old, self.config = self.config, replace(self.config, **changes)  # type: ignore[arg-type]
         base = Config(Credentials('me', 'x'), data_dir=self.root)
-        self.controller.config_changed(replace(base, transfers=old), replace(base, transfers=self.config))
+        self.controller.uploads.config_changed(replace(base, transfers=old), replace(base, transfers=self.config))
 
 
 @pytest_asyncio.fixture
@@ -296,7 +297,7 @@ class TestSending:
         record = await s.upload()
         end = await s.connected()
         await end.reader.readexactly(4)
-        await eventually(lambda: record.activity.step is AttemptStep.EXCHANGING_OFFSET)
+        await eventually(lambda: record.step is AttemptStep.EXCHANGING_OFFSET)
         await let_the_loop_run()
 
         await clock.advance(TRANSFER_TIMEOUT)
@@ -335,8 +336,8 @@ class TestSending:
         [ticket] = struct.unpack('<I', await end.reader.readexactly(4))
         download = await s.service.add_download('alice', SONG)
 
-        s.controller.peer_offered(download, ticket, 3, FakePeerConnection())  # type: ignore[arg-type]
-        await eventually(lambda: download.activity.step is AttemptStep.AWAITING_CONNECTION)
+        s.controller.downloads.peer_offered(download, ticket, 3, FakePeerConnection())  # type: ignore[arg-type]
+        await eventually(lambda: download.step is AttemptStep.AWAITING_CONNECTION)
         async with socket_pair() as (ours, theirs):
             connection = file_connection(ours, s.clock)
             s.controller.attempts.accept_file_connection(
@@ -348,7 +349,7 @@ class TestSending:
             theirs.writer.close()
             await eventually(lambda: download.state is S.QUEUED)
 
-        assert record.activity.step is AttemptStep.EXCHANGING_OFFSET
+        assert record.step is AttemptStep.EXCHANGING_OFFSET
         end.writer.write(struct.pack('<Q', 0))
         assert await end.reader.readexactly(len(DATA)) == DATA
         end.writer.close()
@@ -473,7 +474,7 @@ class TestSending:
             return b''
 
         monkeypatch.setattr(s.peers, 'send', told)
-        monkeypatch.setattr(uploads_module._Source, '_read', broken)
+        monkeypatch.setattr(sender_module._Source, '_read', broken)
         end.writer.write(struct.pack('<Q', 0))
         await eventually(lambda: record.state is S.FAILED)
         await eventually(lambda: s.refusals())
@@ -547,7 +548,7 @@ class TestPermission:
         s.users.blocked['alice'] = BlockFlag.UPLOADS
 
         base = Config(Credentials('me', 'x'), data_dir=s.root)
-        s.controller.config_changed(base, replace(base, users=UsersConfig(friends=frozenset({'x'}))))
+        s.controller.uploads.config_changed(base, replace(base, users=UsersConfig(friends=frozenset({'x'}))))
         await eventually(lambda: record.state is S.FAILED and s.refusals())
         await eventually(lambda: s.controller.attempts.uploads == 0)
 
@@ -740,7 +741,7 @@ class TestLimits:
 
         assert answers == [UploadAnswer.QUEUED, UploadAnswer.QUEUED, RejectReason.TOO_MANY_FILES]
         assert s.ask('bob', 'Music\\c') is UploadAnswer.QUEUED
-        await eventually(lambda: len(s.controller.uploads) == 3)
+        await eventually(lambda: len(s.controller.uploads.queue) == 3)
         assert s.ask('alice', 'Music\\c') is RejectReason.TOO_MANY_FILES
         assert s.ask('alice', 'Music\\a') is UploadAnswer.QUEUED
 
@@ -752,29 +753,29 @@ class TestLimits:
         answers = [s.ask('alice', f'Music\\{name}') for name in 'abc']
 
         assert answers == [UploadAnswer.QUEUED, UploadAnswer.QUEUED, RejectReason.TOO_MANY_MEGABYTES]
-        await eventually(lambda: len(s.controller.uploads) == 2)
+        await eventually(lambda: len(s.controller.uploads.queue) == 2)
 
     async def test_asking_twice_at_once_is_one_file(self, s: Setup):
         s.set(upload_slots=0, max_queued_files_per_user=1, max_queued_bytes_per_user=len(DATA))
         s.share()
 
         assert (s.ask(), s.ask()) == (UploadAnswer.QUEUED, UploadAnswer.QUEUED)
-        await eventually(lambda: len(s.controller.uploads) == 1)
+        await eventually(lambda: len(s.controller.uploads.queue) == 1)
         await let_the_loop_run()
-        assert (s.controller._creating, s.controller._creating_count) == ({}, 0)
+        assert s.controller.uploads.queue.occupied == len(s.controller.uploads.queue) == 1
 
     async def test_there_is_a_maximum_for_all_users(self, s: Setup, monkeypatch: pytest.MonkeyPatch):
-        monkeypatch.setattr(controller_module, 'MAX_ALL_QUEUED_UPLOADS', 2)
+        monkeypatch.setattr(upload_module, 'MAX_ALL_QUEUED_UPLOADS', 2)
         s.set(upload_slots=0)
         s.share()
 
         assert [s.ask(user) for user in ('a', 'b', 'c')][1:] == [UploadAnswer.QUEUED, RejectReason.TOO_MANY_FILES]
-        await eventually(lambda: len(s.controller.uploads) == 2)
+        await eventually(lambda: len(s.controller.uploads.queue) == 2)
         assert s.ask('c') is RejectReason.TOO_MANY_FILES
         assert s.ask('a') is UploadAnswer.QUEUED
 
     async def test_there_is_a_maximum_without_a_limit(self, s: Setup, monkeypatch: pytest.MonkeyPatch):
-        monkeypatch.setattr(controller_module, 'MAX_QUEUED_UPLOADS', 1)
+        monkeypatch.setattr(upload_module, 'MAX_QUEUED_UPLOADS', 1)
         s.set(upload_slots=0)
         s.share('a')
         s.share('b')
@@ -796,21 +797,21 @@ class TestLimits:
         self, s: Setup, monkeypatch: pytest.MonkeyPatch, limits: dict[str, int], most: int | None, reason: RejectReason
     ):
         if most is not None:
-            monkeypatch.setattr(controller_module, 'MAX_ALL_QUEUED_UPLOADS', most)
+            monkeypatch.setattr(upload_module, 'MAX_ALL_QUEUED_UPLOADS', most)
 
         s.set(upload_slots=0, **limits)
         for name in 'abc':
             s.share(name, bytes(10))
 
         assert s.ask('alice', 'Music\\a') is UploadAnswer.QUEUED
-        # As soon as it waits, the task that stored it is not over yet
-        await eventually(lambda: len(s.controller.uploads) == 1)
+        # Before the callbacks of the insert get their turn
+        await eventually(lambda: len(s.controller.uploads.queue) == 1)
 
         assert s.ask('alice', 'Music\\b') is UploadAnswer.QUEUED
         assert s.ask('alice', 'Music\\c') is reason
         await let_the_loop_run()
-        assert s.controller.uploads.of('alice') == (2, 20)
-        assert (s.controller._creating, s.controller._creating_count) == ({}, 0)
+        assert s.controller.uploads.queue.of('alice') == (2, 20)
+        assert s.controller.uploads.queue.occupied == len(s.controller.uploads.queue) == 2
 
     async def test_an_upload_that_cannot_be_stored_does_not_count(self, s: Setup, monkeypatch: pytest.MonkeyPatch):
         s.set(upload_slots=0, max_queued_files_per_user=1)
@@ -823,7 +824,7 @@ class TestLimits:
         with monkeypatch.context() as patched:
             patched.setattr(s.store, 'insert', refuse)
             assert s.ask('alice', 'Music\\a') is UploadAnswer.QUEUED
-            await eventually(lambda: s.controller._creating_count == 0)
+            await eventually(lambda: s.controller.uploads.queue.occupied == 0)
 
         assert s.ask('alice', 'Music\\b') is UploadAnswer.QUEUED
         await eventually(lambda: s.find('alice', 'Music\\b'))
@@ -832,19 +833,20 @@ class TestLimits:
         s.set(upload_slots=0)
         s.share()
         assert s.ask() is UploadAnswer.QUEUED
-        [older] = s.controller._creating['alice'].values()
-        await eventually(lambda: s.controller._creating_count == 0)
+        older = s.controller.uploads.queue.pending('alice', SONG)
+        assert older is not None
+        await eventually(lambda: s.controller.uploads.queue.pending('alice', SONG) is None)
         record = s.find()
         assert record is not None
         await s.controller.remove(record)
 
         assert s.ask() is UploadAnswer.QUEUED
-        s.controller._release('alice', SONG, older)
+        s.controller.uploads.queue.release(older)
 
-        assert s.controller._creating_count == 1
+        assert s.controller.uploads.queue.occupied == 1
         await eventually(lambda: s.find())
         await let_the_loop_run()
-        assert s.controller._creating_count == 0
+        assert s.controller.uploads.queue.pending('alice', SONG) is None
 
 
 class TestSlots:
@@ -858,9 +860,9 @@ class TestSlots:
 
         assert [record.state for record in records] == [S.CONNECTING, S.CONNECTING, S.QUEUED]
         assert (s.controller.stats().free_upload_slots, s.controller.stats().queued_uploads) == (0, 1)
-        assert records[2].activity.queue is not None
-        assert records[2].activity.queue.waiting_for is QueueWait.SLOT
-        assert s.controller.place_of_upload('carol', SONG) == 1
+        assert records[2].queue is not None
+        assert records[2].queue.waiting_for is QueueWait.SLOT
+        assert s.controller.uploads.place_of_upload('carol', SONG) == 1
 
         await s.take(1)
         await s.connected(3)
@@ -879,6 +881,34 @@ class TestSlots:
 
         await eventually(lambda: second.state is S.COMPLETE)
 
+    async def test_a_released_slot_can_serve_another_peer_while_the_retry_is_unsettled(self, s: Setup):
+        s.set(upload_slots=1)
+        s.share('a')
+        s.share('b')
+        first = await s.upload(path='Music\\a')
+        end = await s.connected()
+        second = await s.upload(path='Music\\b')
+        other = await s.upload('bob', path='Music\\a')
+
+        async with s.service.lock(first):
+            end.writer.close()
+            await s.connected(2)
+            assert s.controller.attempts.get(first) is None
+            assert first.attempt is not None
+            assert second.state is S.QUEUED
+            assert other.state is S.CONNECTING
+            assert s.ask(path='Music\\a') is UploadAnswer.BUSY
+
+        assert await s.take(2) == DATA
+        await s.connected(3)
+        assert first.state is S.CONNECTING
+        assert second.state is S.QUEUED
+        assert await s.take(3) == DATA
+        assert await s.take(4) == DATA
+        await eventually(lambda: second.state is S.COMPLETE)
+        assert first.state is other.state is S.COMPLETE
+        assert not s.controller.uploads._serving
+
     async def test_more_slots_start_what_waits(self, s: Setup):
         s.set(upload_slots=0)
         [record] = await self.fill(s, 'alice')
@@ -894,7 +924,7 @@ class TestSlots:
         s.users.friends.add('bob')
         s.users.privileged.add('carol')
         records = await self.fill(s, 'alice', 'bob', 'carol')
-        assert [s.controller.place_of_upload(user, SONG) for user in ('alice', 'bob', 'carol')] == [3, 2, 1]
+        assert [s.controller.uploads.place_of_upload(user, SONG) for user in ('alice', 'bob', 'carol')] == [3, 2, 1]
 
         s.set(upload_slots=1)
 
@@ -987,7 +1017,7 @@ class TestChecking:
 
         monkeypatch.setattr(s.shares, 'open_file', self.refuse)
         base = Config(Credentials('me', 'x'), data_dir=s.root)
-        s.controller.config_changed(base, replace(base, shares=SharesConfig(follow_symlinks=False)))
+        s.controller.uploads.config_changed(base, replace(base, shares=SharesConfig(follow_symlinks=False)))
         await eventually(lambda: record.state is S.FAILED)
 
         assert record.data.failure is not None and record.data.failure.reason is F.FILE_NOT_SHARED
@@ -1001,9 +1031,9 @@ class TestChecking:
         open_file = s.shares.open_file
         monkeypatch.setattr(s.shares, 'open_file', self.fail)
 
-        s.controller.shares_changed()
+        s.controller.uploads.shares_changed()
         base = Config(Credentials('me', 'x'), data_dir=s.root)
-        s.controller.config_changed(base, replace(base, shares=SharesConfig(follow_symlinks=False)))
+        s.controller.uploads.config_changed(base, replace(base, shares=SharesConfig(follow_symlinks=False)))
         await let_the_loop_run()
         assert record.state is S.CONNECTING
 
@@ -1020,7 +1050,7 @@ class TestChecking:
 
     def change_rules(self, s: Setup) -> None:
         base = Config(Credentials('me', 'x'), data_dir=s.root)
-        s.controller.config_changed(base, replace(base, shares=SharesConfig(follow_symlinks=False)))
+        s.controller.uploads.config_changed(base, replace(base, shares=SharesConfig(follow_symlinks=False)))
 
     @pytest.mark.parametrize('sending', [False, True])
     async def test_a_file_that_was_replaced(self, s: Setup, sending: bool):
@@ -1095,7 +1125,7 @@ class TestChecking:
         await s.connected()
         attempt = s.controller.attempts.get(record)
         assert attempt is not None
-        rules, asked, answer = s.controller._rules, asyncio.Event(), asyncio.Event()
+        rules, asked, answer = s.controller.uploads._rules, asyncio.Event(), asyncio.Event()
 
         check = rules.check
 
@@ -1175,7 +1205,7 @@ class TestChecking:
         gone, stays = await s.upload(), await s.upload(path='Music\\other')
         del s.shares.files[SONG]
 
-        s.controller.shares_changed()
+        s.controller.uploads.shares_changed()
         await s.clock.advance(SWEEP_INTERVAL)
         await eventually(lambda: s.refusals())
 
@@ -1189,18 +1219,18 @@ class TestChecking:
         s.users.blocked['alice'] = BlockFlag.UPLOADS
 
         base = Config(Credentials('me', 'x'), data_dir=s.root)
-        s.controller.config_changed(base, replace(base, users=UsersConfig(friends=frozenset({'x'}))))
+        s.controller.uploads.config_changed(base, replace(base, users=UsersConfig(friends=frozenset({'x'}))))
         await eventually(lambda: record.state is S.FAILED)
 
         assert record.data.failure is not None and record.data.failure.reason is F.BLOCKED
 
 
 async def test_the_speed_is_told_to_the_server(s: Setup, monkeypatch: pytest.MonkeyPatch):
-    s.controller._report_speed(0)
+    s.controller.uploads._report_speed(0)
     assert s.server.sent == [] and s.controller.stats().average_upload_speed == 0
 
-    s.controller._report_speed(1000.7)
-    s.controller._report_speed(2**40)
+    s.controller.uploads._report_speed(1000.7)
+    s.controller.uploads._report_speed(2**40)
 
     assert s.server.sent == [m.SendUploadSpeed.Request(1000), m.SendUploadSpeed.Request(2**32 - 1)]
     assert s.controller.stats().average_upload_speed == (1000.7 + 2**40) / 2
@@ -1231,10 +1261,10 @@ async def test_the_speed_of_an_upload(s: Setup, monkeypatch: pytest.MonkeyPatch,
 async def test_many_refusals_to_a_user_are_sent_together(s: Setup):
     s.peers.hold = asyncio.Event()
     for number in range(50):
-        s.controller._refusals.tell('alice', str(number), RejectReason.CANCELLED)
+        s.controller.uploads._refusals.tell('alice', str(number), RejectReason.CANCELLED)
 
     await let_the_loop_run()
     s.peers.hold.set()
     await eventually(lambda: len(s.refusals()) == 50)
 
-    await eventually(lambda: s.controller._refusals._waiting == {})
+    await eventually(lambda: s.controller.uploads._refusals._waiting == {})

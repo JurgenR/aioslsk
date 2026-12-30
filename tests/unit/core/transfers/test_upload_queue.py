@@ -99,4 +99,4 @@ def test_trying_again_does_not_make_the_line_longer(q: Setup):
         q.queue.take(first)
         q.queue.add(first)
 
-    assert len(q.queue._lines['alice'].order) == 2
+    assert len(q.queue._lines['alice'].waiting) == 2

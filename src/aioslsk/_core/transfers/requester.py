@@ -1,10 +1,10 @@
 """Sending the requests that ask a peer to queue our downloads
 
 Only the sending is here: when a request is sent, what its answer means and
-what a failure leads to is up to the controller, which hands in a token with
-every request and gets it back with the result. The number of requests that
-are being sent at the same time is bounded before a task is made for them: a
-request that has to wait is only remembered
+what a failure leads to is up to the downloads, which hand in the request and
+get it back with the result. The number of requests that are being sent at the
+same time is bounded before a task is made for them: a request that has to wait
+is only remembered
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
 import logging
 from typing import Protocol
 
@@ -23,7 +22,7 @@ from ..._transport.requests import RequestRegistry
 from ..._util.tasks import ScopeClosedError, TaskScope
 from ...protocol import messages as m
 from ...protocol.primitives import MessageDataclass
-from .record import TransferRecord
+from .record import Requested, TransferRecord
 
 __all__ = ['QueueRequester', 'RequestDone']
 
@@ -31,9 +30,6 @@ logger = logging.getLogger(__name__)
 
 PLACE_IN_QUEUE_TIMEOUT: float = 30.0
 """Seconds that a peer has to tell us the place in its queue"""
-
-RequestDone = Callable[[TransferRecord, int, Exception | None], None]
-"""Told how a request ended: the transfer, its token and the error, if any"""
 
 
 class PeerSender(Protocol):
@@ -44,11 +40,8 @@ class Users(Protocol):
     def status(self, username: str) -> UserStatus | None: ...
 
 
-@dataclass(slots=True, eq=False)
-class _Request:
-    record: TransferRecord
-    token: int
-    done: RequestDone
+RequestDone = Callable[[Requested, Exception | None], None]
+"""Told how a request ended: the request and the error, if any"""
 
 
 class QueueRequester:
@@ -65,50 +58,48 @@ class QueueRequester:
         self._requests: RequestRegistry = requests
         self._scope: TaskScope = scope
         self._max: int | None = max_requests
-        self._sending: dict[int, asyncio.Task[Exception | None]] = {}
+        self._sending: dict[Requested, asyncio.Task[Exception | None]] = {}
         """The tasks that run, also those that were cancelled and are not over:
         a request holds its place until its task is
         """
-        self._obsolete: set[int] = set()
-        """Tokens of the running requests that nobody wants to hear about"""
-        self._deferred: OrderedDict[int, _Request] = OrderedDict()
+        self._deferred: OrderedDict[Requested, RequestDone] = OrderedDict()
         """Requests that wait for a place to send, in the order they came"""
 
     def __len__(self) -> int:
         """What is in flight or waits to be: empty when idle"""
         return len(self._sending) + len(self._deferred)
 
-    def submit(self, record: TransferRecord, token: int, done: RequestDone) -> None:
-        """Send the request for a transfer as soon as there is room. The
-        result comes with ``token``, unless the request is cancelled first
+    def submit(self, request: Requested, done: RequestDone) -> None:
+        """Send a request as soon as there is a place. ``done`` is told how it
+        ended, unless the request is cancelled first
         """
-        request = _Request(record, token, done)
         if self._max is not None and len(self._sending) >= self._max:
-            self._deferred[token] = request
-            return
+            self._deferred[request] = done
 
-        self._start(request)
+        else:
+            self._start(request, done)
 
-    def cancel(self, token: int) -> None:
-        """Drop a request: it is not sent, or what it says is not wanted,
+    def cancel(self, request: Requested) -> None:
+        """Drop a request: it is not sent, or what becomes of it is not wanted,
         and nobody is told about it
         """
-        if self._deferred.pop(token, None) is not None:
+        if request.cancelled:
             return
 
-        task = self._sending.get(token)
+        request.cancelled = True
+        self._deferred.pop(request, None)
+        task = self._sending.get(request)
         if task is not None:
             # The place is given to the next request when the task is over,
             # not before: a send that takes time to cancel still counts
-            self._obsolete.add(token)
             task.cancel()
 
     def cancel_all(self) -> None:
         self._deferred.clear()
-        for token in tuple(self._sending):
-            self.cancel(token)
+        for request in tuple(self._sending):
+            self.cancel(request)
 
-    def _start(self, request: _Request) -> None:
+    def _start(self, request: Requested, done: RequestDone) -> None:
         try:
             task = self._scope.spawn(self._send(request.record), name=f'transfers/queue/{request.record.id}')
 
@@ -116,8 +107,8 @@ class QueueRequester:
             logger.debug("%s : request not sent : client is stopping", request.record)
             return
 
-        self._sending[request.token] = task
-        task.add_done_callback(lambda done: self._ended(request, done))
+        self._sending[request] = task
+        task.add_done_callback(lambda finished: self._ended(request, done, finished))
 
     async def _send(self, record: TransferRecord) -> Exception | None:
         try:
@@ -129,15 +120,13 @@ class QueueRequester:
 
         return None
 
-    def _ended(self, request: _Request, task: asyncio.Task[Exception | None]) -> None:
-        self._sending.pop(request.token, None)
-        obsolete = request.token in self._obsolete
-        self._obsolete.discard(request.token)
+    def _ended(self, request: Requested, done: RequestDone, task: asyncio.Task[Exception | None]) -> None:
+        self._sending.pop(request, None)
         self._pump()
         if task.cancelled():
             return
 
-        if obsolete:
+        if request.cancelled:
             if task.exception() is not None:
                 logger.debug("cancelled request failed", exc_info=task.exception())
 
@@ -145,7 +134,7 @@ class QueueRequester:
 
         try:
             error = task.result()
-            request.done(request.record, request.token, error)
+            done(request, error)
 
         except Exception:
             logger.exception("%s : failed to process the result of the request", request.record)
@@ -154,8 +143,7 @@ class QueueRequester:
 
     def _pump(self) -> None:
         while self._deferred and (self._max is None or len(self._sending) < self._max):
-            _, request = self._deferred.popitem(last=False)
-            self._start(request)
+            self._start(*self._deferred.popitem(last=False))
 
     async def request_place_in_queue(self, record: TransferRecord) -> int:
         """Ask the peer for the place of the transfer in its queue

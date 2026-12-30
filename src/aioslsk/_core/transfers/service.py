@@ -1,6 +1,6 @@
 """The transfers: what exists, what state each is in, and what is stored
 
-:class:`TransferService` owns the records. It applies what the controller
+:class:`TransferService` owns the records. It applies what each workflow
 decides and keeps what must always be true: a change of state goes through
 :meth:`TransferService.move`, which changes the record with ``transition()``,
 stores it and publishes one snapshot, and an unfinished transfer holds exactly
@@ -32,9 +32,16 @@ from ..users.follow import FollowReason
 from .record import (
     ACTIVE,
     FINISHED,
+    Attempt,
+    Connecting,
+    InvalidTransition,
+    Requested,
     TransferActivity,
     TransferRecord,
     TransferData,
+    Transferring,
+    Waiting,
+    phase_for,
     snapshot_of,
     transition,
 )
@@ -79,6 +86,7 @@ class Follower(Protocol):
     """Who is asked to follow the users of the transfers that are not over"""
 
     def follow(self, username: str, reason: FollowReason) -> None: ...
+
     def unfollow(self, username: str, reason: FollowReason) -> None: ...
 
 
@@ -137,7 +145,7 @@ def from_stored(row: StoredTransfer) -> TransferRecord:
         username=row.username,
         remote_path=row.remote_path,
         created_at=row.created_at,
-        state=row.state,
+        phase=phase_for(row.state),
         size=row.size,
         failure=failure,
         retry=RetryInfo(row.retry_attempts, next_attempt_at, row.retry_last_failure),
@@ -162,7 +170,7 @@ def _ended(task: asyncio.Task[None]) -> BaseException | None:
     return task.exception() or RuntimeError("the creation ended without an outcome")
 
 
-def _retrieved(future: asyncio.Future[object]) -> None:
+def _retrieved(future: asyncio.Future[TransferRecord]) -> None:
     """Whoever waited gets the failure, when nobody waits any more it is not
     one to report as well
     """
@@ -242,6 +250,7 @@ class TransferService:
             record = self._entries.get(transfer_id)
             if record is None or record.data.finalisation is None:
                 self._finalising.discard(transfer_id)
+
             else:
                 found.append((transfer_id, record.data.finalisation))
 
@@ -332,14 +341,14 @@ class TransferService:
         :param created: told once when the download was created, and not when
             it exists already or another caller created it first
         """
-        return await self._add(
+        result = self._begin_add(
             TransferData(
                 id=TransferId(0),
                 direction=TransferDirection.DOWNLOAD,
                 username=username,
                 remote_path=remote_path,
                 created_at=self._clock.time(),
-                state=TransferState.PAUSED if paused else TransferState.QUEUED,
+                phase=phase_for(TransferState.PAUSED if paused else TransferState.QUEUED),
                 directory_override=directory_override,
                 filename_override=filename_override,
                 layout_dir=layout_dir,
@@ -347,7 +356,9 @@ class TransferService:
             created,
         )
 
-    async def add_upload(
+        return await asyncio.shield(result)
+
+    def begin_upload(
         self,
         username: str,
         remote_path: str,
@@ -355,13 +366,14 @@ class TransferService:
         size: int,
         *,
         created: Callable[[TransferRecord], None] | None = None,
-    ) -> TransferRecord:
-        """Create an upload, or return the one that exists for this file and
-        this user without changing it
+    ) -> asyncio.Future[TransferRecord]:
+        """Create an upload, or find the one that exists for this file and this
+        user without changing it. Cancelling the result does not stop it: more
+        than one caller can wait for the same upload
 
         :param created: see :meth:`add_download`
         """
-        return await self._add(
+        result = self._begin_add(
             TransferData(
                 id=TransferId(0),
                 direction=TransferDirection.UPLOAD,
@@ -374,16 +386,22 @@ class TransferService:
             created,
         )
 
-    async def _add(self, data: TransferData, created: Callable[[TransferRecord], None] | None) -> TransferRecord:
+        return asyncio.shield(result)
+
+    def _begin_add(
+        self, data: TransferData, created: Callable[[TransferRecord], None] | None
+    ) -> asyncio.Future[TransferRecord]:
         key: TransferKey = (data.username, data.remote_path, data.direction)
         existing = self._primary(key)
         if existing is not None:
-            return existing
+            ready = asyncio.Future[TransferRecord]()
+            ready.set_result(existing)
+            return ready
 
         creating = self._creating.get(key)
         if creating is None:
             record = TransferRecord(data)
-            creating = asyncio.get_running_loop().create_future()
+            creating = asyncio.Future[TransferRecord]()
             creating.add_done_callback(_retrieved)
             self._creating[key] = creating
             # The task is not the caller's: more than one caller can wait for
@@ -392,6 +410,7 @@ class TransferService:
                 task = self._scope.spawn(
                     self._create(key, record, creating, created), name=f'transfers/create/{data.username}', owning=True
                 )
+
             except BaseException as exc:
                 self._settle(key, creating, error=exc)
                 raise
@@ -400,7 +419,7 @@ class TransferService:
             # its first step, and nothing of its body is run then
             task.add_done_callback(lambda task: self._settle(key, creating, error=_ended(task)))
 
-        return await asyncio.shield(creating)
+        return creating
 
     async def _create(
         self,
@@ -520,6 +539,7 @@ class TransferService:
         failure: FailureInfo | None = None,
         *,
         step: AttemptStep | Keep | None = KEEP,
+        attempt: Attempt | None = None,
         retry: RetryInfo | Keep = KEEP,
         start_over: bool = False,
         publish: bool = True,
@@ -548,8 +568,13 @@ class TransferService:
         if retry is not KEEP:
             changed.data.retry = retry
 
-        if step is not KEEP:
-            changed.activity.step = step
+        phase = changed.phase
+        if isinstance(phase, Connecting | Transferring):
+            if step is not KEEP:
+                phase.step = step
+
+            if attempt is not None:
+                phase.attempt = attempt
 
         self._store.put(to_stored(changed.data, changed.activity.bytes_transferred))
         record.data = changed.data
@@ -590,7 +615,9 @@ class TransferService:
     def set_step(self, record: TransferRecord, step: AttemptStep | None) -> None:
         """Set the step of the try that is in progress, shown in the snapshot"""
         self._require_owned(record)
-        record.activity.step = step
+        phase = record.phase
+        if isinstance(phase, Connecting | Transferring):
+            phase.step = step
 
     def set_partial(self, record: TransferRecord, incomplete_path: Path | None, size: int, received: int) -> None:
         """Set the identity of the partial data: where it is, the size of the
@@ -669,10 +696,42 @@ class TransferService:
         self._require_owned(record)
         record.activity.speed = speed
 
-    def set_queue(self, record: TransferRecord, queue: QueueInfo | None) -> None:
+    def accept_positions(self, record: TransferRecord, *, accept: bool) -> None:
+        """Set whether a place that the peer tells still says something. The reply
+        does not tell which request it is for
+        """
+        self._require_owned(record)
+        record.activity.ignore_positions = not accept
+
+    def set_requested(self, record: TransferRecord) -> Requested:
+        """A waiting download is asked for. Where it waits stays as it was
+
+        :return: the request, the phase of the transfer from now on
+        :raise InvalidTransition: the transfer does not wait
+        """
+        self._require_owned(record)
+        phase = record.phase
+        if not isinstance(phase, Waiting):
+            raise InvalidTransition(record, TransferState.QUEUED, "only a transfer that waits is asked for")
+
+        request = record.data.phase = Requested(record, queue=phase.queue)
+        return request
+
+    def set_waiting(self, record: TransferRecord) -> None:
+        """The request of a download does not count any more: it waits again.
+        A transfer without a request is left as it is
+        """
+        self._require_owned(record)
+        phase = record.phase
+        if isinstance(phase, Requested):
+            record.data.phase = Waiting(queue=phase.queue)
+
+    def set_queue(self, record: TransferRecord, queue: QueueInfo) -> None:
         """Set where the transfer waits and for what, not stored"""
         self._require_owned(record)
-        record.activity.queue = queue
+        phase = record.phase
+        if isinstance(phase, Waiting | Requested):
+            phase.queue = queue
 
     def set_retry(self, record: TransferRecord, retry: RetryInfo) -> None:
         """Set the retry accounting of a transfer whose state stays, and

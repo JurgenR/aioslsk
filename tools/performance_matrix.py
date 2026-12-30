@@ -226,7 +226,7 @@ class Sharer:
 
     def _sent(self) -> int:
         """The uploads of a measurement do not end in it, so none is missed"""
-        records = self.run.transfers.controller.attempts.transfers()
+        records = self.run.transfers.runtime.attempts.transfers()
         return sum(
             record.activity.bytes_transferred for record in records if record.direction is TransferDirection.UPLOAD
         )

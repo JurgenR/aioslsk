@@ -12,7 +12,8 @@ from typing import Any, BinaryIO
 
 from aioslsk._util.fileops import FileOps
 from aioslsk._core.shares.service import LocatedFile
-from aioslsk._core.transfers.controller import TransferController, UploadPorts
+from aioslsk._core.transfers.runtime import TransferRuntime
+from aioslsk._core.transfers.uploads import UploadPorts
 from aioslsk._core.transfers.progress import ProgressReporter
 from aioslsk._core.transfers.record import TransferData, TransferRecord
 from aioslsk._core.transfers.service import TransferService
@@ -346,7 +347,6 @@ class FakeShares:
         path, size = found
         return LocatedFile(StoredFile(1, 1, '', None, path.name, None, size, 0, None), remote_path, path)
 
-
     async def open_file(self, located: LocatedFile) -> BinaryIO:
         return open(located.local_path, 'rb')
 
@@ -403,11 +403,11 @@ def start_download(registry: Any, service: Any, record: TransferRecord, ticket: 
         return None
 
     registry.launch(attempt)
-    service.move(record, TransferState.CONNECTING, step=AttemptStep.NEGOTIATING)
+    service.move(record, TransferState.CONNECTING, step=AttemptStep.NEGOTIATING, attempt=attempt)
     return attempt
 
 
-class RecordingController(TransferController):
+class RecordingController(TransferRuntime):
     """A controller that keeps how the attempts ended"""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:

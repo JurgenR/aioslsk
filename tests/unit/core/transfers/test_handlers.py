@@ -25,7 +25,6 @@ from tests.unit.core.transfers.helpers import (
     FakePeers,
     FakeUsers,
     FakePeerConnection,
-    Finisher,
     MemoryStorage,
     MemoryStore,
     lost,
@@ -75,7 +74,7 @@ class Setup:
             requests=self.requests,
         )
         self.attempts = self.controller.attempts
-        self.handlers = TransferHandlers(self.service, self.controller)
+        self.handlers = TransferHandlers(self.service, self.controller.downloads, self.controller.uploads)
         self.handlers.register_handlers(self.router)
         self.connection = PeerConnection('alice')
 
@@ -149,6 +148,7 @@ class TestTransferRequest:
         if state is S.COMPLETE:
             s.service.move(record, S.CONNECTING)
             s.service.move(record, S.TRANSFERRING)
+
         s.service.move(record, state, FAILURE if state is S.FAILED else None)
 
         await s.offer()
@@ -173,7 +173,7 @@ class TestTransferRequest:
     async def test_the_same_ticket_again_is_ignored(self, s: Setup):
         record = await s.download()
         await s.offer()
-        await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+        await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
 
         await s.offer()
         await let_the_loop_run()
@@ -186,7 +186,7 @@ class TestTransferRequest:
     async def test_another_ticket_while_waiting_for_the_connection_is_ignored(self, s: Setup):
         record = await s.download()
         await s.offer()
-        await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+        await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
 
         await s.offer(ticket=TICKET + 1)
         await let_the_loop_run()
@@ -200,7 +200,7 @@ class TestTransferRequest:
     async def test_another_ticket_while_transferring_is_told_we_are_busy(self, s: Setup):
         record = await s.download()
         await s.offer()
-        await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+        await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
         s.service.move(record, S.TRANSFERRING)
         s.service.set_step(record, AttemptStep.TRANSFERRING)
 
@@ -253,13 +253,38 @@ class TestNews:
         assert record.data.retry.attempts == 1
         assert record.data.retry.last_failure is TransferFailure.INTERRUPTED
 
+    async def test_a_late_position_after_upload_failure_is_ignored(self, s: Setup, clock: ManualClock):
+        s.users.statuses['alice'] = UserStatus.ONLINE
+        record = await s.download()
+        s.controller.session_started(INFO)
+        await let_the_loop_run()
+
+        def position() -> int | None:
+            queue = s.service.snapshot(record).queue
+            assert queue is not None
+            return queue.position
+
+        await s.send(m.PeerPlaceInQueueReply.Request(FILE, 7))
+        assert position() == 7
+        await s.send(m.PeerUploadFailed.Request(FILE))
+        assert position() is None
+        await s.send(m.PeerPlaceInQueueReply.Request(FILE, 9))
+        assert position() is None
+
+        deadline = record.data.retry.next_attempt_at
+        assert deadline is not None
+        await clock.advance(deadline.timestamp() - clock.time())
+        assert s.peers.asked() == 2 and position() is None
+        await s.send(m.PeerPlaceInQueueReply.Request(FILE, 3))
+        assert position() == 3
+
     async def test_the_place_in_the_queue(self, s: Setup):
         record = await s.download()
 
         await s.send(m.PeerPlaceInQueueReply.Request(FILE, 4))
 
-        assert record.activity.queue is not None
-        assert (record.activity.queue.where, record.activity.queue.position) == (QueueLocation.REMOTE, 4)
+        assert record.queue is not None
+        assert (record.queue.where, record.queue.position) == (QueueLocation.REMOTE, 4)
 
     @pytest.mark.parametrize(
         'message',
@@ -302,7 +327,7 @@ class TestAdmissionAtomically:
 
         assert s.connection.refusals() == [(TICKET, 'Queued')]
         assert record.state is S.QUEUED
-        assert record.activity.step is None
+        assert record.step is None
         assert len(s.attempts) == 0
         assert s.attempts.get(record) is None
 

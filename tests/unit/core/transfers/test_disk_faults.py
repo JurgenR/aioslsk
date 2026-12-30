@@ -92,7 +92,7 @@ class Life:
         """Something that the user does, which may be refused"""
         if self.record is not None:
             try:
-                self.machine.run(getattr(self.machine.controller, operation)(self.record, *args))
+                self.machine.run(self.machine.command(operation)(self.record, *args))
 
             except (OSError, InvalidTransition):
                 pass

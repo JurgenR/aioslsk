@@ -60,7 +60,7 @@ class _Waiter:
 
 class Owner(Protocol):
     """Runs an operation that a stop waits for, see
-    :meth:`.TransferController.owned`
+    :meth:`.TransferRuntime.owned`
     """
 
     async def owned(self, name: str, operation: Coroutine[Any, Any, T]) -> T: ...

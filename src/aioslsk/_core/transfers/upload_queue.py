@@ -7,11 +7,12 @@ upload is asked for when it matters and never kept
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-import heapq
 import itertools
 
+from ..._model.hooks import UploadRequest
 from ..._util.clock import Clock
 from .record import TransferRecord
 
@@ -27,12 +28,18 @@ without anybody telling
 class _Line:
     """The files that one user waits for"""
 
-    waiting: dict[int, tuple[TransferRecord, int]] = field(default_factory=dict)
-    """The uploads and their sizes, by id"""
-    order: list[tuple[int, int]] = field(default_factory=list)
-    """A heap of turns and ids, also of uploads that do not wait any more"""
-    ordered: set[tuple[int, int]] = field(default_factory=set)
-    """What is in the heap: an upload that waits again can still be there"""
+    waiting: OrderedDict[int, tuple[TransferRecord, int]] = field(default_factory=OrderedDict)
+    """In the order of their turns. Only the first can start, and no other file
+    of the user passes it before its outcome is known
+    """
+    size: int = 0
+
+
+@dataclass(slots=True)
+class _Pending:
+    """The files of one user that are being stored for the first time"""
+
+    requests: dict[str, UploadRequest] = field(default_factory=dict)
     size: int = 0
 
 
@@ -50,6 +57,8 @@ class UploadQueue:
         self._clock: Clock = clock
         self._lines: dict[str, _Line] = {}
         self._count: int = 0
+        self._pending: dict[str, _Pending] = {}
+        self._pending_count = 0
         self._turns: dict[int, int] = {}
         """When each upload came, of those that wait and those being sent"""
         self._counter: itertools.count[int] = itertools.count(1)
@@ -62,22 +71,68 @@ class UploadQueue:
     def __iter__(self) -> Iterator[TransferRecord]:
         return iter([record for line in self._lines.values() for record, _ in line.waiting.values()])
 
+    @property
+    def occupied(self) -> int:
+        """The places that are taken, also by files that are still being stored"""
+        return self._count + self._pending_count
+
+    def usage(self, username: str) -> tuple[int, int]:
+        """How many files of a user count for the limits, and their size"""
+        count, size = self.of(username)
+        pending = self._pending.get(username)
+        if pending is None:
+            return count, size
+
+        return count + len(pending.requests), size + pending.size
+
+    def pending(self, username: str, path: str) -> UploadRequest | None:
+        """The request of an upload that is being stored"""
+        pending = self._pending.get(username)
+        return None if pending is None else pending.requests.get(path)
+
+    def reserve(self, request: UploadRequest) -> None:
+        """Keep a place for an upload that is being stored"""
+        pending = self._pending.setdefault(request.username, _Pending())
+        assert request.remote_path not in pending.requests
+        pending.requests[request.remote_path] = request
+        pending.size += request.size
+        self._pending_count += 1
+
+    def release(self, request: UploadRequest) -> None:
+        """Give the place of a request back. Nothing happens when there is a newer
+        request for the same file
+        """
+        pending = self._pending.get(request.username)
+        if pending is None or pending.requests.get(request.remote_path) is not request:
+            return
+
+        del pending.requests[request.remote_path]
+        pending.size -= request.size
+        self._pending_count -= 1
+        if not pending.requests:
+            del self._pending[request.username]
+
     def add(self, record: TransferRecord) -> None:
+        # It is stored: the place that was kept for it is its own now
+        pending = self.pending(record.username, record.remote_path)
+        if pending is not None:
+            self.release(pending)
+
         line = self._lines.setdefault(record.username, _Line())
         if record.id in line.waiting:
             return
 
         turn = self._turns.get(record.id)
         if turn is None:
-            turn = self._turns[record.id] = next(self._counter)
+            self._turns[record.id] = next(self._counter)
 
         size = record.data.size or 0
         line.waiting[record.id] = (record, size)
         line.size += size
         self._count += 1
-        if (turn, record.id) not in line.ordered:
-            line.ordered.add((turn, record.id))
-            heapq.heappush(line.order, (turn, record.id))
+        if turn is not None:
+            # It was here before, and goes back to the front of its line
+            line.waiting.move_to_end(record.id, last=False)
 
         self.invalidate()
 
@@ -111,13 +166,8 @@ class UploadQueue:
         return None if line is None else self._first(line)[1]
 
     def _first(self, line: _Line) -> tuple[int, TransferRecord]:
-        while True:
-            turn, transfer_id = line.order[0]
-            entry = line.waiting.get(transfer_id)
-            if entry is not None and self._turns.get(transfer_id) == turn:
-                return turn, entry[0]
-
-            line.ordered.discard(heapq.heappop(line.order))
+        transfer_id = next(iter(line.waiting))
+        return self._turns[transfer_id], line.waiting[transfer_id][0]
 
     def select(self, can_start: Callable[[TransferRecord], bool]) -> TransferRecord | None:
         """The upload that goes next, ``None`` when no user can be served"""

@@ -14,11 +14,11 @@ import pytest_asyncio
 
 from aioslsk._core.transfers.component import QUEUE_BATCH, Transfers
 from aioslsk._core.storage.memory import MemoryDownloadStorage
-from aioslsk._core.transfers.record import InvalidTransition, TransferRecord
+from aioslsk._core.transfers.record import InvalidTransition, TransferRecord, phase_for
 from aioslsk._core.transfers.service import StaleTransferError
 from aioslsk._core.storage.filesystem import FileSystemDownloadStorage
 from aioslsk._model.config import DownloadConfig, TransferConfig
-from aioslsk._model.enums import TransferFailure, TransferState, UserStatus
+from aioslsk._model.enums import TransferFailure, TransferState
 from aioslsk._model.errors import ClientStoppedError, StoreError, UnsafeDownloadPathError
 from aioslsk._model.events import Event, TransferStateChanged
 from aioslsk._model.transfers import FailureInfo, RetryInfo
@@ -92,9 +92,9 @@ class Rig:
         record = await self.transfers.download('alice', REMOTE)
         service = self.transfers.service
         if state in (S.CONNECTING, S.TRANSFERRING):
-            self.transfers.controller._move(record, S.CONNECTING)
+            self.transfers.runtime.workflow(record).move(record, S.CONNECTING)
         if state is S.TRANSFERRING:
-            self.transfers.controller._move(record, S.TRANSFERRING)
+            self.transfers.runtime.workflow(record).move(record, S.TRANSFERRING)
         if data is not None:
             writer = await self.storage.open_partial(service.snapshot(record), len(data), resume=False)  # type: ignore[attr-defined]
             await writer.write(data)
@@ -393,10 +393,10 @@ class TestDownload:
 class TestPlaceInQueue:
     async def test_a_newer_position_is_not_overwritten_by_the_older_reply(self, rig: Rig):
         record = await rig.download(S.QUEUED, data=None)
-        task = asyncio.ensure_future(rig.transfers.controller.request_place_in_queue(record))
+        task = asyncio.ensure_future(rig.transfers.runtime.downloads.request_place_in_queue(record))
         await let_the_loop_run()
         connection = FakeConnection(Channel.PEER, 'alice')
-        requester = rig.transfers.controller
+        requester = rig.transfers.runtime.downloads
 
         # Two replies in one write: the handler runs for both before the
         # caller that waits for the first one runs again
@@ -405,16 +405,16 @@ class TestPlaceInQueue:
         requester.place_in_queue(record, 5)
 
         assert await task == 9
-        assert record.activity.queue is not None and record.activity.queue.position == 5
+        assert record.queue is not None and record.queue.position == 5
 
 
 class TestPauseAndResume:
     async def test_a_queued_download_is_paused_and_resumed(self, rig: Rig):
         record = await rig.download(S.QUEUED, data=None)
 
-        await rig.transfers.controller.pause(record)
+        await rig.transfers.runtime.pause(record)
         assert record.state is S.PAUSED
-        await rig.transfers.controller.resume(record)
+        await rig.transfers.runtime.downloads.resume(record)
 
         assert record.state is S.QUEUED
 
@@ -423,7 +423,7 @@ class TestPauseAndResume:
         rig.transfers.service.set_retry(record, RetryInfo(2, datetime(2030, 1, 1, tzinfo=timezone.utc)))
         rig.published.clear()
 
-        await rig.transfers.controller.pause(record)
+        await rig.transfers.runtime.pause(record)
 
         assert record.data.retry.next_attempt_at is None
         assert record.data.retry.attempts == 2
@@ -434,15 +434,15 @@ class TestPauseAndResume:
     async def test_pausing_twice_is_one_pause(self, rig: Rig):
         record = await rig.download(S.QUEUED, data=None)
 
-        await rig.transfers.controller.pause(record)
-        await rig.transfers.controller.pause(record)
+        await rig.transfers.runtime.pause(record)
+        await rig.transfers.runtime.pause(record)
 
         assert record.state is S.PAUSED
 
     async def test_resuming_what_runs_does_nothing(self, rig: Rig):
         record = await rig.download(S.TRANSFERRING, data=None)
 
-        await rig.transfers.controller.resume(record)
+        await rig.transfers.runtime.downloads.resume(record)
 
         assert record.state is S.TRANSFERRING
 
@@ -451,27 +451,29 @@ class TestPauseAndResume:
         from aioslsk._model.enums import TransferFailure
         from aioslsk._model.transfers import FailureInfo
 
-        rig.transfers.controller._move(record, S.FAILED, FailureInfo(TransferFailure.REMOTE_REJECTED, 'no', 'refused'))
-        await rig.transfers.controller.resume(record)
+        rig.transfers.runtime.workflow(record).move(
+            record, S.FAILED, FailureInfo(TransferFailure.REMOTE_REJECTED, 'no', 'refused')
+        )
+        await rig.transfers.runtime.downloads.resume(record)
 
         assert (record.state, record.data.failure) == (S.QUEUED, None)
 
     @pytest.mark.parametrize('state', [S.COMPLETE, S.ABORTED])
     async def test_a_download_that_is_over_is_not_resumed(self, rig: Rig, state: TransferState):
         record = await rig.download(S.QUEUED, data=None)
-        rig.transfers.controller._move(record, S.ABORTED)
+        rig.transfers.runtime.workflow(record).move(record, S.ABORTED)
         if state is S.COMPLETE:
-            record.data.state = S.COMPLETE
+            record.data.phase = phase_for(S.COMPLETE)
 
         with pytest.raises(InvalidTransition):
-            await rig.transfers.controller.resume(record)
+            await rig.transfers.runtime.downloads.resume(record)
 
     async def test_a_download_that_is_over_is_not_paused(self, rig: Rig):
         record = await rig.download(S.QUEUED, data=None)
-        rig.transfers.controller._move(record, S.ABORTED)
+        rig.transfers.runtime.workflow(record).move(record, S.ABORTED)
 
         with pytest.raises(InvalidTransition):
-            await rig.transfers.controller.pause(record)
+            await rig.transfers.runtime.pause(record)
 
 
 class TestAbortAndRemove:
@@ -480,7 +482,7 @@ class TestAbortAndRemove:
         partial = record.data.incomplete_path
         assert partial is not None and partial.exists()
 
-        await rig.transfers.controller.abort(record)
+        await rig.transfers.runtime.abort(record)
 
         assert record.state is S.ABORTED
         assert not partial.exists()
@@ -488,17 +490,17 @@ class TestAbortAndRemove:
     async def test_aborting_twice_is_one_abort(self, rig: Rig):
         record = await rig.download()
 
-        await rig.transfers.controller.abort(record)
-        await rig.transfers.controller.abort(record)
+        await rig.transfers.runtime.abort(record)
+        await rig.transfers.runtime.abort(record)
 
         assert record.state is S.ABORTED
 
     async def test_a_complete_download_cannot_be_aborted_and_keeps_its_file(self, rig: Rig):
         record = await rig.download()
-        await rig.transfers.controller.finalise(record)
+        await rig.transfers.runtime.downloads.finalise(record)
 
         with pytest.raises(InvalidTransition):
-            await rig.transfers.controller.abort(record)
+            await rig.transfers.runtime.abort(record)
 
         assert rig.target.read_bytes() == DATA
 
@@ -507,16 +509,16 @@ class TestAbortAndRemove:
         partial = record.data.incomplete_path
         assert partial is not None
 
-        await rig.transfers.controller.remove(record)
+        await rig.transfers.runtime.remove(record)
 
         assert record.removed and not partial.exists()
         assert rig.transfers.service.get(record.id) is None
 
     async def test_remove_keeps_a_completed_file(self, rig: Rig):
         record = await rig.download()
-        await rig.transfers.controller.finalise(record)
+        await rig.transfers.runtime.downloads.finalise(record)
 
-        await rig.transfers.controller.remove(record)
+        await rig.transfers.runtime.remove(record)
 
         assert record.removed
         assert rig.target.read_bytes() == DATA
@@ -525,34 +527,34 @@ class TestAbortAndRemove:
 class TestWait:
     async def test_it_returns_when_the_transfer_is_over(self, rig: Rig):
         record = await rig.download()
-        waiting = asyncio.ensure_future(rig.transfers.controller.wait(record))
+        waiting = asyncio.ensure_future(rig.transfers.runtime.wait(record))
         await let_the_loop_run()
         assert not waiting.done()
 
-        await rig.transfers.controller.finalise(record)
+        await rig.transfers.runtime.downloads.finalise(record)
         await waiting
 
         assert record.state is S.COMPLETE
 
     async def test_it_returns_at_once_for_a_transfer_that_is_over(self, rig: Rig):
         record = await rig.download()
-        await rig.transfers.controller.finalise(record)
+        await rig.transfers.runtime.downloads.finalise(record)
 
-        await rig.transfers.controller.wait(record)
+        await rig.transfers.runtime.wait(record)
 
     async def test_a_removal_ends_it(self, rig: Rig):
         record = await rig.download(S.QUEUED, data=None)
-        waiting = asyncio.ensure_future(rig.transfers.controller.wait(record))
+        waiting = asyncio.ensure_future(rig.transfers.runtime.wait(record))
         await let_the_loop_run()
 
-        await rig.transfers.controller.remove(record)
+        await rig.transfers.runtime.remove(record)
 
         with pytest.raises(StaleTransferError):
             await waiting
 
     async def test_stopping_ends_it(self, rig: Rig):
         record = await rig.download(S.QUEUED, data=None)
-        waiting = asyncio.ensure_future(rig.transfers.controller.wait(record))
+        waiting = asyncio.ensure_future(rig.transfers.runtime.wait(record))
         await let_the_loop_run()
 
         await rig.transfers.stop()
@@ -562,20 +564,20 @@ class TestWait:
 
     async def test_a_cancelled_wait_leaves_nothing_behind(self, rig: Rig):
         record = await rig.download(S.QUEUED, data=None)
-        waiting = asyncio.ensure_future(rig.transfers.controller.wait(record))
+        waiting = asyncio.ensure_future(rig.transfers.runtime.wait(record))
         await let_the_loop_run()
 
         waiting.cancel()
         await asyncio.wait([waiting])
 
-        assert rig.transfers.controller._waiting == {}
+        assert rig.transfers.runtime._waiting == {}
 
 
 class TestStop:
     async def test_what_runs_is_queued_again(self, rig: Rig):
         running = await rig.download(S.TRANSFERRING)
         connecting = await rig.transfers.download('bob', REMOTE)
-        rig.transfers.controller._move(connecting, S.CONNECTING)
+        rig.transfers.runtime.workflow(connecting).move(connecting, S.CONNECTING)
         paused = await rig.transfers.download('carol', REMOTE, paused=True)
 
         await rig.transfers.stop()
@@ -585,13 +587,13 @@ class TestStop:
 
     async def test_nothing_is_asked_of_the_peers_for_them(self, rig: Rig):
         record = await rig.download(S.TRANSFERRING)
-        controller = rig.transfers.controller
+        controller = rig.transfers.runtime
         controller.session_started(None)  # type: ignore[arg-type]
 
         await rig.transfers.stop()
 
         assert controller.in_flight() == 0
-        assert all(run.request == 0 for run in controller._runtime.values())
+        assert all(r.attempt is None for r in controller.service)
 
     async def test_operations_after_it_are_refused(self, rig: Rig):
         record = await rig.download(S.QUEUED, data=None)
@@ -599,10 +601,10 @@ class TestStop:
         await rig.transfers.stop()
 
         for operation in (
-            rig.transfers.controller.pause,
-            rig.transfers.controller.resume,
-            rig.transfers.controller.abort,
-            rig.transfers.controller.remove,
+            rig.transfers.runtime.pause,
+            rig.transfers.runtime.downloads.resume,
+            rig.transfers.runtime.abort,
+            rig.transfers.runtime.remove,
         ):
             with pytest.raises(ClientStoppedError):
                 await operation(record)
@@ -612,7 +614,7 @@ class TestStop:
     async def test_no_try_starts_after_it(self, rig: Rig):
         await rig.transfers.stop()
 
-        assert rig.transfers.controller.attempts._closed
+        assert rig.transfers.runtime.attempts._closed
 
     async def test_a_finalisation_that_is_under_way_is_waited_for(self, rig: Rig):
         record = await rig.download()
@@ -624,7 +626,7 @@ class TestStop:
                 await release.wait()
 
         rig.store.write_through_hook = hold
-        completing = asyncio.ensure_future(rig.transfers.controller.finalise(record))
+        completing = asyncio.ensure_future(rig.transfers.runtime.downloads.finalise(record))
         await until_reached(reached, completing)
 
         stopping = asyncio.ensure_future(rig.transfers.stop())
@@ -653,8 +655,8 @@ class TestStart:
             order.append('cleanup')
 
         transfers.service.load = load  # type: ignore[method-assign]
-        transfers.controller.finisher.recover = recover  # type: ignore[method-assign]
-        transfers.controller.finisher.cleanup = cleanup  # type: ignore[method-assign]
+        transfers.runtime.downloads.finisher.recover = recover  # type: ignore[method-assign]
+        transfers.runtime.downloads.finisher.cleanup = cleanup  # type: ignore[method-assign]
         transfers.progress.start = lambda: order.append('progress')  # type: ignore[method-assign]
 
         await transfers.start()
@@ -668,7 +670,7 @@ class TestStart:
         rig.ops.crash_at = 'before_commit'
 
         with pytest.raises(Crash):
-            await rig.transfers.controller.finalise(record)
+            await rig.transfers.runtime.downloads.finalise(record)
         assert record.state is not S.COMPLETE
 
         # The next run reads what the store has
@@ -716,11 +718,13 @@ class TestFinalisationRacesWithTheHandle:
                 await release.wait()
 
         rig.store.write_through_hook = hold
-        completing = asyncio.ensure_future(rig.transfers.controller.finalise(record))
+        completing = asyncio.ensure_future(rig.transfers.runtime.downloads.finalise(record))
         await until_reached(reached, completing)
         assert record.state is S.TRANSFERRING
 
-        racing = asyncio.ensure_future(getattr(rig.transfers.controller, operation)(record))
+        runtime = rig.transfers.runtime
+        command = runtime.downloads.resume if operation == 'resume' else runtime.pause
+        racing = asyncio.ensure_future(command(record))
         await let_the_loop_run()
         assert not racing.done()  # it waits for the finalisation
         release.set()
@@ -737,13 +741,13 @@ class TestFinalisationRacesWithTheHandle:
     async def test_a_pause_that_came_first_leaves_the_data_for_the_resume(self, rig: Rig):
         record = await rig.download()
 
-        await rig.transfers.controller.pause(record)
-        await rig.transfers.controller.finalise(record)  # the finalisation finds a transfer that is paused
+        await rig.transfers.runtime.pause(record)
+        await rig.transfers.runtime.downloads.finalise(record)  # the finalisation finds a transfer that is paused
 
         assert record.state is S.PAUSED
         assert not rig.target.exists()
         assert record.data.incomplete_path is not None and record.data.incomplete_path.read_bytes() == DATA
-        await rig.transfers.controller.resume(record)
+        await rig.transfers.runtime.downloads.resume(record)
         assert record.state is S.QUEUED
 
 
@@ -778,7 +782,7 @@ class TestOperationsOfTheApplication:
     async def test_stop_waits_for_an_abort_that_is_under_way(self, rig: Rig):
         record = await rig.download()
         gate = Gate(rig)
-        aborting = asyncio.ensure_future(rig.transfers.controller.abort(record))
+        aborting = asyncio.ensure_future(rig.transfers.runtime.abort(record))
         await until_reached(gate.reached, aborting)
 
         stopping = asyncio.ensure_future(rig.transfers.stop())
@@ -795,7 +799,7 @@ class TestOperationsOfTheApplication:
     async def test_stop_waits_for_a_remove_that_is_under_way(self, rig: Rig):
         record = await rig.download()
         gate = Gate(rig)
-        removing = asyncio.ensure_future(rig.transfers.controller.remove(record))
+        removing = asyncio.ensure_future(rig.transfers.runtime.remove(record))
         await until_reached(gate.reached, removing)
 
         stopping = asyncio.ensure_future(rig.transfers.stop())
@@ -810,7 +814,7 @@ class TestOperationsOfTheApplication:
     async def test_stop_waits_for_an_operation_that_waits_for_the_lock(self, rig: Rig):
         record = await rig.download(S.QUEUED, data=None)
         async with rig.transfers.service.lock(record):
-            pausing = asyncio.ensure_future(rig.transfers.controller.pause(record))
+            pausing = asyncio.ensure_future(rig.transfers.runtime.pause(record))
             await let_the_loop_run()
             stopping = asyncio.ensure_future(rig.transfers.stop())
             await let_the_loop_run()
@@ -825,7 +829,7 @@ class TestOperationsOfTheApplication:
         record = await rig.download(S.QUEUED, data=None)
         await rig.transfers.stop()
 
-        operation = rig.transfers.controller.abort(record)
+        operation = rig.transfers.runtime.abort(record)
         with pytest.raises(ClientStoppedError):
             await operation
 
@@ -834,7 +838,7 @@ class TestOperationsOfTheApplication:
     async def test_a_scope_that_closes_under_an_operation_is_a_stop(self, rig: Rig, scope: TaskScope):
         record = await rig.download()
         gate = Gate(rig)
-        aborting = asyncio.ensure_future(rig.transfers.controller.abort(record))
+        aborting = asyncio.ensure_future(rig.transfers.runtime.abort(record))
         await until_reached(gate.reached, aborting)
 
         await scope.close(1)
@@ -844,10 +848,10 @@ class TestOperationsOfTheApplication:
 
     async def test_an_error_of_the_operation_is_the_error_of_the_caller(self, rig: Rig):
         record = await rig.download()
-        await rig.transfers.controller.finalise(record)
+        await rig.transfers.runtime.downloads.finalise(record)
 
         with pytest.raises(InvalidTransition):
-            await rig.transfers.controller.abort(record)
+            await rig.transfers.runtime.abort(record)
 
 
 class TestAbortThatIsCutShort:
@@ -855,7 +859,7 @@ class TestAbortThatIsCutShort:
         record = await rig.download()
         partial = record.data.incomplete_path
         gate = Gate(rig)
-        aborting = asyncio.ensure_future(rig.transfers.controller.abort(record))
+        aborting = asyncio.ensure_future(rig.transfers.runtime.abort(record))
         await until_reached(gate.reached, aborting)
 
         aborting.cancel()
@@ -874,12 +878,12 @@ class TestAbortThatIsCutShort:
         gate.release.set()
 
         with pytest.raises(OSError, match='disk'):
-            await rig.transfers.controller.abort(record)
+            await rig.transfers.runtime.abort(record)
         assert record.state is S.ABORTED
         assert record.data.incomplete_path == partial and partial is not None and partial.exists()
 
         gate.fail = None
-        await rig.transfers.controller.abort(record)
+        await rig.transfers.runtime.abort(record)
 
         assert not partial.exists()
         assert (record.data.incomplete_path, record.data.partial_size) == (None, None)
@@ -890,10 +894,10 @@ class TestAbortThatIsCutShort:
         gate = Gate(rig, fail=OSError(5, 'disk'))
         gate.release.set()
         with pytest.raises(OSError, match='disk'):
-            await rig.transfers.controller.abort(record)
+            await rig.transfers.runtime.abort(record)
         gate.fail = None
 
-        await rig.transfers.controller.remove(record)
+        await rig.transfers.runtime.remove(record)
 
         assert record.removed
         assert partial is not None and not partial.exists()
@@ -904,7 +908,7 @@ class TestAbortThatIsCutShort:
         gate.release.set()
 
         with pytest.raises(OSError, match='disk'):
-            await rig.transfers.controller.remove(record)
+            await rig.transfers.runtime.remove(record)
 
         assert not record.removed
         assert rig.transfers.service.get(record.id) is record
@@ -914,18 +918,18 @@ class TestAbortThatIsCutShort:
         record = await rig.download()
         partial = record.data.incomplete_path
 
-        await asyncio.gather(rig.transfers.controller.abort(record), rig.transfers.controller.remove(record))
+        await asyncio.gather(rig.transfers.runtime.abort(record), rig.transfers.runtime.remove(record))
 
         assert record.removed
         assert partial is not None and not partial.exists()
 
     async def test_aborting_again_finds_nothing_to_do(self, rig: Rig):
         record = await rig.download()
-        await rig.transfers.controller.abort(record)
+        await rig.transfers.runtime.abort(record)
         gate = Gate(rig)
         gate.release.set()
 
-        await rig.transfers.controller.abort(record)
+        await rig.transfers.runtime.abort(record)
 
         assert gate.calls == 0
 
@@ -943,7 +947,7 @@ class TestAbortThatIsCutShort:
         gate = Gate(rig, fail=OSError(5, 'disk'))
         gate.release.set()
         with pytest.raises(OSError, match='disk'):
-            await rig.transfers.controller.abort(record)
+            await rig.transfers.runtime.abort(record)
         rig.config = TransferConfig(download=DownloadConfig(directory=tmp_path / 'downloads', min_free_space=0))
 
         again = Rig(tmp_path, clock, scope, store=rig.store)
@@ -967,10 +971,12 @@ class TestResumeAfterAFinalisationThatWasCutShort:
         record = await rig.download()
         rig.ops.fail(error_at, OSError(5, 'sync'))
         with pytest.raises(OSError, match='sync'):
-            await rig.transfers.controller.finalise(record)
+            await rig.transfers.runtime.downloads.finalise(record)
 
         # What the attempt does with a failure of the finalisation
-        rig.transfers.controller._move(record, S.FAILED, FailureInfo(TransferFailure.LOCAL_IO_ERROR, None, 'sync'))
+        rig.transfers.runtime.workflow(record).move(
+            record, S.FAILED, FailureInfo(TransferFailure.LOCAL_IO_ERROR, None, 'sync')
+        )
         return rig, record
 
     async def test_the_file_that_is_there_completes_the_transfer(
@@ -980,7 +986,7 @@ class TestResumeAfterAFinalisationThatWasCutShort:
         try:
             assert rig.target.exists() and record.state is S.FAILED
 
-            await rig.transfers.controller.resume(record)
+            await rig.transfers.runtime.downloads.resume(record)
 
             assert record.state is S.COMPLETE
             assert record.data.local_path == rig.target
@@ -999,11 +1005,13 @@ class TestResumeAfterAFinalisationThatWasCutShort:
             record = await rig.download()
             rig.ops.crash_at = 'after_intent'
             with pytest.raises(Crash):
-                await rig.transfers.controller.finalise(record)
+                await rig.transfers.runtime.downloads.finalise(record)
             rig.ops.crash_at = None
-            rig.transfers.controller._move(record, S.FAILED, FailureInfo(TransferFailure.LOCAL_IO_ERROR, None, 'cut'))
+            rig.transfers.runtime.workflow(record).move(
+                record, S.FAILED, FailureInfo(TransferFailure.LOCAL_IO_ERROR, None, 'cut')
+            )
 
-            await rig.transfers.controller.resume(record)
+            await rig.transfers.runtime.downloads.resume(record)
 
             assert record.state is S.COMPLETE
             assert rig.target.read_bytes() == DATA
@@ -1021,7 +1029,7 @@ class TestResumeAfterAFinalisationThatWasCutShort:
             partial = record.data.incomplete_path
 
             with pytest.raises(InvalidTransition):
-                await rig.transfers.controller.resume(record)
+                await rig.transfers.runtime.downloads.resume(record)
 
             assert record.state is S.FAILED
             assert rig.target.read_bytes() == b'someone else'
@@ -1036,10 +1044,10 @@ class TestResumeAfterAFinalisationThatWasCutShort:
     ):
         rig, record = await self.make(tmp_path, clock, scope, 'fsync_dir')
         try:
-            rig.transfers.controller._move(record, S.QUEUED)
-            rig.transfers.controller._move(record, S.PAUSED)
+            rig.transfers.runtime.workflow(record).move(record, S.QUEUED)
+            rig.transfers.runtime.workflow(record).move(record, S.PAUSED)
 
-            await rig.transfers.controller.finisher.recover()
+            await rig.transfers.runtime.downloads.finisher.recover()
 
             assert record.state is S.COMPLETE
         finally:
@@ -1054,13 +1062,13 @@ class TestResumeAfterAFinalisationThatWasCutShort:
             record = await rig.download()
             rig.ops.crash_at = 'after_intent'
             with pytest.raises(Crash):
-                await rig.transfers.controller.finalise(record)
+                await rig.transfers.runtime.downloads.finalise(record)
             rig.ops.crash_at = None
-            rig.transfers.controller._move(record, S.PAUSED)
+            rig.transfers.runtime.workflow(record).move(record, S.PAUSED)
 
-            await rig.transfers.controller.finisher.recover()
+            await rig.transfers.runtime.downloads.finisher.recover()
             assert record.state is S.PAUSED
-            await rig.transfers.controller.resume(record)
+            await rig.transfers.runtime.downloads.resume(record)
 
             assert record.state is S.COMPLETE
         finally:
@@ -1072,11 +1080,13 @@ class TestWaitSettles:
     async def test_a_failure_that_is_resumed_at_once_still_settles_the_waiter(self, rig: Rig):
         record = await rig.download(S.QUEUED, data=None)
         service = rig.transfers.service
-        waiting = asyncio.ensure_future(rig.transfers.controller.wait(record))
+        waiting = asyncio.ensure_future(rig.transfers.runtime.wait(record))
         await let_the_loop_run()
 
-        rig.transfers.controller._move(record, S.FAILED, FailureInfo(TransferFailure.REMOTE_REJECTED, 'no', 'refused'))
-        rig.transfers.controller._move(record, S.QUEUED)
+        rig.transfers.runtime.workflow(record).move(
+            record, S.FAILED, FailureInfo(TransferFailure.REMOTE_REJECTED, 'no', 'refused')
+        )
+        rig.transfers.runtime.workflow(record).move(record, S.QUEUED)
         snapshot = await waiting
 
         assert snapshot.state is S.FAILED
@@ -1085,10 +1095,10 @@ class TestWaitSettles:
 
     async def test_the_waiters_get_the_same_snapshot(self, rig: Rig):
         record = await rig.download(S.QUEUED, data=None)
-        waiting = [asyncio.ensure_future(rig.transfers.controller.wait(record)) for _ in range(3)]
+        waiting = [asyncio.ensure_future(rig.transfers.runtime.wait(record)) for _ in range(3)]
         await let_the_loop_run()
 
-        await rig.transfers.controller.abort(record)
+        await rig.transfers.runtime.abort(record)
         results = await asyncio.gather(*waiting)
 
         assert results[0] is results[1] is results[2]
@@ -1096,23 +1106,23 @@ class TestWaitSettles:
 
     async def test_one_waiter_that_is_cancelled_does_not_touch_the_others(self, rig: Rig):
         record = await rig.download(S.QUEUED, data=None)
-        first = asyncio.ensure_future(rig.transfers.controller.wait(record))
-        second = asyncio.ensure_future(rig.transfers.controller.wait(record))
+        first = asyncio.ensure_future(rig.transfers.runtime.wait(record))
+        second = asyncio.ensure_future(rig.transfers.runtime.wait(record))
         await let_the_loop_run()
 
         first.cancel()
         await asyncio.wait([first])
-        await rig.transfers.controller.abort(record)
+        await rig.transfers.runtime.abort(record)
 
         assert (await second).state is S.ABORTED
-        assert rig.transfers.controller._waiting == {}
+        assert rig.transfers.runtime._waiting == {}
 
     async def test_a_removal_beats_the_abort_on_its_way(self, rig: Rig):
         record = await rig.download()
         gate = Gate(rig)
-        waiting = asyncio.ensure_future(rig.transfers.controller.wait(record))
+        waiting = asyncio.ensure_future(rig.transfers.runtime.wait(record))
         await let_the_loop_run()
-        removing = asyncio.ensure_future(rig.transfers.controller.remove(record))
+        removing = asyncio.ensure_future(rig.transfers.runtime.remove(record))
         await until_reached(gate.reached, removing)
         await let_the_loop_run()
         assert not waiting.done()
@@ -1126,11 +1136,11 @@ class TestWaitSettles:
     async def test_a_wait_that_starts_during_a_removal_waits_for_it(self, rig: Rig):
         record = await rig.download()
         gate = Gate(rig)
-        removing = asyncio.ensure_future(rig.transfers.controller.remove(record))
+        removing = asyncio.ensure_future(rig.transfers.runtime.remove(record))
         await until_reached(gate.reached, removing)
         assert record.state is S.ABORTED
 
-        waiting = asyncio.ensure_future(rig.transfers.controller.wait(record))
+        waiting = asyncio.ensure_future(rig.transfers.runtime.wait(record))
         await let_the_loop_run()
         assert not waiting.done()
 
@@ -1143,11 +1153,11 @@ class TestWaitSettles:
     async def test_waiters_of_a_removal_that_fails_get_the_transfer_as_it_is(self, rig: Rig):
         record = await rig.download()
         gate = Gate(rig, fail=OSError(5, 'disk'))
-        before = asyncio.ensure_future(rig.transfers.controller.wait(record))
+        before = asyncio.ensure_future(rig.transfers.runtime.wait(record))
         await let_the_loop_run()
-        removing = asyncio.ensure_future(rig.transfers.controller.remove(record))
+        removing = asyncio.ensure_future(rig.transfers.runtime.remove(record))
         await until_reached(gate.reached, removing)
-        after = asyncio.ensure_future(rig.transfers.controller.wait(record))
+        after = asyncio.ensure_future(rig.transfers.runtime.wait(record))
         await let_the_loop_run()
         assert not before.done() and not after.done()
 
@@ -1162,9 +1172,9 @@ class TestWaitSettles:
     async def test_removals_at_the_same_time_leave_nothing_behind(self, rig: Rig):
         record = await rig.download()
         gate = Gate(rig)
-        removals = [asyncio.ensure_future(rig.transfers.controller.remove(record)) for _ in range(2)]
+        removals = [asyncio.ensure_future(rig.transfers.runtime.remove(record)) for _ in range(2)]
         await until_reached(gate.reached, removals[0])
-        waiting = asyncio.ensure_future(rig.transfers.controller.wait(record))
+        waiting = asyncio.ensure_future(rig.transfers.runtime.wait(record))
         await let_the_loop_run()
 
         gate.release.set()
@@ -1172,15 +1182,15 @@ class TestWaitSettles:
 
         with pytest.raises(StaleTransferError):
             await waiting
-        assert not rig.transfers.controller._removing
-        assert rig.transfers.controller._waiting == {}
+        assert not rig.transfers.runtime._removing
+        assert rig.transfers.runtime._waiting == {}
 
     async def test_a_terminal_state_that_came_first_beats_a_stop(self, rig: Rig):
         record = await rig.download(S.QUEUED, data=None)
-        waiting = asyncio.ensure_future(rig.transfers.controller.wait(record))
+        waiting = asyncio.ensure_future(rig.transfers.runtime.wait(record))
         await let_the_loop_run()
 
-        await rig.transfers.controller.abort(record)
+        await rig.transfers.runtime.abort(record)
         await rig.transfers.stop()
 
         assert (await waiting).state is S.ABORTED
@@ -1199,8 +1209,8 @@ class TestAbsoluteDestinationWithoutADownloadDirectory:
             assert snapshot.destination == destination / 'track.flac'
 
             service = rig.transfers.service
-            rig.transfers.controller._move(record, S.CONNECTING)
-            rig.transfers.controller._move(record, S.TRANSFERRING)
+            rig.transfers.runtime.workflow(record).move(record, S.CONNECTING)
+            rig.transfers.runtime.workflow(record).move(record, S.TRANSFERRING)
             writer = await rig.storage.open_partial(snapshot, len(DATA), resume=False)  # type: ignore[attr-defined]
             await writer.write(DATA)
             await writer.close()
@@ -1211,7 +1221,7 @@ class TestAbsoluteDestinationWithoutADownloadDirectory:
                 and record.data.incomplete_path.parent == destination / '.incomplete'
             )
 
-            await rig.transfers.controller.finalise(record)
+            await rig.transfers.runtime.downloads.finalise(record)
 
             assert record.state is S.COMPLETE
             assert (destination / 'track.flac').read_bytes() == DATA
@@ -1263,7 +1273,7 @@ class TestAbsoluteDestinationWithoutADownloadDirectory:
         await writer.close()
         rig.transfers.service.set_partial(record, writer.incomplete_path, 10, 10)
         await rig.transfers.service.save_durable(record)
-        rig.transfers.controller._move(record, S.ABORTED)  # the abort stopped before it deleted anything
+        rig.transfers.runtime.workflow(record).move(record, S.ABORTED)  # the abort stopped before it deleted anything
         partial = writer.incomplete_path
         assert partial is not None and partial.exists()
 
@@ -1285,9 +1295,9 @@ def failure(reason: TransferFailure = TransferFailure.LOCAL_IO_ERROR) -> Failure
 class TestRestart:
     async def test_a_complete_download_starts_over_and_keeps_its_file(self, rig: Rig):
         record = await rig.download()
-        await rig.transfers.controller.finalise(record)
+        await rig.transfers.runtime.downloads.finalise(record)
 
-        await rig.transfers.controller.restart(record)
+        await rig.transfers.runtime.downloads.restart(record)
 
         assert record.state is S.QUEUED
         assert (record.data.size, record.data.local_path, record.activity.bytes_transferred) == (None, None, 0)
@@ -1297,9 +1307,9 @@ class TestRestart:
         record = await rig.download()
         partial = record.data.incomplete_path
         assert partial is not None and partial.exists()
-        rig.transfers.controller._move(record, S.FAILED, failure())
+        rig.transfers.runtime.workflow(record).move(record, S.FAILED, failure())
 
-        await rig.transfers.controller.restart(record)
+        await rig.transfers.runtime.downloads.restart(record)
 
         assert not partial.exists()
         assert (record.state, record.data.partial_size, record.data.incomplete_path) == (S.QUEUED, None, None)
@@ -1309,17 +1319,17 @@ class TestRestart:
 
     async def test_an_aborted_download_starts_over(self, rig: Rig):
         record = await rig.download()
-        await rig.transfers.controller.abort(record)
+        await rig.transfers.runtime.abort(record)
 
-        await rig.transfers.controller.restart(record)
+        await rig.transfers.runtime.downloads.restart(record)
 
         assert record.state is S.QUEUED
 
     async def test_the_destination_that_was_chosen_stays(self, rig: Rig):
         record = await rig.transfers.download('alice', REMOTE, directory='albums', filename='x.flac')
-        await rig.transfers.controller.abort(record)
+        await rig.transfers.runtime.abort(record)
 
-        await rig.transfers.controller.restart(record)
+        await rig.transfers.runtime.downloads.restart(record)
 
         assert (record.data.directory_override, record.data.filename_override) == ('albums', 'x.flac')
 
@@ -1327,36 +1337,36 @@ class TestRestart:
     async def test_what_is_not_over_is_refused(self, rig: Rig, state: TransferState):
         record = await rig.download(S.QUEUED if state is S.PAUSED else state)
         if state is S.PAUSED:
-            await rig.transfers.controller.pause(record)
+            await rig.transfers.runtime.pause(record)
         partial = record.data.incomplete_path
 
         with pytest.raises(InvalidTransition):
-            await rig.transfers.controller.restart(record)
+            await rig.transfers.runtime.downloads.restart(record)
 
         assert record.state is state
         assert partial is not None and partial.exists()
 
     async def test_data_that_cannot_be_deleted_leaves_the_download_as_it_is(self, rig: Rig):
         record = await rig.download()
-        rig.transfers.controller._move(record, S.FAILED, failure())
+        rig.transfers.runtime.workflow(record).move(record, S.FAILED, failure())
         rig.ops.fail('unlink', PermissionError(13, 'denied'))
 
         with pytest.raises(PermissionError):
-            await rig.transfers.controller.restart(record)
+            await rig.transfers.runtime.downloads.restart(record)
         assert record.state is S.FAILED
         assert record.data.incomplete_path is not None
 
-        await rig.transfers.controller.restart(record)
+        await rig.transfers.runtime.downloads.restart(record)
 
         assert record.state is S.QUEUED
 
     async def test_a_restart_and_a_remove_together(self, rig: Rig):
         record = await rig.download()
-        await rig.transfers.controller.abort(record)
+        await rig.transfers.runtime.abort(record)
 
         results = await asyncio.gather(
-            rig.transfers.controller.remove(record),
-            rig.transfers.controller.restart(record),
+            rig.transfers.runtime.remove(record),
+            rig.transfers.runtime.downloads.restart(record),
             return_exceptions=True,
         )
 
@@ -1377,11 +1387,11 @@ class TestResumeAfterTheMove:
             record = await rig.download()
             rig.ops.fail('fsync_dir', OSError(errno.EIO, 'sync'))
             with pytest.raises(OSError, match='sync'):
-                await rig.transfers.controller.finalise(record)
+                await rig.transfers.runtime.downloads.finalise(record)
 
-            rig.transfers.controller._move(record, S.PAUSED)
+            rig.transfers.runtime.workflow(record).move(record, S.PAUSED)
 
-            await rig.transfers.controller.resume(record)
+            await rig.transfers.runtime.downloads.resume(record)
 
             assert (record.state, record.data.local_path) == (S.COMPLETE, rig.target)
             assert record.activity.version == rig.ops.stamp(rig.target)
@@ -1397,12 +1407,12 @@ class TestResumeAfterTheMove:
             record = await rig.download()
             rig.ops.fail('fsync_dir', OSError(errno.EIO, 'sync'))
             with pytest.raises(OSError, match='sync'):
-                await rig.transfers.controller.finalise(record)
+                await rig.transfers.runtime.downloads.finalise(record)
 
-            rig.transfers.controller._move(record, S.PAUSED)
+            rig.transfers.runtime.workflow(record).move(record, S.PAUSED)
             rig.ops.fail('unlink', OSError(errno.EIO, 'the disk'))
 
-            await rig.transfers.controller.resume(record)
+            await rig.transfers.runtime.downloads.resume(record)
 
             assert (record.state, record.data.local_path) == (S.COMPLETE, rig.target)
             assert record.data.finalisation is None
@@ -1417,7 +1427,7 @@ class TestSetDestination:
         record = await rig.download(state)
 
         await rig.transfers.set_destination(record, directory='albums', filename='x.flac')
-        await rig.transfers.controller.finalise(record)
+        await rig.transfers.runtime.downloads.finalise(record)
 
         expected = rig.root / 'downloads' / 'albums' / 'x.flac'
         assert record.data.local_path == expected
@@ -1436,7 +1446,7 @@ class TestSetDestination:
 
     async def test_a_complete_download_is_refused(self, rig: Rig):
         record = await rig.download()
-        await rig.transfers.controller.finalise(record)
+        await rig.transfers.runtime.downloads.finalise(record)
 
         with pytest.raises(InvalidTransition, match='in its place'):
             await rig.transfers.set_destination(record, directory='albums')
@@ -1471,11 +1481,11 @@ class TestSetDestination:
             record = await rig.download()
             rig.ops.fail('link' if use_links else 'replace', OSError(5, 'no'))
             with pytest.raises(OSError):
-                await rig.transfers.controller.finalise(record)
-            rig.transfers.controller._move(record, S.FAILED, failure())
+                await rig.transfers.runtime.downloads.finalise(record)
+            rig.transfers.runtime.workflow(record).move(record, S.FAILED, failure())
 
             await rig.transfers.set_destination(record, directory='albums')
-            await rig.transfers.controller.finisher.complete_locked(record, resuming=True, recovering=True)
+            await rig.transfers.runtime.downloads.finisher.complete_locked(record, resuming=True, recovering=True)
 
             expected = rig.root / 'downloads' / 'albums' / 'track.flac'
             assert record.data.local_path == expected
@@ -1498,8 +1508,8 @@ class TestSetDestination:
             record = await rig.download()
             rig.ops.fail('fsync_dir', OSError(5, 'sync'))
             with pytest.raises(OSError, match='sync'):
-                await rig.transfers.controller.finalise(record)
-            rig.transfers.controller._move(record, S.FAILED, failure())
+                await rig.transfers.runtime.downloads.finalise(record)
+            rig.transfers.runtime.workflow(record).move(record, S.FAILED, failure())
 
             with pytest.raises(InvalidTransition):
                 await rig.transfers.set_destination(record, directory='albums')
@@ -1518,8 +1528,8 @@ class TestSetDestination:
         record = await rig.download()
         rig.ops.fail(operation, OSError(5, 'the disk'))
         with pytest.raises(OSError, match='the disk'):
-            await rig.transfers.controller.finalise(record)
-        rig.transfers.controller._move(record, S.FAILED, failure())
+            await rig.transfers.runtime.downloads.finalise(record)
+        rig.transfers.runtime.workflow(record).move(record, S.FAILED, failure())
         return record
 
     async def test_the_only_copy_of_the_data_is_not_removed(self, rig: Rig):
@@ -1532,7 +1542,7 @@ class TestSetDestination:
             await rig.transfers.set_destination(record, directory='albums')
 
         assert record.data.directory_override is None
-        await rig.transfers.controller.resume(record)
+        await rig.transfers.runtime.downloads.resume(record)
         assert (record.state, record.data.local_path) == (S.COMPLETE, rig.target)
         assert rig.target.read_bytes() == DATA
 
@@ -1542,7 +1552,7 @@ class TestSetDestination:
         await rig.transfers.set_destination(record)
         assert record.state is S.FAILED and record.data.finalisation is not None
 
-        await rig.transfers.controller.resume(record)
+        await rig.transfers.runtime.downloads.resume(record)
         assert (record.state, record.data.local_path) == (S.COMPLETE, rig.target)
 
     @pytest.mark.parametrize('operation', ['abort', 'restart', 'remove'])
@@ -1550,7 +1560,9 @@ class TestSetDestination:
         record = await self.failed(rig, 'fsync_dir')
         assert rig.target.exists()
 
-        await getattr(rig.transfers.controller, operation)(record)
+        runtime = rig.transfers.runtime
+        commands = {'abort': runtime.abort, 'restart': runtime.downloads.restart, 'remove': runtime.remove}
+        await commands[operation](record)
 
         assert not rig.target.exists()
 
@@ -1560,6 +1572,6 @@ class TestSetDestination:
         rig.target.write_bytes(DATA)
 
         await rig.transfers.set_destination(record, directory='albums')
-        await rig.transfers.controller.abort(record)
+        await rig.transfers.runtime.abort(record)
 
         assert rig.target.read_bytes() == DATA

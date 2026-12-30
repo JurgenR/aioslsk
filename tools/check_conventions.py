@@ -9,10 +9,11 @@
   only in ``_util``: every timer goes through the controllable clock
 * nothing touches the host's global state: no ``logging.basicConfig``, no
   loop exception handler
-* the lifecycle of a transfer is decided in one place: only the controller
-  (``_core/transfers/controller.py``) calls the service to move, complete,
-  retry or remove a transfer, and only the service
-  (``_core/transfers/service.py``) calls ``transition()``
+* the downloads, the uploads and the code that they share decide when a
+  transfer changes state, and the runtime does for the operations of the
+  application. All of them go through ``Workflow.move()``, and only the
+  service calls the transition table. The state follows from the phase, so
+  only the service and the record assign that
 
 It looks at the syntax tree, so the words in a docstring or a comment are
 fine. Exits with 1 and lists every violation
@@ -44,9 +45,16 @@ CLOCK_HOME = '_util'
 GLOBAL_STATE_NAMES = frozenset({'basicConfig', 'set_exception_handler'})
 
 TRANSFERS = Path('_core') / 'transfers'
-LIFECYCLE_OWNER = TRANSFERS / 'controller.py'
 STATE_OWNER = TRANSFERS / 'service.py'
-LIFECYCLE_METHODS = frozenset({'move', 'complete_download', 'set_retry', 'remove'})
+PHASE_OWNERS = (STATE_OWNER, TRANSFERS / 'record.py')
+MOVERS = {'downloads.py', 'uploads.py', 'workflow.py', 'runtime.py'}
+"""Who may change a state with the ``move()`` of the downloads or the uploads"""
+LIFECYCLE_OWNERS = {
+    'move': {'workflow.py'},
+    'complete_download': {'downloads.py'},
+    'set_retry': {'downloads.py', 'uploads.py', 'workflow.py'},
+    'remove': {'runtime.py'},
+}
 
 
 @dataclass(frozen=True)
@@ -121,18 +129,25 @@ def _lifecycle(tree: ast.AST, relative: Path) -> Iterator[Violation]:
         return
 
     for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == 'phase' and isinstance(node.ctx, ast.Store):
+            if relative not in PHASE_OWNERS:
+                yield Violation(relative, node.lineno, 'lifecycle', "phase: only the transfer service assigns it")
+
         if not isinstance(node, ast.Call):
             continue
 
-        if relative not in (LIFECYCLE_OWNER, STATE_OWNER):
-            func = node.func
-            if isinstance(func, ast.Attribute) and func.attr in LIFECYCLE_METHODS and _on_a_service(func):
-                yield Violation(
-                    relative, node.lineno, 'lifecycle', f"{func.attr}: only the transfer controller decides this"
-                )
+        func = node.func
+        if isinstance(func, ast.Attribute):
+            allowed = LIFECYCLE_OWNERS.get(func.attr) if _on_a_service(func) else None
+            if allowed is None and func.attr == 'move':
+                allowed = MOVERS
+
+            if allowed is not None and relative != STATE_OWNER and not any(relative == TRANSFERS / p for p in allowed):
+                owners = ', '.join(sorted(allowed))
+                yield Violation(relative, node.lineno, 'lifecycle', f"{func.attr}: belongs in {owners}")
 
         owner, name = _name_of(node.func)
-        if name == 'transition' and relative not in (STATE_OWNER, TRANSFERS / 'record.py'):
+        if name == 'transition' and relative not in PHASE_OWNERS:
             yield Violation(relative, node.lineno, 'lifecycle', "transition: only the transfer service applies it")
 
 

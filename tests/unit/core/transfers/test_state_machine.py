@@ -213,7 +213,7 @@ class TransferMachine(RuleBasedStateMachine):
     @invariant()
     def a_transfer_that_waits_has_a_queue(self) -> None:
         for record in self.service:
-            assert (record.activity.queue is not None) == (record.state is S.QUEUED)
+            assert (record.queue is not None) == (record.state is S.QUEUED)
             assert (record.data.failure is not None) == (record.state is S.FAILED)
 
 
