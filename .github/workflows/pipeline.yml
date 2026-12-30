@@ -54,9 +54,7 @@ jobs:
           uv run --isolated --no-project --with . --with-requirements docs/requirements.txt sphinx-build -b html docs/source docs/build/hosted
 
   tests:
-    # Windows can need more than 10 minutes. A test that hangs is stopped much
-    # earlier, see faulthandler_timeout in pyproject.toml
-    timeout-minutes: 25
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 10 || 15 }}
     strategy:
       fail-fast: false
       matrix:
