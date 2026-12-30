@@ -27,8 +27,8 @@ from .attempts import REASON_CANCELLED, REASON_COMPLETE, REASON_QUEUED, AttemptO
 from .destination import DestinationPlanner
 from .finisher import StorageFinisher
 from .peer_waits import PeerWaits
-from .record import ACTIVE, FINISHED, InvalidTransition, Phase, TransferRecord, Waiting
-from .requester import PeerSender, QueueRequest, QueueRequester
+from .record import ACTIVE, FINISHED, InvalidTransition, Phase, Requested, TransferRecord, Waiting
+from .requester import PeerSender, QueueRequester
 from .retry import RETRIED, GivingUp, backoff_delay, decide_failure, failure_for_reason, is_temporary, sample_jitter
 from .schedule import Next, Schedule, SchedulingFacts, decide
 from .service import KEEP, Keep, StaleTransferError
@@ -394,10 +394,10 @@ class Downloads(Workflow):
             )
 
     def _requested(self, record: TransferRecord) -> bool:
-        return isinstance(record.phase, QueueRequest)
+        return isinstance(record.phase, Requested)
 
     def _cancel(self, phase: Phase) -> None:
-        if isinstance(phase, QueueRequest):
+        if isinstance(phase, Requested):
             self.queue.cancel(phase)
         else:
             self.cancel_timer(phase)
@@ -570,7 +570,7 @@ class Downloads(Workflow):
         self._service.accept_positions(record, accept=True)
         self.queue.submit(request, self._request_done)
 
-    def _request_done(self, request: QueueRequest, error: Exception | None) -> None:
+    def _request_done(self, request: Requested, error: Exception | None) -> None:
         record = request.record
         if record.phase is not request or record.removed:
             return

@@ -32,14 +32,14 @@ from ..users.follow import FollowReason
 from .record import (
     ACTIVE,
     FINISHED,
-    Active,
     Attempt,
+    Connecting,
     InvalidTransition,
-    Queued,
-    QueueRequest,
+    Requested,
     TransferActivity,
     TransferRecord,
     TransferData,
+    Transferring,
     Waiting,
     phase_for,
     snapshot_of,
@@ -565,7 +565,7 @@ class TransferService:
             changed.data.retry = retry
 
         phase = changed.phase
-        if isinstance(phase, Active):
+        if isinstance(phase, Connecting | Transferring):
             if step is not KEEP:
                 phase.step = step
             if attempt is not None:
@@ -611,7 +611,7 @@ class TransferService:
         """Set the step of the try that is in progress, shown in the snapshot"""
         self._require_owned(record)
         phase = record.phase
-        if isinstance(phase, Active):
+        if isinstance(phase, Connecting | Transferring):
             phase.step = step
 
     def set_partial(self, record: TransferRecord, incomplete_path: Path | None, size: int, received: int) -> None:
@@ -696,7 +696,7 @@ class TransferService:
         self._require_owned(record)
         record.activity.ignore_positions = not accept
 
-    def set_requested(self, record: TransferRecord) -> QueueRequest:
+    def set_requested(self, record: TransferRecord) -> Requested:
         """A waiting download is asked for. Where it waits stays as it was
 
         :return: the request, the phase of the transfer from now on
@@ -707,7 +707,7 @@ class TransferService:
         if not isinstance(phase, Waiting):
             raise InvalidTransition(record, TransferState.QUEUED, "only a transfer that waits is asked for")
 
-        request = record.data.phase = QueueRequest(record, queue=phase.queue)
+        request = record.data.phase = Requested(record, queue=phase.queue)
         return request
 
     def set_waiting(self, record: TransferRecord) -> None:
@@ -716,14 +716,14 @@ class TransferService:
         """
         self._require_owned(record)
         phase = record.phase
-        if isinstance(phase, QueueRequest):
+        if isinstance(phase, Requested):
             record.data.phase = Waiting(queue=phase.queue)
 
     def set_queue(self, record: TransferRecord, queue: QueueInfo) -> None:
         """Set where the transfer waits and for what, not stored"""
         self._require_owned(record)
         phase = record.phase
-        if isinstance(phase, Queued):
+        if isinstance(phase, Waiting | Requested):
             phase.queue = queue
 
     def set_retry(self, record: TransferRecord, retry: RetryInfo) -> None:

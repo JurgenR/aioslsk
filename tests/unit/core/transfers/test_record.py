@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from aioslsk._core.transfers.record import Active, phase_for
+from aioslsk._core.transfers.record import Connecting, Transferring, phase_for
 from aioslsk._core.transfers.record import (
     TRANSITIONS,
     InvalidTransition,
@@ -182,7 +182,7 @@ class TestFields:
 
     def test_waiting_has_a_queue_and_nothing_else_has(self) -> None:
         record = make(S.CONNECTING)
-        assert isinstance(record.phase, Active)
+        assert isinstance(record.phase, Connecting | Transferring)
         record.phase.step = AttemptStep.NEGOTIATING
         record.activity.speed = 10.0
 
@@ -206,7 +206,7 @@ class TestFields:
 
     def test_the_step_stays_while_transferring(self) -> None:
         record = make(S.CONNECTING)
-        assert isinstance(record.phase, Active)
+        assert isinstance(record.phase, Connecting | Transferring)
         record.phase.step = AttemptStep.EXCHANGING_OFFSET
 
         go(record, S.TRANSFERRING)
@@ -280,7 +280,7 @@ def test_the_snapshot_is_a_copy_of_what_the_record_says() -> None:
     record.data.size = 100
     record.activity.bytes_transferred = 25
     record.data.started_at = 1100.0
-    assert isinstance(record.phase, Active)
+    assert isinstance(record.phase, Connecting | Transferring)
     record.phase.step = AttemptStep.TRANSFERRING
 
     snapshot = snapshot_of(record)

@@ -20,9 +20,9 @@ from ..._transport.requests import RequestRegistry
 from ..._util.tasks import ScopeClosedError, TaskScope
 from ...protocol import messages as m
 from ...protocol.primitives import MessageDataclass
-from .record import QueueRequest, TransferRecord
+from .record import Requested, TransferRecord
 
-__all__ = ['QueueRequest', 'QueueRequester', 'RequestDone']
+__all__ = ['QueueRequester', 'RequestDone']
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +38,7 @@ class Users(Protocol):
     def status(self, username: str) -> UserStatus | None: ...
 
 
-RequestDone = Callable[[QueueRequest, Exception | None], None]
+RequestDone = Callable[[Requested, Exception | None], None]
 
 
 class QueueRequester:
@@ -55,24 +55,24 @@ class QueueRequester:
         self._requests: RequestRegistry = requests
         self._scope: TaskScope = scope
         self._max: int | None = max_requests
-        self._sending: dict[QueueRequest, asyncio.Task[Exception | None]] = {}
+        self._sending: dict[Requested, asyncio.Task[Exception | None]] = {}
         """The tasks that run, also those that were cancelled and are not over:
         a request holds its place until its task is
         """
-        self._deferred: OrderedDict[QueueRequest, RequestDone] = OrderedDict()
+        self._deferred: OrderedDict[Requested, RequestDone] = OrderedDict()
         """Requests that wait for a place to send, in the order they came"""
 
     def __len__(self) -> int:
         """What is in flight or waits to be: empty when idle"""
         return len(self._sending) + len(self._deferred)
 
-    def submit(self, request: QueueRequest, done: RequestDone) -> None:
+    def submit(self, request: Requested, done: RequestDone) -> None:
         if self._max is not None and len(self._sending) >= self._max:
             self._deferred[request] = done
         else:
             self._start(request, done)
 
-    def cancel(self, request: QueueRequest) -> None:
+    def cancel(self, request: Requested) -> None:
         if request.cancelled:
             return
 
@@ -87,7 +87,7 @@ class QueueRequester:
         for request in tuple(self._sending):
             self.cancel(request)
 
-    def _start(self, request: QueueRequest, done: RequestDone) -> None:
+    def _start(self, request: Requested, done: RequestDone) -> None:
         try:
             task = self._scope.spawn(self._send(request.record), name=f'transfers/queue/{request.record.id}')
 
@@ -108,7 +108,7 @@ class QueueRequester:
 
         return None
 
-    def _ended(self, request: QueueRequest, done: RequestDone, task: asyncio.Task[Exception | None]) -> None:
+    def _ended(self, request: Requested, done: RequestDone, task: asyncio.Task[Exception | None]) -> None:
         self._sending.pop(request, None)
         self._pump()
         if task.cancelled():

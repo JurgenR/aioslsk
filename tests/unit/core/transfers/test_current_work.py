@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from aioslsk._core.transfers.uploads import UploadAnswer
 from aioslsk._core.transfers.workflow import FANOUT_BATCH
-from aioslsk._core.transfers.requester import QueueRequest
+from aioslsk._core.transfers.record import Requested
 from aioslsk._model.config import RetryPolicy
 from aioslsk._model.enums import QueueLocation, TransferFailure, TransferState, UserStatus
 from aioslsk._model.hooks import UploadRequest
@@ -72,12 +72,12 @@ async def test_old_send_cannot_displace_resumed_request(clock: ManualClock, scop
     record = await h.download()
     await h.settle()
     previous = record.phase
-    assert isinstance(previous, QueueRequest)
+    assert isinstance(previous, Requested)
     await c.pause(record)
     await c.downloads.resume(record)
     await h.settle()
     new = record.phase
-    assert isinstance(new, QueueRequest) and new is not previous
+    assert isinstance(new, Requested) and new is not previous
     c.downloads._request_done(previous, lost())
     assert record.phase is new
     assert record.data.retry.attempts == 0
@@ -209,5 +209,5 @@ async def test_resume_after_retry_exhaustion_keeps_partial_bytes(clock: ManualCl
     resumed = h.store.rows[record.id]
     assert resumed.state is TransferState.QUEUED
     assert (resumed.retry_attempts, resumed.retry_next_at, resumed.bytes_transferred) == (0, None, 37)
-    assert isinstance(record.phase, QueueRequest)
+    assert isinstance(record.phase, Requested)
     assert h.peers.asked() == 2

@@ -1,9 +1,35 @@
-"""One live phase per file, projected into the public transfer snapshot.
+"""What is kept of a transfer and the rules for changing its state
 
-The store serialises only the public state and durable file metadata. Timers,
-requests and attempts are owned by their phase and never cross a restart.
-A state change prepares a new phase without mutating the old one, so a failed
-store write cannot revoke a running request.
+A transfer is always in one *phase*. That is its state together with what runs
+for it at that moment, and the state that users of the library see follows
+from it:
+
+==================  ================  ============================
+State               Phase             What it holds
+==================  ================  ============================
+``QUEUED``          ``Waiting``       What it waits for, and the
+                                      timer if that is a delay
+``QUEUED``          ``Requested``     The request to the peer, and
+                                      the place in its queue
+``CONNECTING``      ``Connecting``    The try and its step
+``TRANSFERRING``    ``Transferring``  The same try
+``PAUSED``          The state itself  Nothing, for nothing runs
+``COMPLETE``        The state itself  The same
+``FAILED``          The state itself  The same
+``ABORTED``         The state itself  The same
+==================  ================  ============================
+
+An upload is never ``Requested``: we ask nobody for it. A new phase replaces
+the old one with everything in it, so what comes late is recognised because
+its phase is not the current one
+
+The record joins the data, which is stored, and the activity, which is what a
+snapshot shows of the try in progress, with the lock of the transfer. Of the
+phase only the state is stored. The record is internal and mutable, only the
+:class:`.TransferService` changes it. A change of state is prepared on a copy:
+when the store refuses it, what runs goes on. Handles and events see a
+:class:`.TransferSnapshot`, which is built from the record at the moment
+something is published
 """
 
 from __future__ import annotations
@@ -29,15 +55,15 @@ __all__ = [
     'FINISHED',
     'RECOVERABLE_COMPLETE',
     'TRANSITIONS',
-    'Active',
     'Attempt',
+    'Connecting',
     'InvalidTransition',
     'Phase',
-    'QueueRequest',
-    'Queued',
+    'Requested',
     'TransferActivity',
     'TransferData',
     'TransferRecord',
+    'Transferring',
     'Waiting',
     'phase_for',
     'snapshot_of',
@@ -69,6 +95,32 @@ ACTIVE: frozenset[TransferState] = frozenset({S.CONNECTING, S.TRANSFERRING})
 FINISHED: frozenset[TransferState] = frozenset({S.COMPLETE, S.FAILED, S.ABORTED})
 
 
+@dataclass(slots=True, eq=False, kw_only=True)
+class _Queued:
+    """What the phases of a ``QUEUED`` transfer have in common"""
+
+    queue: QueueInfo = field(default_factory=lambda: QueueInfo(QueueLocation.LOCAL))
+
+
+@dataclass(slots=True, eq=False)
+class _Active:
+    """What the phases of a transfer with a try in progress have in common"""
+
+    attempt: Attempt | None = None
+    step: AttemptStep | None = None
+
+
+class Attempt(Protocol):
+    """What the record keeps of the try in progress. What it does and the
+    connections that it holds are not the business of the record
+    """
+
+    requested_again: bool
+    """The user asked for the upload again during the try"""
+    peer_refusal: str | None
+    """What the peer said when it refused the file during the try"""
+
+
 class InvalidTransition(Exception):
     """A change of state that the table does not allow, a bug of the caller"""
 
@@ -83,56 +135,42 @@ class InvalidTransition(Exception):
         self.to: TransferState = to
 
 
-class Attempt(Protocol):
-    """What the record keeps of the try in progress. What it does and the
-    connections that it holds are not the business of the record
+@dataclass(slots=True, eq=False)
+class Waiting(_Queued):
+    """Nothing is asked for: the transfer waits for the user to come online,
+    for a slot or for a delay after a failure
     """
 
-    requested_again: bool
-    """The user asked for the upload again during the try"""
-    peer_refusal: str | None
-    """What the peer said when it refused the file during the try"""
-
-
-@dataclass(slots=True, eq=False, kw_only=True)
-class Queued:
-    queue: QueueInfo = field(default_factory=lambda: QueueInfo(QueueLocation.LOCAL))
-
-
-@dataclass(slots=True, eq=False)
-class Waiting(Queued):
-    """Waiting for a peer, a slot, or a retry deadline."""
-
     timer: asyncio.Task[None] | None = None
+    """Runs while the transfer waits for a delay"""
 
 
 @dataclass(slots=True, eq=False)
-class QueueRequest(Queued):
-    """One download request, retained while the peer holds our place."""
+class Requested(_Queued):
+    """We asked the peer for the download. It stays in this phase when the
+    request is sent, until the peer offers the file or drops it
+    """
 
     record: TransferRecord
     cancelled: bool = False
+    """The request does not count any more, whatever becomes of sending it"""
 
 
-@dataclass(slots=True, eq=False)
-class Active:
-    """The same attempt continues across the start of streaming."""
+class Connecting(_Active):
+    """A try has begun and no byte was moved yet"""
 
-    attempt: Attempt | None = None
-    step: AttemptStep | None = None
-
-
-class Connecting(Active):
     __slots__ = ()
 
 
-class Transferring(Active):
+class Transferring(_Active):
+    """The bytes move, in the same try"""
+
     __slots__ = ()
 
 
-# Paused and terminal phases need no live work. Use their enum values directly.
+# Nothing runs for these, the state says it all
 Idle = Literal[S.PAUSED, S.COMPLETE, S.FAILED, S.ABORTED]
-Phase = Waiting | QueueRequest | Connecting | Transferring | Idle
+Phase = Waiting | Requested | Connecting | Transferring | Idle
 
 
 def phase_for(state: TransferState) -> Phase:
@@ -176,7 +214,7 @@ class TransferData:
     @property
     def state(self) -> TransferState:
         phase = self.phase
-        if isinstance(phase, Queued):
+        if isinstance(phase, _Queued):
             return S.QUEUED
         if isinstance(phase, Connecting):
             return S.CONNECTING
@@ -231,17 +269,17 @@ class TransferRecord:
     @property
     def attempt(self) -> Attempt | None:
         phase = self.phase
-        return phase.attempt if isinstance(phase, Active) else None
+        return phase.attempt if isinstance(phase, _Active) else None
 
     @property
     def step(self) -> AttemptStep | None:
         phase = self.phase
-        return phase.step if isinstance(phase, Active) else None
+        return phase.step if isinstance(phase, _Active) else None
 
     @property
     def queue(self) -> QueueInfo | None:
         phase = self.phase
-        return phase.queue if isinstance(phase, Queued) else None
+        return phase.queue if isinstance(phase, _Queued) else None
 
     def __repr__(self) -> str:
         record = self.data
