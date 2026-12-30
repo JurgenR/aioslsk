@@ -54,7 +54,7 @@ from tests.waiting import eventually, let_the_loop_run
 
 S = TransferState
 INSTALL = 'abc123'
-INFO = SessionInfo('me', 'hello', '127.0.0.1', None)
+INFO = SessionInfo('me', 'hello', '127.0.0.1')
 
 # The same name three times, two of them with the same size
 CONTENT: dict[str, bytes] = {

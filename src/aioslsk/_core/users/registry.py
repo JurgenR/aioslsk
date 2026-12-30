@@ -245,8 +245,6 @@ class UserRegistry:
     def session_started(self, info: SessionInfo) -> None:
         self._online = True
         self._username = info.username
-        if info.privileged is True:
-            self._privileged.add(info.username)
 
         # Whoever is followed already is asked for again, then who is followed
         # for a reason that comes with the session

@@ -32,6 +32,7 @@ from aioslsk.errors import (
 from aioslsk.events import OverflowPolicy, PrivateMessageReceived, PrivilegesChanged
 from aioslsk.protocol import messages as m
 from aioslsk.protocol.codec import Channel
+from aioslsk.protocol.primitives import SearchCorrelation
 from tests.e2e.mock.server import MockServer
 from tests.e2e.test_client_session import ignore
 from tests.e2e.test_client_social import ENOUGH, drop, mock_server, reconnected, start
@@ -331,9 +332,9 @@ class TestObserving:
         alice = await start('alice')
         peer = mock_server[0].find_peer_by_name('alice')
         assert peer is not None
-        unhandled = m.GetRelatedSearches.Response('query', ['related'])
+        unhandled = m.GetSearchCorrelations.Response('query', [SearchCorrelation('related', 1)])
 
-        async with alice.client.raw.observe(m.GetRelatedSearches.Response, m.CheckPrivileges.Response) as messages:
+        async with alice.client.raw.observe(m.GetSearchCorrelations.Response, m.CheckPrivileges.Response) as messages:
             await peer.send_message(m.AdminMessage.Response('not this one'))
             await peer.send_message(unhandled)
             await peer.send_message(m.CheckPrivileges.Response(5))
@@ -354,10 +355,10 @@ class TestObserving:
         raw = alice.client.raw
 
         async with raw.observe(m.AdminMessage.Response, m.AdminMessage.Response) as one:
-            async with raw.observe(m.AdminMessage.Response, m.GetRelatedSearches.Response) as two:
-                await peer.send_message(m.GetRelatedSearches.Response('for two', []))
+            async with raw.observe(m.AdminMessage.Response, m.GetSearchCorrelations.Response) as two:
+                await peer.send_message(m.GetSearchCorrelations.Response('for two', []))
                 await peer.send_message(m.AdminMessage.Response('a'))
-                assert (await anext(two)).message == m.GetRelatedSearches.Response('for two', [])
+                assert (await anext(two)).message == m.GetSearchCorrelations.Response('for two', [])
                 assert (await anext(one)).message == (await anext(two)).message == m.AdminMessage.Response('a')
 
             await peer.send_message(m.AdminMessage.Response('b'))

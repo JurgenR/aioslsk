@@ -38,7 +38,7 @@ from aioslsk.protocol.messages import (
     ExactFileSearch,
     ExcludedSearchPhrases,
     FileSearch,
-    GetRelatedSearches,
+    GetSearchCorrelations,
     GetGlobalRecommendations,
     GetItemRecommendations,
     GetItemSimilarUsers,
@@ -62,6 +62,7 @@ from aioslsk.protocol.messages import (
     PrivateChatMessageAck,
     PrivateChatMessageUsers,
     PrivateRoomDropMembership,
+    PrivateRoomDropOperator,
     PrivateRoomDropOwnership,
     PrivateRoomGrantMembership,
     PrivateRoomGrantOperator,
@@ -97,6 +98,7 @@ from aioslsk.protocol.messages import (
     UserLeftRoom,
     UserSearch,
     WishlistInterval,
+    WishlistSearch,
 )
 from tests.e2e.mock.constants import (
     DEFAULT_EXCLUDED_SEARCH_PHRASES,
@@ -255,13 +257,7 @@ class MockServer:
             await asyncio.sleep(interval)
 
             ticket = next(generator)
-            message = ServerSearchRequest.Response(
-                0x03, 0x31, 'searching_user', ticket, f"dummy search request {ticket}"
-            )
-
-            await asyncio.gather(
-                *[peer.send_message(message) for peer in self.distributed_strategy.get_roots()], return_exceptions=True
-            )
+            await self.send_distributed_search_request('searching_user', ticket, f"dummy search request {ticket}")
 
     async def connect(self, start_serving: bool = False):
         tasks = [self.connect_port(port, start_serving) for port in self.ports]
@@ -412,6 +408,14 @@ class MockServer:
         message = ServerSearchRequest.Response(0x03, 0x31, sender, ticket, query)
 
         await peer.send_message(message)
+
+    async def send_distributed_search_request(self, sender: str, ticket: int, query: str):
+        """Sends a search request to all roots of the distributed network"""
+        message = ServerSearchRequest.Response(0x03, 0x31, sender, ticket, query)
+
+        await asyncio.gather(
+            *[peer.send_message(message) for peer in self.distributed_strategy.get_roots()], return_exceptions=True
+        )
 
     async def send_potential_parents(
         self,
@@ -611,7 +615,7 @@ class MockServer:
                 greeting='',
                 ip=peer.hostname,
                 md5hash=calc_md5(message.password),
-                privileged=user.privileged,
+                is_supporter=user.is_supporter,
             )
         )
 
@@ -972,20 +976,20 @@ class MockServer:
 
     @on_message(FileSearch.Request)
     async def on_file_search(self, message: FileSearch.Request, peer: Peer):
-        response = ServerSearchRequest.Response(0x03, 0x31, peer.user.name, message.ticket, message.query)
+        await self.send_distributed_search_request(peer.user.name, message.ticket, message.query)
 
-        await asyncio.gather(
-            *[peer.send_message(response) for peer in self.distributed_strategy.get_roots()], return_exceptions=True
-        )
+    @on_message(WishlistSearch.Request)
+    async def on_wishlist_search(self, message: WishlistSearch.Request, peer: Peer):
+        await self.send_distributed_search_request(peer.user.name, message.ticket, message.query)
 
-    @on_message(GetRelatedSearches.Request)
-    async def on_get_related_searches(
+    @on_message(GetSearchCorrelations.Request)
+    async def on_get_search_correlations(
         self,
-        message: GetRelatedSearches.Request,
+        message: GetSearchCorrelations.Request,
         peer: Peer,
     ):
 
-        await peer.send_message(GetRelatedSearches.Response(message.query, related_searches=[]))
+        await peer.send_message(GetSearchCorrelations.Response(message.query, correlations=[]))
 
     @on_message(SetRoomTicker.Request)
     async def on_room_ticker_set(
@@ -1556,6 +1560,21 @@ class MockServer:
             return
 
         await self.revoke_operator(room, user)
+
+    @on_message(PrivateRoomDropOperator.Request)
+    async def on_private_room_drop_operator(
+        self,
+        message: PrivateRoomDropOperator.Request,
+        peer: Peer,
+    ):
+
+        room = self.find_room_by_name(message.room)
+
+        if not room:
+            return
+
+        # Does nothing if the user is not an operator
+        await self.revoke_operator(room, peer.user)
 
     async def send_status_update(self, user: User):
         """Sends out a status update for the given user to:

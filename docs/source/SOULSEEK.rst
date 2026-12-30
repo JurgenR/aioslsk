@@ -54,6 +54,12 @@ The original flow was to first attempt a direct connection and if that fails fal
 indirect connection (fallback method). However this can be very slow and most clients opt to try
 both methods in parallel and use whichever connection succeeds first (race method).
 
+.. note::
+
+   With the race method the target peer can still make the indirect connection after the direct
+   connection succeeded. SoulSeekQt can send its replies over either connection, closing the second
+   peer connection (``P``) can cause a reply to be lost
+
 
 Direct Connection
 ~~~~~~~~~~~~~~~~~
@@ -587,7 +593,7 @@ Structures
 +----------------------------+--------------------------------+---------+----------------------------------------------------------------------------------------------------+
 | parent_inactivity_timeout  | integer                        | 300     |                                                                                                    |
 +----------------------------+--------------------------------+---------+----------------------------------------------------------------------------------------------------+
-| search_inactivity_timeout  | integer                        | 0       |                                                                                                    |
+| server_inactivity_timeout  | integer                        | 0       |                                                                                                    |
 +----------------------------+--------------------------------+---------+----------------------------------------------------------------------------------------------------+
 | distributed_alive_interval | integer                        | 0       |                                                                                                    |
 +----------------------------+--------------------------------+---------+----------------------------------------------------------------------------------------------------+
@@ -1246,7 +1252,7 @@ Set Distributed Level
 Set Child Depth
 ~~~~~~~~~~~~~~~
 
-**Message:** :ref:`DistributedChildDepth`
+**Message:** :ref:`ChildDepth`
 
 **Actors:**
 
@@ -1595,6 +1601,22 @@ Members themselves can drop their membership from a private room
 2. If the user is in the ``operators`` list:
 
    * :ref:`function-private-room-revoke-operator`
+
+
+Dropping Operator Privileges
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Operators themselves can drop their operator privileges in a private room, they will remain a member of the room. The message contains the ``name`` of the room.
+
+**Message:** :ref:`PrivateRoomDropOperator`
+
+**Checks:**
+
+* If the user is not in the ``operators`` list : Do nothing
+
+**Actions:**
+
+1. :ref:`function-private-room-revoke-operator`
 
 
 Dropping Ownership
@@ -2328,7 +2350,7 @@ Function to grant membership to a user from a private room
 **Actions:**
 
 1. Add new member to the ``members`` list
-2. For each member in the ``members`` list:
+2. For each member in the ``all_members`` list:
 
    1. Send :ref:`PrivateRoomGrantMembership` with room name and new member name
 
@@ -2343,7 +2365,7 @@ Function to grant membership to a user from a private room
 
 5. If the ``granter`` is the room ``owner``:
 
-   1. :ref:`function-notify-room-owner` : "User ``granter`` is now a member of room ``name``"
+   1. :ref:`function-notify-room-owner` : "User ``grantee`` is now a member of room ``name``"
 
 
 .. _function-private-room-revoke-membership:
@@ -2360,7 +2382,7 @@ Function to revoke membership from a user from a private room
 **Actions:**
 
 1. Remove user from the ``members`` list
-2. For each member in the ``members`` list:
+2. For each member in the ``all_members`` list:
 
    1. Send :ref:`PrivateRoomRevokeMembership` with room name and removed member name
 
@@ -2400,7 +2422,7 @@ Function to grant operator privileges to a member of a private room
 **Actions:**
 
 1. Add the member to the ``operators`` list:
-2. For each member in the ``members`` list:
+2. For each member in the ``all_members`` list:
 
    1. Send :ref:`PrivateRoomGrantOperator` with room name and the name of the new operator
 
@@ -2438,7 +2460,7 @@ Function to revoke operator privileges from a member of a private room
 **Actions:**
 
 1. Remove the member from the ``operators`` list:
-2. For each member in the ``members`` list:
+2. For each member in the ``all_members`` list:
 
    1. Send :ref:`PrivateRoomRevokeOperator` with room name and the name of the removed operator
 
@@ -2555,41 +2577,70 @@ The algorithm for matching can be described as:
 
 Word characters are alphanumeric characters or unicode word characters
 
+.. _attribute-information:
 
 Attributes
 ----------
 
-Each search results returns a list of attributes containing information about the file.
+Each search result returns a list of attributes containing metadata about a file. An
+:ref:`Attribute` is an array of integer pairs (key-value), its meaning is described below.
 
-Investigated different file formats and which attributes they return in which the following formats
-were checked: FLAC, MP3, M4A, OGG, AAC, WAV. It seems like there's a categorization of the different
-formats, based on the category certain attributes will be returned:
+There's a categorization of the different formats, based on the category certain attributes will
+be returned:
 
 * Lossless: FLAC, WAV
-* Compressed: MP3, M4A, AAC, OGG
+* Lossy: MP3, M4A, AAC, OGG
 
 Attribute table:
 
-+-------+-------------------+----------------------+
-| Index |      Meaning      |        Usage         |
-+=======+===================+======================+
-| 0     | bitrate           | compressed           |
-+-------+-------------------+----------------------+
-| 1     | length in seconds | compressed, lossless |
-+-------+-------------------+----------------------+
-| 2     | VBR               | compressed           |
-+-------+-------------------+----------------------+
-| 4     | sample rate       | lossless             |
-+-------+-------------------+----------------------+
-| 5     | bitness           | lossless             |
-+-------+-------------------+----------------------+
++-----+-------------------+----------------------+
+| Key |      Meaning      |        Usage         |
++=====+===================+======================+
+| 0   | bitrate           | lossy                |
++-----+-------------------+----------------------+
+| 1   | length in seconds | lossy, lossless      |
++-----+-------------------+----------------------+
+| 2   | VBR               | lossy                |
++-----+-------------------+----------------------+
+| 3   | Encoder           | no longer sent       |
++-----+-------------------+----------------------+
+| 4   | sample rate       | lossless             |
++-----+-------------------+----------------------+
+| 5   | bitness           | lossless             |
++-----+-------------------+----------------------+
 
+The encoder (key=3) was only used in SoulSeek 156/157NS, it is no longer sent by newer clients.
+Its value would be translated using the ``attribute_translation_table`` defined in messages:
+
+* :ref:`PeerSharesReply`
+* :ref:`PeerSearchReply`
+
+It is not sent in :ref:`PeerDirectoryContentsReply`
+
+For example using attributes for ``file.mp3``:
+
++-------+-------+
+| Key   | Value |
++=======+=======+
+| 0     | 320   |
++-------+-------+
+| 1     | 120   |
++-------+-------+
+| 2     | 0     |
++-------+-------+
+| 3     | 42    |
++-------+-------+
+
+The value ``42`` could be looked up in the ``attribute_translation_table`` to find the encoder name:
+
++-----+-----------+
+| Key | Value     |
++=====+===========+
+| 42  | LAME 3.98 |
++-----+-----------+
+| 43  | LAME 3.99 |
++-----+-----------+
 
 .. note::
-  The ``extension`` parameter is empty for anything but mp3 and flac
-
-.. note::
-  Couldn't find any other than these. Number 3 seems to be missing, could this be something used in
-  the past or maybe for video? Theoretically we could invent new attributes here, like something for
-  video, images, extra metadata for music files. The official clients don't seem to do anything with
-  the extra attributes
+  The ``extension`` parameter is empty for anything but mp3 and flac but is no longer sent by
+  most clients

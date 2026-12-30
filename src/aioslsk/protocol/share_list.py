@@ -38,7 +38,7 @@ _NUMBER = struct.Struct('<I')
 
 class _Section(enum.Enum):
     DIRECTORIES = 'directories'
-    UNKNOWN = 'the number after the directories'
+    TABLE = 'attribute translation table'
     LOCKED = 'locked directories'
     DONE = 'done'
 
@@ -62,7 +62,7 @@ class DirectoryPart:
 
     def files(self) -> list[FileData]:
         """
-        :raise MalformedMessageError: a name cannot be decoded
+        :raise MalformedMessageError: a file is invalid
         """
         files: list[FileData] = []
         pos = 0
@@ -105,6 +105,8 @@ class ShareListReader:
         self._section: _Section = _Section.DIRECTORIES
         self._directories_left: int | None = None
         """Of the section, ``None`` when the count is still to come"""
+        self._entries_left: int | None = None
+        """Of the attribute translation table"""
         self._path: str | None = None
         """The directory that is being read"""
         self._start: int = 0
@@ -166,9 +168,12 @@ class ShareListReader:
         if not self._inflater.eof:
             raise MalformedMessageError("compressed payload is incomplete")
 
-        # Not everybody sends the locked directories
-        without_locked = self._section is _Section.LOCKED and self._directories_left is None and not self._buffer
-        if self._section is not _Section.DONE and not without_locked:
+        # Not everybody sends the table and the locked directories
+        at_boundary = not self._buffer and (
+            (self._section is _Section.TABLE and self._entries_left is None)
+            or (self._section is _Section.LOCKED and self._directories_left is None)
+        )
+        if self._section is not _Section.DONE and not at_boundary:
             raise MalformedMessageError(f"the list ends before the end of the {self._section.value}")
 
     def _parse(self, data: bytes) -> Iterator[DirectoryPart]:
@@ -208,8 +213,25 @@ class ShareListReader:
 
         (number,) = _NUMBER.unpack_from(buffer, pos)
         pos += _NUMBER.size
-        if self._section is _Section.UNKNOWN:
-            self._section = _Section.LOCKED
+        if self._section is _Section.TABLE:
+            if self._entries_left is None:
+                self._entries_left = number
+
+            else:
+                # The value of the entry comes before its name, neither is used
+                if len(buffer) - pos < _NUMBER.size:
+                    return False
+
+                size = _NUMBER.unpack_from(buffer, pos)[0]
+                self._check_name(size)
+                pos += _NUMBER.size + size
+                if len(buffer) < pos:
+                    return False
+
+                self._entries_left -= 1
+
+            if not self._entries_left:
+                self._section = _Section.LOCKED
 
         elif self._directories_left is None:
             self._directories_left = number
@@ -221,12 +243,7 @@ class ShareListReader:
             if len(buffer) - end < _NUMBER.size:
                 return False
 
-            try:
-                self._path = decode_string(buffer[pos:end])
-
-            except UnicodeDecodeError as exc:
-                raise MalformedMessageError(f"the name of a directory cannot be decoded : {exc}") from exc
-
+            self._path = decode_string(buffer[pos:end])
             self._files_left = _NUMBER.unpack_from(buffer, end)[0]
             self._start = pos = end + _NUMBER.size
 
@@ -299,7 +316,7 @@ class ShareListReader:
         """Go to the next section when no directory is left in this one"""
         if self._directories_left == 0:
             self._directories_left = None
-            self._section = _Section.UNKNOWN if self._section is _Section.DIRECTORIES else _Section.DONE
+            self._section = _Section.TABLE if self._section is _Section.DIRECTORIES else _Section.DONE
 
     def _refuse_file(self) -> NoReturn:
         raise LimitExceededError(f"a file has more than {self._max_file} bytes")

@@ -74,7 +74,7 @@ class TestLogin:
     async def test_login_reads_the_reply_directly(self, setup: Setup):
         result = await connect_and_login(setup)
 
-        assert result == LoginResult(greeting='hello', ip='127.0.0.1', privileged=False)
+        assert result == LoginResult(greeting='hello', ip='127.0.0.1')
         request = setup.server.received[0]
         assert isinstance(request, Login.Request)
         assert (request.username, request.password) == ('alice', 'secret')
@@ -161,7 +161,7 @@ class TestReading:
         setup.server.reactions.append(
             lambda server, message: (
                 server.send(
-                    Login.Response(success=True, greeting='', ip='127.0.0.1', md5hash='', privileged=False),
+                    Login.Response(success=True, greeting='', ip='127.0.0.1', md5hash='', is_supporter=False),
                     WishlistInterval.Response(interval=600),
                 )
                 if isinstance(message, Login.Request)

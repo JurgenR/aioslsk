@@ -223,7 +223,7 @@ class Setup:
 @pytest_asyncio.fixture
 async def s(tmp_path: Path, clock: ManualClock, scope: TaskScope) -> AsyncIterator[Setup]:
     setup = Setup(tmp_path, clock, scope)
-    setup.controller.session_started(SessionInfo('me', 'hello', '127.0.0.1', None))
+    setup.controller.session_started(SessionInfo('me', 'hello', '127.0.0.1'))
     async with setup.connector.stack:
         yield setup
         await setup.controller.stop()
@@ -823,7 +823,7 @@ class TestSlots:
         assert record.state is S.QUEUED
 
         # Who asked was there in the session before, now the server has to tell
-        s.controller.session_started(SessionInfo('me', 'hello', '127.0.0.1', None))
+        s.controller.session_started(SessionInfo('me', 'hello', '127.0.0.1'))
         await let_the_loop_run()
         assert record.state is S.QUEUED
 

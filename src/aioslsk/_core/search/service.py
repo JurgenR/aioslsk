@@ -79,7 +79,7 @@ class SearchService:
     def register_handlers(self, router: Router) -> None:
         router.register(m.PeerSearchReply.Request, self._on_reply, owner='search')
         router.register(m.WishlistInterval.Response, self._on_wishlist_interval, owner='search')
-        router.register(m.SearchInactivityTimeout.Response, self._on_inactivity_timeout, owner='search')
+        router.register(m.ServerInactivityTimeout.Response, self._on_inactivity_timeout, owner='search')
 
     def session_started(self, info: SessionInfo) -> None:
         self._online = True
@@ -218,7 +218,7 @@ class SearchService:
         self._publish(SearchResultReceived(search.id, result))
 
     def _on_inactivity_timeout(
-        self, message: m.SearchInactivityTimeout.Response, connection: MessageConnection
+        self, message: m.ServerInactivityTimeout.Response, connection: MessageConnection
     ) -> None:
         """Nothing to do: how long a search goes on is for the application"""
 

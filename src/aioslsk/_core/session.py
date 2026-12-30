@@ -64,7 +64,6 @@ class SessionInfo:
     username: str
     greeting: str
     ip: str
-    privileged: bool | None
     status: UserStatus = UserStatus.ONLINE
     """The status that we told the server"""
 
@@ -351,7 +350,7 @@ class Session:
         credentials = self._credentials()
         result = await self._link.login(credentials)
         await self._refuse_when_stopped()
-        info = SessionInfo(credentials.username, result.greeting, result.ip, result.privileged, self._status)
+        info = SessionInfo(credentials.username, result.greeting, result.ip, self._status)
 
         try:
             # Before anything that makes a peer connect to us

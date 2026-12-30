@@ -20,6 +20,7 @@ from aioslsk.protocol.primitives import (
     bytearr,
     int32,
     ipaddr,
+    rawbytes,
     string,
     uint8,
     uint16,
@@ -35,6 +36,7 @@ PRIMITIVE_SAMPLES: dict[type, Any] = {
     int32: -42,
     string: 'héllo wörld ♪',
     bytearr: b'\x00\x01\xfe\xff',
+    rawbytes: b'\x02\x00\xff',
     ipaddr: '10.20.30.40',
 }
 

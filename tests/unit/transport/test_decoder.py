@@ -18,7 +18,7 @@ from aioslsk.protocol.primitives import uint32
 
 
 def compressed_frame() -> bytes:
-    return PeerSharesReply.Request(directories=[], unknown=0, locked_directories=[]).serialize()
+    return PeerSharesReply.Request(directories=[], locked_directories=[]).serialize()
 
 
 class Recorder:
