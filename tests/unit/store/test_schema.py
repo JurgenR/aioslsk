@@ -156,6 +156,19 @@ class TestUpgrading:
         ]
         assert connection.execute("SELECT value FROM meta WHERE key = 'store_id'").fetchone() == store_id
 
+    def test_a_complete_transfer_was_transferred_whole(self, connection: sqlite3.Connection):
+        migrate(connection, MIGRATIONS[:1])
+        connection.executemany(
+            "INSERT INTO transfers (direction, username, remote_path, state, created_at, size) "
+            "VALUES ('download', 'alice', ?, ?, 1.5, ?)",
+            [('a', 'complete', 300), ('b', 'complete', None), ('c', 'paused', 300)],
+        )
+
+        migrate(connection)
+
+        rows = connection.execute("SELECT remote_path, bytes_transferred FROM transfers ORDER BY id").fetchall()
+        assert rows == [('a', 300), ('b', 0), ('c', 0)]
+
     def test_a_database_of_a_newer_version_is_refused(self, connection: sqlite3.Connection):
         migrate(connection, (*MIGRATIONS, add_column))
 

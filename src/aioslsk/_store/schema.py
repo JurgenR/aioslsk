@@ -142,8 +142,11 @@ def _create_shares(connection: sqlite3.Connection) -> None:
 
 
 def _add_bytes_transferred(connection: sqlite3.Connection) -> None:
-    """How much of a transfer was received or sent, to show it after a start"""
+    """How much of a transfer was received or sent, to show it after a start.
+    Of the transfers that are there it is only known for the complete ones
+    """
     connection.execute("ALTER TABLE transfers ADD COLUMN bytes_transferred INTEGER NOT NULL DEFAULT 0")
+    connection.execute("UPDATE transfers SET bytes_transferred = size WHERE state = 'complete' AND size IS NOT NULL")
 
 
 MIGRATIONS: tuple[Migration, ...] = (_initial, _add_bytes_transferred)

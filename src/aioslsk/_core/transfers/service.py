@@ -120,9 +120,8 @@ def to_stored(data: TransferData, bytes_transferred: int) -> StoredTransfer:
 def from_stored(row: StoredTransfer) -> TransferRecord:
     """The record of a row, a try that was in progress is not any more
 
-    What a complete transfer received is its size. For what is not over it is
-    what was stored last: the storage tells what there really is once the data
-    is used
+    How much was received is what was stored last: the storage tells what there
+    really is once the data is used
     """
     failure = None
     if row.failure is not None:
@@ -152,11 +151,7 @@ def from_stored(row: StoredTransfer) -> TransferRecord:
         finalisation=row.finalisation,
         local_path=_path(row.local_path),
     )
-    received = row.bytes_transferred
-    if row.state is TransferState.COMPLETE and row.size is not None:
-        received = row.size
-
-    return TransferRecord(data, TransferActivity(bytes_transferred=received))
+    return TransferRecord(data, TransferActivity(bytes_transferred=row.bytes_transferred))
 
 
 def _ended(task: asyncio.Task[None]) -> BaseException | None:

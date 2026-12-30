@@ -233,6 +233,9 @@ class _Import:
         row = replace(
             row, state=state, finished_at=transfer.finished_at, local_path=None if path is None else str(path)
         )
+        if state is TransferState.COMPLETE and row.size is not None:
+            row = replace(row, bytes_transferred=row.size)
+
         return _with_failure(row, transfer.fail_reason) if state is TransferState.FAILED else row, None
 
     def _with_partial(self, row: StoredTransfer, path: Path) -> tuple[StoredTransfer, str | None]:

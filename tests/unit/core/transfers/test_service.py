@@ -671,14 +671,9 @@ def stored_data(**changes: Any) -> TransferData:
     return TransferData(**fields)
 
 
-def test_a_complete_transfer_has_received_all_of_it_after_the_trip_through_a_row() -> None:
-    row = to_stored(stored_data(state=S.COMPLETE, size=300, local_path=Path('/c/d')), 0)
-
-    assert from_stored(row).activity.bytes_transferred == 300
-
-
-def test_what_is_not_over_keeps_its_count_after_the_trip_through_a_row() -> None:
-    row = to_stored(stored_data(state=S.PAUSED, size=300), 120)
+@pytest.mark.parametrize('state', [S.PAUSED, S.COMPLETE])
+def test_the_count_survives_the_trip_through_a_row(state: TransferState) -> None:
+    row = to_stored(stored_data(state=state, size=300), 120)
 
     assert from_stored(row).activity.bytes_transferred == 120
 
