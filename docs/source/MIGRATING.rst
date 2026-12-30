@@ -336,11 +336,6 @@ Users and rooms
    :attr:`.RoomsConfig.auto_join` are joined after every login. After a reconnect the others that we
    were in are joined as well, unless ``rejoin_on_reconnect`` is off
 
-**Very large lists of shares need another method**
-   :meth:`.Users.browse` keeps the whole list in memory. The largest list that it accepts is 512 MiB
-   after decompressing, which was 1 GiB in version 1. That is still a list of millions of files. For
-   larger lists use :meth:`.Users.open_shares`, which accepts 2 GiB and keeps the list on the disk
-
 Settings
 --------
 
