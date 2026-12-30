@@ -1,14 +1,9 @@
-"""What is kept of a transfer and the rules for changing its state
+"""One live phase per file, projected into the public transfer snapshot.
 
-A transfer keeps three kinds of data apart. The *data* is what is stored and
-its state. The *activity* is what a snapshot shows of the try in progress: the
-step, the speed, the bytes and where the transfer waits. What the controller
-and the workers hold for a transfer (tasks, connections, timers) is not data
-of the transfer, it is theirs. The record joins the data and the activity with
-the lock of the transfer. It is internal and mutable, only the
-:class:`.TransferService` changes it. Handles and events see a
-:class:`.TransferSnapshot`, which is built from the record at the moment
-something is published
+The store serialises only the public state and durable file metadata. Timers,
+requests and attempts are owned by their phase and never cross a restart.
+A state change prepares a new phase without mutating the old one, so a failed
+store write cannot revoke a running request.
 """
 
 from __future__ import annotations
@@ -16,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
 from ..._model.enums import (
     AttemptStep,
@@ -28,15 +24,24 @@ from ..._model.types import TransferId
 from ..._util.clock import epoch_to_datetime
 from ..._util.text import on_one_line
 
+if TYPE_CHECKING:
+    from .attempts import TransferAttempt
+
 __all__ = [
     'ACTIVE',
     'FINISHED',
     'RECOVERABLE_COMPLETE',
     'TRANSITIONS',
+    'Active',
     'InvalidTransition',
+    'Phase',
+    'QueueRequest',
+    'Queued',
     'TransferActivity',
     'TransferData',
     'TransferRecord',
+    'Waiting',
+    'phase_for',
     'snapshot_of',
     'transition',
 ]
@@ -80,6 +85,58 @@ class InvalidTransition(Exception):
         self.to: TransferState = to
 
 
+@dataclass(slots=True, eq=False, kw_only=True)
+class Queued:
+    queue: QueueInfo = field(default_factory=lambda: QueueInfo(QueueLocation.LOCAL))
+
+
+@dataclass(slots=True, eq=False)
+class Waiting(Queued):
+    """Waiting for a peer, a slot, or a retry deadline."""
+
+    timer: asyncio.Task[None] | None = None
+
+
+@dataclass(slots=True, eq=False)
+class QueueRequest(Queued):
+    """One download request, retained while the peer holds our place."""
+
+    record: TransferRecord
+    cancelled: bool = False
+
+
+@dataclass(slots=True, eq=False)
+class Active:
+    """The same attempt continues across the start of streaming."""
+
+    attempt: TransferAttempt | None = None
+    step: AttemptStep | None = None
+
+
+class Connecting(Active):
+    __slots__ = ()
+
+
+class Transferring(Active):
+    __slots__ = ()
+
+
+# Paused and terminal phases need no live work. Use their enum values directly.
+Idle = Literal[S.PAUSED, S.COMPLETE, S.FAILED, S.ABORTED]
+Phase = Waiting | QueueRequest | Connecting | Transferring | Idle
+
+
+def phase_for(state: TransferState) -> Phase:
+    """Create a fresh phase for a new record or a transition."""
+    if state is S.QUEUED:
+        return Waiting()
+    if state is S.CONNECTING:
+        return Connecting()
+    if state is S.TRANSFERRING:
+        return Transferring()
+    return state
+
+
 @dataclass(slots=True, eq=False)
 class TransferData:
     """What is stored of a transfer, and its state
@@ -92,7 +149,7 @@ class TransferData:
     username: str
     remote_path: str
     created_at: float
-    state: TransferState = S.QUEUED
+    phase: Phase = field(default_factory=Waiting)
     size: int | None = None
     retry: RetryInfo = field(default_factory=lambda: RetryInfo(attempts=0))
     failure: FailureInfo | None = None
@@ -107,6 +164,17 @@ class TransferData:
     finalisation: str | None = None
     local_path: Path | None = None
 
+    @property
+    def state(self) -> TransferState:
+        phase = self.phase
+        if isinstance(phase, Queued):
+            return S.QUEUED
+        if isinstance(phase, Connecting):
+            return S.CONNECTING
+        if isinstance(phase, Transferring):
+            return S.TRANSFERRING
+        return phase
+
 
 @dataclass(slots=True, eq=False)
 class TransferActivity:
@@ -115,20 +183,19 @@ class TransferActivity:
     Only ``bytes_transferred`` is stored, with every change of the state
     """
 
-    step: AttemptStep | None = None
-    """The step of the try in progress, ``None`` while there is none"""
     speed: float = 0.0
     bytes_transferred: int = 0
     """What is known to be received. After a start it is what was stored last,
     until the storage tells what there is
     """
-    queue: QueueInfo | None = None
     generation: int = 0
     """Goes up when what was received so far is given up, or is replaced"""
     counted: bool = False
     """The storage told what was received in this run of the client"""
     version: object = None
     """Of the finished file, as the storage tells it"""
+    ignore_positions: bool = False
+    """Ignore old queue positions until a new request or explicit query."""
 
 
 @dataclass(slots=True, eq=False)
@@ -148,11 +215,24 @@ class TransferRecord:
     followed: bool = False
     """The service holds a reason to follow the user for this transfer"""
 
-    def __post_init__(self) -> None:
-        # A transfer that is created or loaded as queued waits like one that
-        # was moved there
-        if self.activity.queue is None and self.data.state is S.QUEUED:
-            self.activity.queue = QueueInfo(QueueLocation.LOCAL)
+    @property
+    def phase(self) -> Phase:
+        return self.data.phase
+
+    @property
+    def attempt(self) -> TransferAttempt | None:
+        phase = self.phase
+        return phase.attempt if isinstance(phase, Active) else None
+
+    @property
+    def step(self) -> AttemptStep | None:
+        phase = self.phase
+        return phase.step if isinstance(phase, Active) else None
+
+    @property
+    def queue(self) -> QueueInfo | None:
+        phase = self.phase
+        return phase.queue if isinstance(phase, Queued) else None
 
     def __repr__(self) -> str:
         record = self.data
@@ -243,7 +323,10 @@ def transition(
     if start_over and (previous not in FINISHED or to is not S.QUEUED):
         raise InvalidTransition(record, to, "only a transfer that is over starts over")
 
-    data.state = to
+    if to is S.TRANSFERRING:
+        data.phase = Transferring(record.attempt, record.step)
+    else:
+        data.phase = phase_for(to)
 
     if to in FINISHED:
         data.finished_at = now
@@ -258,13 +341,7 @@ def transition(
     if to is S.TRANSFERRING and data.started_at is None:
         data.started_at = now
 
-    if to is S.QUEUED:
-        activity.queue = QueueInfo(QueueLocation.LOCAL)
-    else:
-        activity.queue = None
-
     if to not in ACTIVE:
-        activity.step = None
         activity.speed = 0.0
 
     if start_over or (previous in RESTARTABLE and to is S.QUEUED):
@@ -322,11 +399,11 @@ def snapshot_of(record: TransferRecord, destination: Path | None = None) -> Tran
         destination=destination,
         incomplete_path=data.incomplete_path,
         local_path=data.local_path,
-        queue=activity.queue,
+        queue=record.queue,
         retry=data.retry,
         failure=data.failure,
         created_at=epoch_to_datetime(data.created_at),
         started_at=None if data.started_at is None else epoch_to_datetime(data.started_at),
         finished_at=None if data.finished_at is None else epoch_to_datetime(data.finished_at),
-        connecting_step=activity.step,
+        connecting_step=record.step,
     )

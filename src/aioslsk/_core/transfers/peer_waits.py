@@ -43,7 +43,7 @@ class _Peer:
 
 
 class PeerWaits:
-    """Remembers what the downloads from each user wait for. The controller
+    """Remembers what the downloads from each user wait for. The download workflow
     tells what happens and asks for the downloads that it gets back
     """
 

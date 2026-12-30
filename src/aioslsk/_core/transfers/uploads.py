@@ -1,274 +1,601 @@
-"""One try of an upload: offering a file to a user and sending it
-
-The file is opened before it is offered, and that is the file that is sent: what
-is put on its place meanwhile does not matter. Its size is the one of then and
-exactly that many bytes are sent. When the file itself changes, the try ends
-
-A user who has a part of the file from an earlier try only tells how much. There
-is no way to know that it is a part of the file as it is now
-"""
+"""Upload admission, scheduling, revalidation and peer notifications."""
 
 from __future__ import annotations
 
+import asyncio
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+import enum
 import logging
-import os
-from typing import BinaryIO, Protocol
 
-from ..._model.enums import AttemptStep, TransferFailure
-from ..._model.errors import PeerError
-from ..._model.hooks import Reject
-from ..._transport.connection import FileConnection
-from ..._transport.connector import PeerConnection
-from ..._transport.errors import ConnectionLost
-from ..._transport.requests import RequestRegistry
-from ..._transport.types import PeerKind
-from ..._util.clock import Clock
-from ..._util.tasks import run_to_completion, run_uninterruptible
+from ..._model.config import Config
+from ..._model.enums import (
+    AttemptStep,
+    QueueWait,
+    RejectReason,
+    TransferDirection,
+    TransferFailure,
+    TransferState,
+    UserStatus,
+)
+from ..._model.hooks import Reject, UploadPolicy, UploadRequest
+from ..._model.transfers import FailureInfo, RetryInfo
+from ..._util.tasks import ScopeClosedError
+from ..._util.text import on_one_line
+from ..._util.tickets import TicketGenerator
 from ...protocol import messages as m
+from ..ask import ServerSender, send_if_connected
 from ..shares.source import NotSharedError
-from .attempts import REASON_QUEUED, REASON_READ_ERROR, AttemptOutcome, TransferAttempt
+from .attempts import REASON_READ_ERROR, AttemptOutcome, OutcomeKind, TransferAttempt
+from .notices import RefusalNotices
+from .record import ACTIVE, TransferRecord
 from .requester import PeerSender
-from .retry import failure_for_reason
-from .service import TransferService
-from .upload_rules import UploadRules
+from .retry import GivingUp, decide_failure, sample_jitter
+from .service import KEEP, Keep
+from .upload_queue import UploadQueue
+from .upload_rules import SharedFiles, UploadRules
+from .sender import FileConnector
+from .workflow import FANOUT_BATCH, Workflow, WorkflowHost
 
-__all__ = ['FileConnector', 'UploadSender']
+__all__ = ['UploadAnswer', 'UploadPorts', 'Uploads']
 
 logger = logging.getLogger(__name__)
 
-OFFER: int = 1
-"""``direction`` of a ``PeerTransferRequest``: we send the file"""
-REPLY_TIMEOUT: float = 30.0
-"""Seconds that the user has to answer that the file can come"""
-CLOSE_TIMEOUT: float = 30.0
-"""Seconds that the user has to close the connection when the file is sent"""
-NOTICE_TIMEOUT: float = 5.0
-"""Seconds to tell the user that the file cannot be read, before the connection
-that carries it is closed
+MAX_QUEUED_UPLOADS: int = 1_000
+"""Files that one user can have waiting whatever the settings say, each of them
+is a row in the database
 """
+MAX_ALL_QUEUED_UPLOADS: int = 50_000
+"""The same for all users together, whoever they say they are"""
+MAX_SPEEDS: int = 50
+"""Uploads that the average speed is taken of, the last ones"""
+MAX_UINT32: int = 2**32 - 1
+
+# What a user is told when an upload fails for good
+FAILURE_REASONS: dict[TransferFailure, str] = {
+    TransferFailure.FILE_NOT_SHARED: RejectReason.FILE_NOT_SHARED,
+    TransferFailure.LOCAL_IO_ERROR: REASON_READ_ERROR,
+}
 
 
-class FileConnector(Protocol):
-    async def connect(self, username: str, kind: PeerKind) -> PeerConnection: ...
+class UploadAnswer(enum.Enum):
+    """What becomes of a request for a file of ours that is not refused"""
+
+    QUEUED = 'queued'
+    BUSY = 'busy'
+    """It is being offered or sent already, there is nothing to say"""
 
 
-class RunningAttempt(Protocol):
-    """What a try asks of the runner, see :class:`.AttemptRunner`"""
+@dataclass(frozen=True, slots=True)
+class UploadPorts:
+    """What only the uploads need of the rest of the client"""
 
-    def own(self, attempt: TransferAttempt) -> None: ...
-    def step(self, attempt: TransferAttempt, step: AttemptStep) -> None: ...
-    def transferring(self, attempt: TransferAttempt) -> None: ...
-    def moved(self, attempt: TransferAttempt, count: int) -> None: ...
-
-
-class _Source:
-    """A shared file that is being read, in threads"""
-
-    def __init__(self, file: BinaryIO, info: os.stat_result) -> None:
-        self._file: BinaryIO = file
-        self._modified: int = info.st_mtime_ns
-        self.size: int = info.st_size
-
-    async def seek(self, offset: int) -> None:
-        """
-        :raise EOFError: the file is not the one that was offered any more
-        """
-        await run_uninterruptible(None, self._read, offset, 0)
-
-    async def read(self, size: int, /) -> bytes:
-        """
-        :raise EOFError: the file is not the one that was offered any more
-        """
-        return await run_uninterruptible(None, self._read, None, size)
-
-    def _read(self, offset: int | None, size: int) -> bytes:
-        if offset is not None:
-            self._file.seek(offset)
-
-        data = self._file.read(size)
-        # After reading, so what was read is from before a change
-        info = os.fstat(self._file.fileno())
-        if (info.st_size, info.st_mtime_ns) != (self.size, self._modified):
-            raise EOFError("the file changed after it was offered")
-
-        return data
+    shares: SharedFiles
+    policy: UploadPolicy
+    connector: FileConnector
+    server: ServerSender
+    tickets: TicketGenerator
 
 
-class UploadSender:
-    """Sends files to users"""
+class Uploads(Workflow):
+    """Admit requests, allocate slots and settle upload outcomes."""
 
     def __init__(
         self,
-        service: TransferService,
+        host: WorkflowHost,
+        ports: UploadPorts,
         rules: UploadRules,
         peers: PeerSender,
-        connector: FileConnector,
-        requests: RequestRegistry,
-        clock: Clock,
+        reached: Callable[[str], None],
     ) -> None:
-        self._service: TransferService = service
-        self._rules: UploadRules = rules
-        self._peers: PeerSender = peers
-        self._connector: FileConnector = connector
-        self._requests: RequestRegistry = requests
-        self._clock: Clock = clock
+        super().__init__(host)
+        self._server = ports.server
+        self._tickets = ports.tickets
+        self._rules = rules
+        self._reached = reached
+        self.queue = UploadQueue(lambda record: rules.rank(host.service.snapshot(record)), host.clock)
+        self._refusals = RefusalNotices(peers, host.scope)
+        # A socket may already be closed while its outcome still waits on the
+        # record lock. Keep this peer's turn until that outcome is settled.
+        self._serving: dict[str, TransferAttempt] = {}
+        self._asked: set[str] = set()
+        """Who asked for a file in this session: they are there, also when the
+        server did not tell yet
+        """
+        self._uploads_held: bool = False
+        """Starting an upload went wrong here, the sweep tries again"""
+        self._unchecked: bool = False
+        """The shares changed: uploads that wait may not be allowed any more"""
+        self._checking: asyncio.Task[None] | None = None
+        self._speeds: deque[float] = deque(maxlen=MAX_SPEEDS)
 
-    async def send(self, attempt: TransferAttempt, runner: RunningAttempt) -> AttemptOutcome:
-        record = attempt.transfer
-        # It can have waited for hours since the user was allowed to have it
-        request = self._rules.judge(record.username, record.remote_path)
+    def connected(self) -> None:
+        self._fanout.clear()
+        for record in self.queue:
+            self._enqueue(record)
+
+    def disconnected(self) -> None:
+        self._fanout.clear()
+        self._asked.clear()
+        for record in self.queue:
+            self.cancel_timer(record.phase)
+
+    def status_changed(self, username: str, status: UserStatus | None, previous: UserStatus | None) -> None:
+        self.queue.invalidate()
+        back = previous in (None, UserStatus.OFFLINE) and status is not None and status is not UserStatus.OFFLINE
+        for record in self._service.unfinished(username):
+            if record.direction is TransferDirection.UPLOAD and record.state is TransferState.QUEUED:
+                self._enqueue(record, clear_delay=back)
+
+    def _created(self, record: TransferRecord) -> None:
+        self.queue.add(record)
+        self._schedule(record)
+        self.pump()
+
+    def _schedule(self, record: TransferRecord) -> None:
+        """Show the wait reason and arrange a wake-up for a delayed head."""
+        if self._host.stopped or not self._host.online or record.removed or record.state is not TransferState.QUEUED:
+            return
+
+        status = self._users.status(record.username)
+        if status is None and record.username not in self._asked:
+            return
+
+        self.cancel_timer(record.phase)
+        if status is UserStatus.OFFLINE:
+            self._waiting_for(record, QueueWait.PEER_ONLINE)
+            return
+
+        deadline = record.data.retry.next_attempt_at
+        delay = 0.0 if deadline is None else deadline.timestamp() - self._clock.time()
+        if delay > 0:
+            self._waiting_for(record, QueueWait.RETRY)
+            self._delay(record, delay)
+        else:
+            self._waiting_for(record, QueueWait.SLOT)
+
+    def pump(self) -> None:
+        self._start_uploads()
+
+    def reconcile(self) -> None:
+        if self._unchecked:
+            self._check_uploads()
+
+        held, self._uploads_held = self._uploads_held, False
+        started = self._start_uploads()
+        if started and not held:
+            logger.warning("started %d queued uploads that were not scheduled", started)
+
+    def upload_requested(self, username: str, remote_path: str) -> UploadAnswer | RejectReason:
+        """A user asks for a file of ours, for the first time or again
+
+        :return: what becomes of it, or why it is refused
+        """
+        record = self._service.find(username, remote_path, TransferDirection.UPLOAD)
+        if self._host.stopped:
+            return UploadAnswer.BUSY
+
+        self._reached(username)
+
+        if record is not None and record.state in ACTIVE:
+            # The connection may be gone without us knowing it yet
+            current = record.attempt
+            if isinstance(current, TransferAttempt):
+                current.requested_again = True
+            return UploadAnswer.BUSY
+
+        if record is not None and record.state in (TransferState.PAUSED, TransferState.ABORTED):
+            return RejectReason.CANCELLED
+
+        request = self._rules.judge(username, remote_path)
         if isinstance(request, Reject):
-            return AttemptOutcome.refused(request.reason)
+            if record is not None and record.state is TransferState.QUEUED:
+                self._fail_refused(record, request.reason)
 
-        opening = self._rules.open(record.username, record.remote_path)
-        try:
-            file = await run_to_completion(opening, discard=lambda file: file.close())
+            return request.reason
 
-        except (NotSharedError, FileNotFoundError) as exc:
-            return AttemptOutcome.failed(TransferFailure.FILE_NOT_SHARED, str(exc))
+        self._asked.add(username)
+        if record is not None and record.state is TransferState.QUEUED:
+            self._user_is_there(username)
+            return UploadAnswer.QUEUED
 
-        except OSError as exc:
-            return AttemptOutcome.failed(TransferFailure.LOCAL_IO_ERROR, str(exc))
+        if self.queue.pending(username, remote_path) is not None:
+            return UploadAnswer.QUEUED
 
-        try:
-            info = os.fstat(file.fileno())
-            source = _Source(file, info)
-            runner.own(attempt)
-            attempt.source = info
-            attempt.size = source.size
-            self._service.set_upload(record, request.local_path, source.size)
-            return await self._offer_and_send(attempt, runner, source)
-
-        finally:
-            await run_to_completion(run_uninterruptible(None, file.close))
-
-    async def _offer_and_send(
-        self, attempt: TransferAttempt, runner: RunningAttempt, source: _Source
-    ) -> AttemptOutcome:
-        record = attempt.transfer
-        refusal = await self._offer(attempt)
+        refusal = self._over_limit(username, request.size)
         if refusal is not None:
             return refusal
 
-        try:
-            runner.step(attempt, AttemptStep.AWAITING_CONNECTION)
-            connection = await self._connector.connect(record.username, PeerKind.FILE)
-            assert isinstance(connection, FileConnection)
-            # The runner closes it, however this ends
-            attempt.file_connection.set_result(connection)
-            await connection.send_ticket(attempt.ticket)
-            runner.step(attempt, AttemptStep.EXCHANGING_OFFSET)
-            offset = await connection.read_offset()
+        if record is None:
+            self._create_upload(request)
 
-        except (PeerError, ConnectionLost) as exc:
-            return AttemptOutcome.failed(TransferFailure.CONNECTION_FAILED, f"no file connection : {exc}")
+        else:
+            self._service.set_upload(record, request.local_path, request.size)
+            self.move(record, TransferState.QUEUED, retry=RetryInfo(attempts=0))
+            self._start_uploads()
 
-        if offset > attempt.size:
-            return AttemptOutcome.failed(
-                TransferFailure.REMOTE_REJECTED, f"the user has {offset} bytes of a file of {attempt.size}"
-            )
+        return UploadAnswer.QUEUED
 
-        # The user took their time, this is the last moment before the contents
-        try:
-            await source.seek(offset)
-            assert attempt.source is not None
-            if not await self._rules.check(record.username, record.remote_path, attempt.source):
-                return AttemptOutcome.failed(TransferFailure.INTERRUPTED, "the file was replaced after it was offered")
-
-        except (NotSharedError, FileNotFoundError) as exc:
-            return AttemptOutcome.failed(TransferFailure.FILE_NOT_SHARED, str(exc))
-
-        except EOFError as exc:
-            return AttemptOutcome.failed(TransferFailure.INTERRUPTED, str(exc))
-
-        except OSError as exc:
-            return AttemptOutcome.failed(TransferFailure.LOCAL_IO_ERROR, str(exc))
-
-        request = self._rules.judge(record.username, record.remote_path)
-        if isinstance(request, Reject):
-            return AttemptOutcome.refused(request.reason)
-
-        return await self._send_from(attempt, runner, connection, source, offset)
-
-    async def _offer(self, attempt: TransferAttempt) -> AttemptOutcome | None:
-        """Tell the user that the file can come, ``None`` when they want it"""
-        record = attempt.transfer
-        async with self._requests.expect(
-            m.PeerTransferReply.Request, peer=record.username, key=attempt.ticket
-        ) as expectation:
-            try:
-                await self._peers.send(
-                    record.username,
-                    m.PeerTransferRequest.Request(OFFER, attempt.ticket, record.remote_path, filesize=attempt.size),
-                )
-                reply = await expectation.wait(REPLY_TIMEOUT)
-
-            except TimeoutError:
-                return AttemptOutcome.failed(
-                    TransferFailure.CONNECTION_FAILED, f"no answer to the offer within {REPLY_TIMEOUT:g} s"
-                )
-
-            except (PeerError, ConnectionLost) as exc:
-                return AttemptOutcome.failed(TransferFailure.CONNECTION_FAILED, f"the offer was not sent : {exc}")
-
-        if reply.allowed:
-            return None
-
-        reason = reply.reason or ''
-        if reason == REASON_QUEUED:
-            # The user still wants it, and is busy with something else now
-            return AttemptOutcome.failed(
-                TransferFailure.CONNECTION_FAILED, "the user is not ready for it", remote_reason=reason
-            )
-
-        return AttemptOutcome.failed(failure_for_reason(reason), f"the user refused : {reason}", remote_reason=reason)
-
-    async def _send_from(
-        self,
-        attempt: TransferAttempt,
-        runner: RunningAttempt,
-        connection: FileConnection,
-        source: _Source,
-        offset: int,
-    ) -> AttemptOutcome:
-        runner.own(attempt)
-        self._service.set_transferred(attempt.transfer, offset)
-        runner.transferring(attempt)
-        started = self._clock.monotonic()
-        try:
-            await connection.send_from(source, attempt.size - offset, lambda count: runner.moved(attempt, count))
-            taken = self._clock.monotonic() - started
-            await connection.finish_sending(CLOSE_TIMEOUT)
-
-        except (ConnectionLost, EOFError) as exc:
-            return AttemptOutcome.failed(TransferFailure.INTERRUPTED, str(exc), progressed=attempt.moved > 0)
-
-        except OSError as exc:
-            # Before the connection is closed: a user who only sees that the
-            # file stops coming asks for it again
-            told = await self._tell_unreadable(attempt)
-            return AttemptOutcome.failed(
-                TransferFailure.LOCAL_IO_ERROR, str(exc), progressed=attempt.moved > 0, told=told
-            )
-
-        if taken > 0:
-            attempt.speed = attempt.moved / taken
-
-        return AttemptOutcome.completed()
-
-    async def _tell_unreadable(self, attempt: TransferAttempt) -> bool:
-        """Tell the user that the file cannot be read
-
-        :return: whether the message was sent
+    def _user_is_there(self, username: str) -> None:
+        """The user asks for a file that waits: there is no reason to wait for
+        a delay after a failure
         """
-        record = attempt.transfer
-        message = m.PeerTransferQueueFailed.Request(filename=record.remote_path, reason=REASON_READ_ERROR)
-        try:
-            async with self._clock.timeout(NOTICE_TIMEOUT):
-                await self._peers.send(record.username, message)
+        first = self.queue.first(username)
+        if first is not None and first.data.retry.next_attempt_at is not None:
+            self._service.set_retry(first, replace(first.data.retry, next_attempt_at=None))
+            self._schedule(first)
 
-        except (PeerError, ConnectionLost, TimeoutError) as exc:
-            logger.debug("%s : failed to notify the user : %r", record, exc)
+        self._start_uploads()
+
+    def _over_limit(self, username: str, size: int) -> RejectReason | None:
+        """Whether one more file is too much for a user"""
+        config = self._config()
+        files, waiting = self.queue.usage(username)
+        limit = config.max_queued_files_per_user
+        most = MAX_QUEUED_UPLOADS if limit is None else min(limit, MAX_QUEUED_UPLOADS)
+        if files >= most:
+            return RejectReason.TOO_MANY_FILES
+
+        if self.queue.occupied >= MAX_ALL_QUEUED_UPLOADS:
+            logger.warning("upload queue is full, refusing upload to %s", username)
+            return RejectReason.TOO_MANY_FILES
+
+        limit = config.max_queued_bytes_per_user
+        if limit is not None and waiting + size > limit:
+            return RejectReason.TOO_MANY_MEGABYTES
+
+        return None
+
+    def _create_upload(self, request: UploadRequest) -> None:
+        self.queue.reserve(request)
+        try:
+            result = self._service.begin_upload(
+                request.username, request.remote_path, request.local_path, request.size, created=self._created
+            )
+        except ScopeClosedError:
+            self.queue.release(request)
+            return
+        except BaseException:
+            self.queue.release(request)
+            raise
+
+        self._host.track(result)
+
+        def finished(done: asyncio.Future[TransferRecord]) -> None:
+            self.queue.release(request)
+            if done.cancelled():
+                return
+
+            error = done.exception()
+            if error is not None and not isinstance(error, ScopeClosedError):
+                path = on_one_line(request.remote_path)
+                logger.error("failed to queue upload of %s to %s", path, request.username, exc_info=error)
+                self._refusals.tell(request.username, request.remote_path, RejectReason.CANCELLED)
+
+        result.add_done_callback(finished)
+
+    def place_of_upload(self, username: str, remote_path: str) -> int | None:
+        """The place in our queue of a file that a user waits for, 1 is next.
+        ``None`` when it does not wait
+        """
+        record = self._service.find(username, remote_path, TransferDirection.UPLOAD)
+        return None if record is None else self.queue.place(record)
+
+    # The uploads that wait
+
+    def sync(self, record: TransferRecord) -> None:
+        """Keep the queue of the uploads in line with the state of one"""
+        if record.direction is not TransferDirection.UPLOAD:
+            return
+
+        if record.state is TransferState.QUEUED:
+            self.queue.add(record)
+
+        elif record.state in ACTIVE:
+            self.queue.take(record)
+
+        else:
+            self.queue.forget(record)
+
+    def _can_upload(self, record: TransferRecord) -> bool:
+        """Whether an upload whose turn it is can start. A user gets one file
+        at a time, and waits as a whole after a failure: it is the user who
+        could not be reached
+        """
+        if record.username in self._serving or self.attempts.is_uploading(record.username):
             return False
 
-        return True
+        deadline = record.data.retry.next_attempt_at
+        if deadline is not None and deadline.timestamp() > self._clock.time():
+            return False
+
+        status = self._users.status(record.username)
+        return status is not UserStatus.OFFLINE and (status is not None or record.username in self._asked)
+
+    def _start_uploads(self) -> int:
+        """Give the free slots to the uploads whose turn it is
+
+        :return: how many were started
+        """
+        started = 0
+        while (
+            self._host.online
+            and not self._host.stopped
+            and not self._uploads_held
+            and self.attempts.uploads < self._config().upload_slots
+        ):
+            record = self.queue.select(self._can_upload)
+            if record is None:
+                break
+
+            if not self._start_upload(record):
+                # Not again at once: it would go wrong again
+                self._uploads_held = True
+                break
+
+            started += 1
+
+        return started
+
+    def _start_upload(self, record: TransferRecord) -> bool:
+        """Take a slot for an upload and start it, in one step like an offer
+        that is taken
+        """
+        attempt = self.attempts.reserve(record, self._tickets.next(), record.data.size or 0)
+        if attempt is None:
+            return False
+
+        self._serving[record.username] = attempt
+        if self._launch(attempt) is None:
+            return True
+
+        del self._serving[record.username]
+        return False
+
+    def _fail_refused(self, record: TransferRecord, reason: RejectReason, *, shared: bool = True) -> None:
+        """An upload is not allowed any more
+
+        :param shared: ``False`` when the disk says that the file is not
+        """
+        failure = (
+            TransferFailure.BLOCKED
+            if shared and self._rules.has_access(record.username, record.remote_path)
+            else TransferFailure.FILE_NOT_SHARED
+        )
+        # The user is told that the file is not shared, the application is not
+        message = f"refused : {reason.value}"
+        if failure is TransferFailure.BLOCKED and self._rules.is_blocked(record.username):
+            message = "the user is blocked"
+
+        self.move(record, TransferState.FAILED, FailureInfo(failure, None, message))
+
+    def cancelled(self, record: TransferRecord) -> None:
+        self._tell_refused(record, RejectReason.CANCELLED)
+
+    def _tell_refused(self, record: TransferRecord, reason: RejectReason | str) -> None:
+        if self._host.online and self._users.status(record.username) is not UserStatus.OFFLINE:
+            self._refusals.tell(record.username, record.remote_path, reason)
+
+    def shares_changed(self) -> None:
+        """What is shared or who may see it can be different: the next sweep
+        looks at the uploads. An upload that starts looks itself
+        """
+        self._rules_changed()
+
+    def config_changed(self, old: Config, new: Config) -> None:
+        self.queue.invalidate()
+        if old.users != new.users or old.shares != new.shares:
+            self._check_uploads()
+
+        if old.transfers.upload_slots != new.transfers.upload_slots:
+            self._start_uploads()
+
+    def _rules_changed(self) -> None:
+        """What the checks that are running find is about the rules of before.
+        That is noted at once and not by the sweep, which can be late
+        """
+        self._unchecked = True
+        for record in self.attempts.transfers():
+            attempt = self.attempts.get(record)
+            if attempt is not None:
+                attempt.unchecked = True
+
+    def _check_uploads(self) -> None:
+        self._rules_changed()
+        if self._host.stopped or (self._checking is not None and not self._checking.done()):
+            return
+
+        try:
+            self._checking = self._scope.spawn(self._check_waiting(), name='transfers/check-uploads')
+
+        except ScopeClosedError:
+            pass
+
+    async def _check_waiting(self) -> None:
+        """Refuse the uploads that are not allowed any more, also the ones that
+        are being sent
+        """
+        while self._unchecked:
+            self._unchecked = False
+            for record in tuple(self.attempts.transfers()):
+                if record.direction is TransferDirection.UPLOAD:
+                    await self._check_running(record)
+                    self._check_file(record)
+
+            for number, record in enumerate(self.queue, start=1):
+                if number % FANOUT_BATCH == 0:
+                    await self._clock.sleep(0)
+
+                if self._host.stopped:
+                    return
+
+                if record.removed or record.state is not TransferState.QUEUED:
+                    continue
+
+                request = self._rules.judge(record.username, record.remote_path)
+                if isinstance(request, Reject):
+                    self._fail_refused(record, request.reason)
+                    self._tell_refused(record, request.reason)
+
+    async def _check_running(self, record: TransferRecord) -> None:
+        async with self._service.lock(record):
+            if self._host.stopped or record.removed or record.state not in ACTIVE:
+                return
+
+            request = self._rules.judge(record.username, record.remote_path)
+            if isinstance(request, Reject):
+                await self._refuse_running(record, request.reason)
+
+    def _check_file(self, record: TransferRecord) -> None:
+        """Look on the disk whether the file of an upload may still be sent"""
+        attempt = self.attempts.get(record)
+        if attempt is None or attempt.source is None:
+            # It looks itself before it sends anything
+            return
+
+        attempt.unchecked = True
+        if attempt.checking:
+            return
+
+        try:
+            # By itself, a disk that does not answer holds up no other
+            self._scope.spawn(self._check_attempt(attempt), name=f'transfers/check-file/{record.id}')
+            attempt.checking = True
+
+        except ScopeClosedError:
+            pass
+
+    async def _check_attempt(self, attempt: TransferAttempt) -> None:
+        """End an upload when its file cannot be opened with the rules of now:
+        only the disk tells where a link leads to
+
+        What is found for rules that changed meanwhile says nothing, then it is
+        looked at again
+        """
+        record = attempt.transfer
+        assert attempt.source is not None
+        try:
+            while attempt.unchecked and attempt.outcome is None:
+                attempt.unchecked = False
+                shared = same = True
+                try:
+                    same = await self._rules.check(record.username, record.remote_path, attempt.source)
+
+                except (NotSharedError, FileNotFoundError):
+                    shared = False
+
+                except OSError as exc:
+                    logger.warning("%s : failed to verify the file", record, exc_info=exc)
+
+                if shared and same:
+                    continue
+
+                async with self._service.lock(record):
+                    if not self._counts_for(attempt):
+                        continue
+
+                    if shared:
+                        # Another file is there. This one may not be shared any
+                        # more, and the next try sends the other one
+                        logger.info("%s : file was replaced, interrupting transfer", record)
+                        self.attempts.drop_connection(record)
+
+                    else:
+                        await self._refuse_running(record, RejectReason.FILE_NOT_SHARED, shared=False)
+
+        finally:
+            attempt.checking = False
+
+    def _counts_for(self, attempt: TransferAttempt) -> bool:
+        """Whether what a check found still says something: the attempt is the
+        one that runs, and the rules did not change since
+        """
+        record = attempt.transfer
+        return (
+            not attempt.unchecked
+            and not self._host.stopped
+            and not record.removed
+            and record.state in ACTIVE
+            and attempt.outcome is None
+            and self.attempts.get(record) is attempt
+        )
+
+    async def _refuse_running(self, record: TransferRecord, reason: RejectReason, *, shared: bool = True) -> None:
+        self._fail_refused(record, reason, shared=shared)
+        self._tell_refused(record, reason)
+        self.attempts.drop_connection(record)
+        await self.attempts.stop(record)
+
+    def average_speed(self) -> float:
+        if self._speeds:
+            return sum(self._speeds) / len(self._speeds)
+
+        # Nothing was sent since the start: the server knows of the past
+        username = self._users.username
+        stats = None if username is None else self._users.describe(username).stats
+        return 0.0 if stats is None else float(stats.avg_speed)
+
+    def _report_speed(self, speed: float) -> None:
+        """The server keeps the average that others see of us"""
+        if speed <= 0:
+            return  # nothing had to be sent, the user had it all
+
+        self._speeds.append(speed)
+        send_if_connected(self._server, m.SendUploadSpeed.Request(min(int(speed), MAX_UINT32)), what="upload speed")
+
+    def move(
+        self,
+        record: TransferRecord,
+        to: TransferState,
+        failure: FailureInfo | None = None,
+        *,
+        step: AttemptStep | Keep | None = KEEP,
+        attempt: TransferAttempt | None = None,
+        retry: RetryInfo | Keep = KEEP,
+        start_over: bool = False,
+    ) -> None:
+        old = record.phase
+        previous = self._service.move(
+            record, to, failure, step=step, attempt=attempt, retry=retry, start_over=start_over, publish=False
+        )
+        self.cancel_timer(old)
+        self.sync(record)
+        try:
+            if to is TransferState.QUEUED:
+                self._schedule(record)
+        finally:
+            self._host.publish(record, previous)
+
+    def released(self, attempt: TransferAttempt) -> None:
+        username = attempt.transfer.username
+        if self._serving.get(username) is attempt:
+            del self._serving[username]
+        self.pump()
+
+    def apply_result(self, attempt: TransferAttempt, outcome: AttemptOutcome) -> None:
+        record = attempt.transfer
+        if outcome.refusal is not None:
+            self._fail_refused(record, outcome.refusal)
+            self._tell_refused(record, outcome.refusal)
+        elif outcome.kind is OutcomeKind.COMPLETED:
+            self.move(record, TransferState.COMPLETE, retry=RetryInfo(attempts=0))
+            self._report_speed(attempt.speed)
+        elif outcome.kind is OutcomeKind.FAILED and outcome.failure is not None:
+            decision = decide_failure(
+                self._retry(), record.data.retry, outcome.failure, outcome.message,
+                remote_reason=outcome.remote_reason,
+                progressed=outcome.progressed,
+                now=self._clock.time(),
+                jitter=sample_jitter(self._rng),
+            )
+            if isinstance(decision, GivingUp):
+                self.move(record, TransferState.FAILED, decision.failure, retry=decision.retry)
+                reason = FAILURE_REASONS.get(outcome.failure)
+                if reason is not None and not outcome.told and outcome.remote_reason is None:
+                    self._tell_refused(record, reason)
+            else:
+                retry = decision.retry
+                if attempt.requested_again:
+                    retry = replace(retry, next_attempt_at=None)
+                self.move(record, TransferState.QUEUED, retry=retry)

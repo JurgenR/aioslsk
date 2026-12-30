@@ -86,7 +86,7 @@ class World:
             scope,
             clock,
         )
-        self.finisher = self.controller.finisher
+        self.finisher = self.controller.downloads.finisher
         self.ended: list[tuple[TransferRecord, AttemptOutcome]] = self.controller.ended
         self.registry = self.controller.attempts
         self.peer = FakePeerConnection()
@@ -102,8 +102,8 @@ class World:
         """
         self.ended.clear()
         async with socket_pair() as (ours, theirs):
-            self.controller.peer_offered(record, TICKET, len(data) if size is None else size, self.peer)  # type: ignore[arg-type]
-            await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            self.controller.downloads.peer_offered(record, TICKET, len(data) if size is None else size, self.peer)  # type: ignore[arg-type]
+            await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
             connection = FileConnection(
                 ours.reader, ours.writer, username='alice', limits=self.limits, clock=self.clock
             )
@@ -207,8 +207,8 @@ class TestSkipExisting:
         """The peer offers the file and nobody opens a connection for it"""
         w.config = replace(w.config, skip_existing=True)
         w.ended.clear()
-        w.controller.peer_offered(record, TICKET, size, w.peer)  # type: ignore[arg-type]
-        await eventually(lambda: w.ended or record.activity.step is AttemptStep.AWAITING_CONNECTION)
+        w.controller.downloads.peer_offered(record, TICKET, size, w.peer)  # type: ignore[arg-type]
+        await eventually(lambda: w.ended or record.step is AttemptStep.AWAITING_CONNECTION)
         if not w.ended:
             await w.controller.pause(record)
             return AttemptOutcome.cancelled()
@@ -277,7 +277,7 @@ class TestSkipExisting:
         record = await w.service.add_download('alice', FILE)
 
         async with w.service.lock(record):
-            w.controller.peer_offered(record, TICKET, len(DATA), w.peer)  # type: ignore[arg-type]
+            w.controller.downloads.peer_offered(record, TICKET, len(DATA), w.peer)  # type: ignore[arg-type]
             await let_the_loop_run()  # the attempt waits for the lock
             await w.controller._abort_locked(record)
 
@@ -452,8 +452,8 @@ class TestFaults:
     async def test_a_partial_file_that_was_deleted_during_the_download(self, w: World):
         record = await w.service.add_download('alice', FILE)
         async with socket_pair() as (ours, theirs):
-            w.controller.peer_offered(record, TICKET, len(DATA), w.peer)  # type: ignore[arg-type]
-            await eventually(lambda: record.activity.step is AttemptStep.AWAITING_CONNECTION)
+            w.controller.downloads.peer_offered(record, TICKET, len(DATA), w.peer)  # type: ignore[arg-type]
+            await eventually(lambda: record.step is AttemptStep.AWAITING_CONNECTION)
             connection = FileConnection(ours.reader, ours.writer, username='alice', limits=w.limits, clock=w.clock)
             w.registry.accept_file_connection(IncomingPeer('alice', PeerKind.FILE, connection, 0, indirect=False))
             uploader = Uploader(theirs)

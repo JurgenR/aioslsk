@@ -64,7 +64,7 @@ class Two:
         assert self.first.data.finalisation is not None
 
     def do(self, operation: str) -> None:
-        self.machine.run(getattr(self.machine.controller, operation)(self.first))
+        self.machine.run(self.machine.command(operation)(self.first))
         self.machine.run(self.machine._settle())
 
     def files(self) -> dict[str, bytes]:
@@ -204,7 +204,7 @@ class During:
 def test_the_first_is_thrown_away_after_the_search(two: Two, operation: str, monkeypatch: pytest.MonkeyPatch):
     """The file that was found is gone when the second would complete with it"""
     two.cut_short()
-    during = During(two, monkeypatch, '_find_existing', lambda: getattr(two.machine.controller, operation)(two.first))
+    during = During(two, monkeypatch, '_find_existing', lambda: two.machine.command(operation)(two.first))
 
     two.offer(two.second)
     two.machine.run(two.machine._settle())
@@ -244,7 +244,7 @@ def test_the_first_comes_and_goes_during_the_search(two: Two, operation: str, mo
         await begin()
         found = await original(fn, *args)
         seen.append(found)
-        await getattr(machine.controller, operation)(first)
+        await machine.command(operation)(first)
         assert told() == []
         machine.controller.ended = ended
         machine.tickets = ticket
@@ -277,7 +277,7 @@ def test_the_first_is_thrown_away_before_the_second_completes(
     kept = two.downloads / 'track (4).flac'
     kept.write_bytes(CONTENT[SECOND])
     two.machine.finished[kept] = CONTENT[SECOND]
-    during = During(two, monkeypatch, '_is_there', lambda: getattr(two.machine.controller, operation)(two.first))
+    during = During(two, monkeypatch, '_is_there', lambda: two.machine.command(operation)(two.first))
 
     two.offer(two.second)
     two.machine.run(two.machine._settle())

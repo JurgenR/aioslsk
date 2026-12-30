@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from aioslsk._core.transfers.record import phase_for
 from aioslsk._core.transfers.record import InvalidTransition, TransferData, TransferRecord
 from aioslsk._core.transfers.service import StaleTransferError, TransferService, from_stored, to_stored
 from aioslsk._model.enums import TransferDirection, TransferFailure, TransferState
@@ -502,7 +503,7 @@ class TestRemove:
         self, harness: Harness, store: TransferStore, state: TransferState
     ) -> None:
         record = await harness.service.add_download('alice', FILE)
-        record.data.state = state
+        record.data.phase = phase_for(state)
 
         harness.service.remove(record)
 
@@ -609,7 +610,7 @@ class TestLoad:
         loaded = again.service.get(record.id)
         assert loaded is not None
         assert loaded.state is S.QUEUED
-        assert loaded.activity.queue is not None
+        assert loaded.queue is not None
         await store.flush()
         assert (await stored_rows(store))[record.id].state is S.QUEUED
 
@@ -618,7 +619,7 @@ class TestLoad:
         self, harness: Harness, store: TransferStore, clock: ManualClock, scope: TaskScope, state: TransferState
     ) -> None:
         record = await harness.service.add_download('alice', FILE)
-        record.data.state = state
+        record.data.phase = phase_for(state)
         harness.service.save(record)
         await store.flush()
 
@@ -653,6 +654,8 @@ def stored_data(**changes: Any) -> TransferData:
         'remote_path': FILE,
         'created_at': 1000.0,
     }
+    if "state" in changes:
+        changes["phase"] = phase_for(changes.pop("state"))
     fields.update(changes)
     return TransferData(**fields)
 

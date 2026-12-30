@@ -6,7 +6,7 @@ import pytest
 import pytest_asyncio
 
 from aioslsk._core.transfers.record import TransferRecord
-from aioslsk._core.transfers.requester import QueueRequester
+from aioslsk._core.transfers.requester import QueueRequest, QueueRequester
 from aioslsk._core.transfers.service import TransferService
 from aioslsk._model.errors import PeerError
 from aioslsk._transport.requests import RequestRegistry
@@ -24,15 +24,22 @@ class Rig:
         self.service = TransferService(MemoryStore(), lambda event: None, clock, scope, FakeUsers())  # type: ignore[arg-type]
         self.requester = QueueRequester(self.peers, RequestRegistry(clock, strict=True), scope, **limits)
         self.done: Done = []
+        self.requests: dict[int, QueueRequest] = {}
 
     async def record(self, filename: str) -> TransferRecord:
         return await self.service.add_download('alice', filename)
 
-    def told(self, record: TransferRecord, token: int, error: Exception | None) -> None:
-        self.done.append((record.id, token, error))
-
     def submit(self, record: TransferRecord, token: int) -> None:
-        self.requester.submit(record, token, self.told)
+        request = self.requests[token] = QueueRequest(record)
+
+        def told(actual: QueueRequest, error: Exception | None) -> None:
+            assert actual is request
+            self.done.append((actual.record.id, token, error))
+
+        self.requester.submit(request, told)
+
+    def cancel(self, token: int) -> None:
+        self.requester.cancel(self.requests[token])
 
 
 @pytest_asyncio.fixture
@@ -67,7 +74,7 @@ class TestSending:
         rig.submit(record, 1)
         await let_the_loop_run()
 
-        rig.requester.cancel(1)
+        rig.cancel(1)
         rig.peers.hold.set()
         await let_the_loop_run()
 
@@ -75,7 +82,7 @@ class TestSending:
         assert len(rig.requester) == 0
 
     async def test_cancelling_what_is_not_there_is_nothing(self, rig: Rig):
-        rig.requester.cancel(42)
+        rig.requester.cancel(QueueRequest(await rig.record('never-sent')))
 
         assert len(rig.requester) == 0
 
@@ -107,7 +114,7 @@ class TestTheLimit:
         limited.submit(second, 2)
         await let_the_loop_run()
 
-        limited.requester.cancel(2)
+        limited.cancel(2)
         limited.peers.hold.set()
         await let_the_loop_run()
 
@@ -121,7 +128,7 @@ class TestTheLimit:
         limited.submit(second, 2)
         await let_the_loop_run()
 
-        limited.requester.cancel(1)
+        limited.cancel(1)
         limited.peers.hold.set()
         await let_the_loop_run()
 
@@ -169,7 +176,7 @@ class TestCancellationThatTakesTime:
         rig.submit(second, 2)
         await let_the_loop_run()
 
-        rig.requester.cancel(1)
+        rig.cancel(1)
         await stopping.wait()
         await let_the_loop_run()
         assert most == 1
@@ -191,7 +198,7 @@ class TestCancellationThatTakesTime:
         rig.submit(record, 1)
         await let_the_loop_run()
 
-        rig.requester.cancel(1)
+        rig.cancel(1)
         rig.peers.hold.set()
         await let_the_loop_run()
 

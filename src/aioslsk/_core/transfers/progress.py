@@ -85,7 +85,7 @@ class ProgressReporter:
         self._seen.clear()
 
     def moved(self, record: TransferRecord) -> None:
-        """The controller changed the state of a transfer: one that receives
+        """The workflow changed the state of a transfer: one that receives
         is measured from now on, any other is not
         """
         if not self._enabled:

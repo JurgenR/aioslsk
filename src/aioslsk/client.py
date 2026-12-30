@@ -41,7 +41,7 @@ from ._core.shares.component import SharedDirectories
 from ._core.shares.metadata import mutagen_extractor
 from ._core.shares.replies import UploadLoad
 from ._core.transfers.component import Transfers
-from ._core.transfers.controller import UploadPorts
+from ._core.transfers.uploads import UploadPorts
 from ._core.transfers.progress import merge_progress
 from ._core.transfers.upload_rules import DefaultUploadPolicy
 from ._core.storage.filesystem import FileSystemDownloadStorage
@@ -431,14 +431,14 @@ class _ClientRun:
             storage,
             self._destination_policy,
         )
-        self.users.set_status_listener(transfers.controller.user_status_changed)
-        self.connector.set_acceptor(PeerKind.FILE, transfers.controller.attempts.accept_file_connection)
-        transfers.controller.set_finished_listener(self.shares.file_added)
+        self.users.set_status_listener(transfers.runtime.user_status_changed)
+        self.connector.set_acceptor(PeerKind.FILE, transfers.runtime.attempts.accept_file_connection)
+        transfers.runtime.downloads.set_finished_listener(self.shares.file_added)
         transfers.register_handlers(self.router)
-        self.session.participants.append(transfers.controller)
-        self.shares.set_change_listener(transfers.controller.shares_changed)
+        self.session.participants.append(transfers.runtime)
+        self.shares.set_change_listener(transfers.runtime.uploads.shares_changed)
         # After the shares: the uploads that wait are checked against them
-        self._holder.set_hooks([*self._hooks, transfers.controller])
+        self._holder.set_hooks([*self._hooks, transfers.runtime.uploads])
 
         self.transfers = transfers
         self.opened_transfers = (transfers, self.database.store_id)
@@ -446,7 +446,7 @@ class _ClientRun:
 
     def _transfer_stats(self) -> TransferStats:
         if self.transfers is not None:
-            return self.transfers.controller.stats()
+            return self.transfers.runtime.stats()
 
         slots = self._holder.effective().transfers.upload_slots
         return TransferStats(0.0, 0.0, 0.0, slots, slots, 0)

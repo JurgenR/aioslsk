@@ -1,6 +1,6 @@
 """What a queued download does next, as a function of what is known
 
-The controller collects the facts and asks, the answer is one thing to do.
+The download workflow collects the facts and asks, the answer is one thing to do.
 Nothing here reads a clock, a status or a setting itself
 """
 

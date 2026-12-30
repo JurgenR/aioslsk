@@ -27,18 +27,21 @@ from .readers import CHUNK_SIZE, DownloadReader, StoredData
 __all__ = ['Transfer']
 
 
-class TransferOperations(Protocol):
-    """What a handle asks of the controller of the transfers: each call
-    is an operation that belongs to the client until it is done
-    """
-
-    async def pause(self, record: TransferRecord) -> None: ...
+class DownloadOperations(Protocol):
     async def resume(self, record: TransferRecord) -> None: ...
     async def restart(self, record: TransferRecord) -> None: ...
+    async def request_place_in_queue(self, record: TransferRecord) -> int: ...
+
+
+class TransferOperations(Protocol):
+    """The shared handle operations and the download-specific commands."""
+
+    @property
+    def downloads(self) -> DownloadOperations: ...
+    async def pause(self, record: TransferRecord) -> None: ...
     async def abort(self, record: TransferRecord) -> None: ...
     async def remove(self, record: TransferRecord) -> None: ...
     async def wait(self, record: TransferRecord) -> TransferSnapshot: ...
-    async def request_place_in_queue(self, record: TransferRecord) -> int: ...
     def stats(self) -> TransferStats: ...
 
 
@@ -50,7 +53,7 @@ class TransferComponent(Protocol):
     @property
     def service(self) -> TransferService: ...
     @property
-    def controller(self) -> TransferOperations: ...
+    def runtime(self) -> TransferOperations: ...
 
     async def download(
         self,
@@ -169,7 +172,7 @@ class Transfer:
         :raise TransferRemovedError: the transfer was removed
         """
         transfers = self._transfers(running=True)
-        await self._do(transfers, transfers.controller.pause)
+        await self._do(transfers, transfers.runtime.pause)
 
     async def resume(self) -> None:
         """Queue a paused or failed download again, from what was received
@@ -184,7 +187,7 @@ class Transfer:
         :raise TransferRemovedError: the transfer was removed
         """
         transfers = self._transfers(running=True)
-        await self._do(transfers, transfers.controller.resume)
+        await self._do(transfers, transfers.runtime.downloads.resume)
 
     async def restart(self) -> None:
         """Download the file again from its start
@@ -201,7 +204,7 @@ class Transfer:
         :raise TransferRemovedError: the transfer was removed
         """
         transfers = self._transfers(running=True)
-        await self._do(transfers, transfers.controller.restart)
+        await self._do(transfers, transfers.runtime.downloads.restart)
 
     async def set_destination(self, *, directory: StrPath | None = None, filename: str | None = None) -> None:
         """Change where the file goes, at any moment before the download is
@@ -241,7 +244,7 @@ class Transfer:
         :raise TransferRemovedError: the transfer was removed
         """
         transfers = self._transfers(running=True)
-        await self._do(transfers, transfers.controller.abort)
+        await self._do(transfers, transfers.runtime.abort)
 
     async def remove(self) -> None:
         """Forget the transfer, after aborting it when it is not over. A file
@@ -260,7 +263,7 @@ class Transfer:
         except TransferRemovedError:
             return  # it is gone, which is what was asked
 
-        await self._do(transfers, transfers.controller.remove, record)
+        await self._do(transfers, transfers.runtime.remove, record)
 
     async def wait(self, *, raise_on_failure: bool = False) -> TransferSnapshot:
         """Wait until the transfer is ``COMPLETE``, ``FAILED`` or ``ABORTED``
@@ -279,7 +282,7 @@ class Transfer:
         transfers = self._transfers(running=True)
         record = self._find(transfers)
         try:
-            snapshot = await transfers.controller.wait(record)
+            snapshot = await transfers.runtime.wait(record)
 
         except StaleTransferError:
             raise TransferRemovedError(self._id) from None
@@ -358,7 +361,7 @@ class Transfer:
         transfers = self._transfers(running=True)
         record = self._find(transfers)
         try:
-            return await transfers.controller.request_place_in_queue(record)
+            return await transfers.runtime.downloads.request_place_in_queue(record)
 
         except InvalidTransition as exc:
             raise InvalidTransferOperation(self._id, str(exc)) from exc

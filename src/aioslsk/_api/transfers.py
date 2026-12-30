@@ -305,7 +305,7 @@ class Transfers:
         :raise ClientStoppedError: the client is stopped
         """
         transfers, _ = self._current()
-        return transfers.controller.stats()
+        return transfers.runtime.stats()
 
     async def clear(self, states: Collection[TransferState] = (TransferState.COMPLETE,)) -> None:
         """Remove the transfers in ``states``, files that were completed stay
@@ -315,7 +315,7 @@ class Transfers:
         transfers, _ = self._current()
         for record in tuple(transfers.service):
             if record.state in states:
-                await transfers.controller.remove(record)
+                await transfers.runtime.remove(record)
 
 
 def _check_shares(shares: RemoteShares, username: str) -> None:

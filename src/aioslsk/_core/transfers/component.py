@@ -25,8 +25,9 @@ from ..._util.clock import Clock
 from ..._util.config_view import ConfigView
 from ..._util.tasks import TaskScope, run_to_completion, run_uninterruptible
 from ..._util.turns import Turns
-from .controller import TransferController, UploadPorts
-from .controller import TransferUsers as ControllerUsers
+from .runtime import TransferRuntime
+from .uploads import UploadPorts
+from .workflow import TransferUsers as WorkflowUsers
 from .destination import DestinationPlanner, PlannedDestination
 from .handlers import TransferHandlers
 from .progress import ProgressReporter
@@ -41,15 +42,15 @@ QUEUE_BATCH: int = 200
 """Files of a folder that are stored together"""
 
 
-class TransferUsers(Follower, ControllerUsers, Protocol):
+class TransferUsers(Follower, WorkflowUsers, Protocol):
     """What the transfers need of the users: their status and following them"""
 
 
 class Transfers:
     """The downloads, from the request to the finished file, and the uploads
 
-    It builds the parts and hands the operations that the handles of the API
-    are made of to the controller, which decides what happens to a transfer
+    Shared storage, readers and progress reporting serve both workflows.
+    The runtime coordinates startup, shutdown and application commands.
 
     :param config: the transfer settings, read when they are used
     :param storage: where the bytes go
@@ -79,13 +80,13 @@ class Transfers:
         self.progress: ProgressReporter = ProgressReporter(
             self.service, publish, config.select(lambda c: c.progress_interval), scope, clock
         )
-        self.controller: TransferController = TransferController(
+        self.runtime: TransferRuntime = TransferRuntime(
             self.service, storage, self.planner, config, users, peers, requests, uploads, self.progress, scope, clock
         )
         self._folders: Turns[str] = Turns()
         """The folder downloads of a user are queued one after the other"""
-        self.readers: Readers = Readers(self.service, storage, self.controller, clock, self.controller.is_removing)
-        self.handlers: TransferHandlers = TransferHandlers(self.service, self.controller)
+        self.readers: Readers = Readers(self.service, storage, self.runtime, clock, self.runtime.is_removing)
+        self.handlers: TransferHandlers = TransferHandlers(self.service, self.runtime.downloads, self.runtime.uploads)
 
     def _destination(self, record: TransferRecord) -> Path | None:
         return self.planner.target_of(record)
@@ -100,20 +101,20 @@ class Transfers:
         before anything is scheduled
         """
         await self.service.load(keeps_partial=getattr(self.storage, 'persistent', False))
-        await self.controller.start()
+        await self.runtime.start()
 
     async def stop(self) -> None:
         """Stop the tries that run and queue their transfers again, with what
         was received kept, and tell whoever waits that the client is going
         """
         self.readers.stop()
-        await self.controller.stop()
+        await self.runtime.stop()
 
     # Downloading
 
     def open_reader(self, record: TransferRecord) -> DownloadData:
         """Read the data of a download, also while it is received"""
-        self.controller.require_running()
+        self.runtime.require_running()
         return DownloadData(self.readers, record)
 
     async def download(
@@ -133,10 +134,10 @@ class Transfers:
         :raise UnsafeDownloadPathError: ``directory`` or the policy lead out of
             the download directory
         """
-        self.controller.require_running()
+        self.runtime.require_running()
         self._require_destination(directory)
         plan = self.planner.plan(username, remote_path, directory=directory, filename=filename)
-        return await self.controller.download(
+        return await self.runtime.downloads.download(
             username,
             remote_path,
             directory_override=plan.directory_override,
@@ -150,7 +151,7 @@ class Transfers:
 
         :return: the directory as it is stored with a transfer
         """
-        self.controller.require_running()
+        self.runtime.require_running()
         self._require_destination(directory)
         return None if directory is None else self.planner.override(directory)
 
@@ -210,7 +211,7 @@ class Transfers:
     ) -> None:
         outcomes = await asyncio.gather(
             *(
-                self.controller.download(
+                self.runtime.downloads.download(
                     username, path, directory_override=plan.directory_override, layout_dir=plan.layout_dir
                 )
                 for path, plan in zip(remote_paths, plans, strict=True)
@@ -234,13 +235,13 @@ class Transfers:
             directory
         :raise InvalidTransition: the download is complete, or it is an upload
         """
-        self.controller.require_running()
+        self.runtime.require_running()
         override = None
         if directory is not None:
             self._require_destination(directory)
             override = self.planner.override(directory)
 
-        await self.controller.set_destination(record, override, filename)
+        await self.runtime.downloads.set_destination(record, override, filename)
 
     def _require_destination(self, directory: StrPath | None) -> None:
         if not getattr(self.storage, 'needs_target', True):

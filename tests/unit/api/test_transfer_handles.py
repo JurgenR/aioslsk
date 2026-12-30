@@ -414,7 +414,7 @@ class TestHandle:
         assert destination is not None and destination.parts[-2:] == ('albums', 'x.flac')
 
     async def test_an_upload_does_neither(self, rig: Rig):
-        record = await rig.transfers.service.add_upload('alice', FILE, Path('/shared/track.flac'), 10)
+        record = await rig.transfers.service.begin_upload('alice', FILE, Path('/shared/track.flac'), 10)
         upload = rig.api.get(record.id)
         assert upload is not None
 
@@ -519,14 +519,14 @@ class TestReading:
         service = rig.transfers.service
         record = service.get(transfer.id)
         assert record is not None
-        rig.transfers.controller._move(record, S.CONNECTING)
+        rig.transfers.runtime.workflow(record).move(record, S.CONNECTING)
         service.set_size(record, len(data))
         writer = await rig.storage.open_partial(service.snapshot(record), len(data), resume=False)
         await writer.write(data)
         await writer.close()
         service.set_partial(record, writer.incomplete_path, len(data), len(data))
-        rig.transfers.controller._move(record, S.TRANSFERRING)
-        rig.transfers.controller._move(record, S.PAUSED)
+        rig.transfers.runtime.workflow(record).move(record, S.TRANSFERRING)
+        rig.transfers.runtime.workflow(record).move(record, S.PAUSED)
 
     async def test_a_reader(self, rig: Rig):
         transfer = await rig.api.download('alice', FILE)
@@ -585,7 +585,7 @@ class TestReading:
             other.open_reader()
 
     async def test_an_upload_is_not_read(self, rig: Rig):
-        record = await rig.transfers.service.add_upload('alice', FILE, rig.root / 'x', 1)
+        record = await rig.transfers.service.begin_upload('alice', FILE, rig.root / 'x', 1)
         upload = rig.api.get(record.id)
         assert upload is not None
 

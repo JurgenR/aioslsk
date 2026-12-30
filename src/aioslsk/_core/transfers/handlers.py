@@ -1,7 +1,7 @@
 """What peers tell us about transfers
 
 They are about our downloads, or they ask for files of ours. The handlers pass
-them on to the controller, they never wait: an attempt, which waits for the
+them to the matching workflow without waiting. An attempt, which waits for the
 peer, is a task of its own
 """
 
@@ -16,7 +16,8 @@ from ..._util.text import on_one_line
 from ...protocol import messages as m
 from ..ask import send_if_connected
 from .attempts import REASON_CANCELLED, REASON_QUEUED
-from .controller import TransferController, UploadAnswer
+from .downloads import Downloads
+from .uploads import UploadAnswer, Uploads
 from .record import TransferRecord
 from .service import TransferService
 
@@ -31,9 +32,10 @@ REQUEST_TO_UPLOAD: int = 1
 class TransferHandlers:
     """The owner of the messages of transfers"""
 
-    def __init__(self, service: TransferService, controller: TransferController) -> None:
+    def __init__(self, service: TransferService, downloads: Downloads, uploads: Uploads) -> None:
         self._service: TransferService = service
-        self._controller: TransferController = controller
+        self._downloads = downloads
+        self._uploads = uploads
 
     def register_handlers(self, router: Router) -> None:
         router.register(m.PeerTransferRequest.Request, self._on_transfer_request, owner='transfers')
@@ -52,23 +54,23 @@ class TransferHandlers:
         if message.direction != REQUEST_TO_UPLOAD:
             # An older way to ask for a file of ours. It is never sent on this
             # ticket: we offer it when it is its turn
-            answer = self._controller.upload_requested(username, message.filename)
+            answer = self._uploads.upload_requested(username, message.filename)
             if answer is not UploadAnswer.BUSY:
                 reason = REASON_QUEUED
                 if isinstance(answer, RejectReason):
                     _log_refusal(connection, message.filename, answer)
                     reason = answer.value
 
-                self._controller.refuse(connection, message.ticket, reason)
+                self._downloads.refuse(connection, message.ticket, reason)
 
             return
 
         record = self._service.find(username, message.filename, TransferDirection.DOWNLOAD)
         if record is None:
-            self._controller.refuse(connection, message.ticket, REASON_CANCELLED)
+            self._downloads.refuse(connection, message.ticket, REASON_CANCELLED)
             return
 
-        self._controller.peer_offered(record, message.ticket, message.filesize, connection)
+        self._downloads.peer_offered(record, message.ticket, message.filesize, connection)
 
     def _on_upload_request(self, message: m.PeerTransferQueue.Request, connection: MessageConnection) -> None:
         username = connection.username
@@ -76,7 +78,7 @@ class TransferHandlers:
             logger.warning("%s received PeerTransferQueue without a username", connection)
             return
 
-        answer = self._controller.upload_requested(username, message.filename)
+        answer = self._uploads.upload_requested(username, message.filename)
         if isinstance(answer, RejectReason):
             _log_refusal(connection, message.filename, answer)
             send_if_connected(
@@ -87,7 +89,7 @@ class TransferHandlers:
 
     def _on_place_request(self, message: m.PeerPlaceInQueueRequest.Request, connection: MessageConnection) -> None:
         username = connection.username
-        place = None if username is None else self._controller.place_of_upload(username, message.filename)
+        place = None if username is None else self._uploads.place_of_upload(username, message.filename)
         if place is not None:
             send_if_connected(
                 connection,
@@ -98,17 +100,17 @@ class TransferHandlers:
     def _on_queue_failed(self, message: m.PeerTransferQueueFailed.Request, connection: MessageConnection) -> None:
         record = self._download(connection, message.filename)
         if record is not None:
-            self._controller.queue_failed(record, message.reason)
+            self._downloads.queue_failed(record, message.reason)
 
     def _on_upload_failed(self, message: m.PeerUploadFailed.Request, connection: MessageConnection) -> None:
         record = self._download(connection, message.filename)
         if record is not None:
-            self._controller.upload_failed(record)
+            self._downloads.upload_failed(record)
 
     def _on_place_in_queue(self, message: m.PeerPlaceInQueueReply.Request, connection: MessageConnection) -> None:
         record = self._download(connection, message.filename)
         if record is not None:
-            self._controller.place_in_queue(record, message.place)
+            self._downloads.place_in_queue(record, message.place)
 
     def _download(self, connection: MessageConnection, filename: str) -> TransferRecord | None:
         if connection.username is None:

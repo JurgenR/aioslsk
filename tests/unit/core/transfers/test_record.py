@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from aioslsk._core.transfers.record import Active, phase_for
 from aioslsk._core.transfers.record import (
     TRANSITIONS,
     InvalidTransition,
@@ -63,7 +64,7 @@ def make(state: TransferState = S.QUEUED, direction: TransferDirection = D.DOWNL
             username='alice',
             remote_path='@@a\\x.flac',
             created_at=1000.0,
-            state=state,
+            phase=phase_for(state),
         )
     )
 
@@ -181,34 +182,36 @@ class TestFields:
 
     def test_waiting_has_a_queue_and_nothing_else_has(self) -> None:
         record = make(S.CONNECTING)
-        record.activity.step = AttemptStep.NEGOTIATING
+        assert isinstance(record.phase, Active)
+        record.phase.step = AttemptStep.NEGOTIATING
         record.activity.speed = 10.0
 
         go(record, S.QUEUED)
 
-        assert record.activity.queue is not None
-        assert record.activity.queue.where is QueueLocation.LOCAL
-        assert (record.activity.step, record.activity.speed) == (None, 0.0)
+        assert record.queue is not None
+        assert record.queue.where is QueueLocation.LOCAL
+        assert (record.step, record.activity.speed) == (None, 0.0)
 
         go(record, S.CONNECTING)
 
-        assert record.activity.queue is None
+        assert record.queue is None
 
     def test_an_upload_waits_in_our_queue(self) -> None:
         record = make(S.PAUSED, D.UPLOAD)
 
         go(record, S.QUEUED)
 
-        assert record.activity.queue is not None
-        assert record.activity.queue.where is QueueLocation.LOCAL
+        assert record.queue is not None
+        assert record.queue.where is QueueLocation.LOCAL
 
     def test_the_step_stays_while_transferring(self) -> None:
         record = make(S.CONNECTING)
-        record.activity.step = AttemptStep.EXCHANGING_OFFSET
+        assert isinstance(record.phase, Active)
+        record.phase.step = AttemptStep.EXCHANGING_OFFSET
 
         go(record, S.TRANSFERRING)
 
-        assert record.activity.step is AttemptStep.EXCHANGING_OFFSET
+        assert record.step is AttemptStep.EXCHANGING_OFFSET
 
     def test_resuming_keeps_the_partial_data(self) -> None:
         record = make(S.FAILED)
@@ -277,7 +280,8 @@ def test_the_snapshot_is_a_copy_of_what_the_record_says() -> None:
     record.data.size = 100
     record.activity.bytes_transferred = 25
     record.data.started_at = 1100.0
-    record.activity.step = AttemptStep.TRANSFERRING
+    assert isinstance(record.phase, Active)
+    record.phase.step = AttemptStep.TRANSFERRING
 
     snapshot = snapshot_of(record)
     record.activity.bytes_transferred = 50

@@ -6,7 +6,7 @@ of the transfer for the whole of an operation, which settles who is first: an
 abort that takes it before a finalisation starts wins, and the finalisation
 then finds the transfer aborted and does nothing. A finalisation that holds it
 first completes the transfer, and the abort that waits finds it complete. The
-moves that an operation ends in are made by the controller, which the storage
+moves that an operation ends in are made by the download workflow, which the storage
 reaches through the log
 """
 
