@@ -14,16 +14,31 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import replace
+from datetime import UTC
 import filecmp
 import os
 from pathlib import Path
 import re
 import shutil
+from typing import Any
 
+from dirty_equals import IsFloat, IsInstance, IsInt, IsNow, IsOneOf, IsPositiveInt
 import pytest
 import pytest_asyncio
 
-from aioslsk import QueueWait, Transfer, TransferDirection, TransferFailure, TransferState
+from aioslsk import (
+    AttemptStep,
+    FailureInfo,
+    QueueInfo,
+    QueueLocation,
+    QueueWait,
+    RetryInfo,
+    Transfer,
+    TransferDirection,
+    TransferFailure,
+    TransferSnapshot,
+    TransferState,
+)
 from aioslsk.config import LimitsConfig, PeerConnectMode, SharedDirectoryConfig, SharesConfig, UserInfoConfig
 from aioslsk.events import SearchRequestReceived, TransferStateChanged
 from tests.e2e.mock.model import Settings
@@ -209,21 +224,25 @@ def shared_file(client: StrictClient, remote_path: str) -> str:
     return '\\'.join(('shared', *path.relative_to(directory).parts))
 
 
+def local_file(client: StrictClient, remote_path: str) -> Path:
+    """The file that we share under the name that this path has"""
+    [path] = Path(client.config.shares.directories[0].path).rglob(remote_path.rpartition('\\')[2])
+    return path
+
+
 def uploads(client: StrictClient) -> list[Transfer]:
     return [transfer for transfer in client.transfers.list() if transfer.direction is TransferDirection.UPLOAD]
 
 
-async def assert_downloaded(nicotine: Nicotine, transfer: Transfer) -> None:
-    snapshot = await finished(transfer.wait())
-    assert snapshot.state is TransferState.COMPLETE, snapshot
-    assert filecmp.cmp(snapshot.local_path, nicotine.get_shared_files()[transfer.remote_path], shallow=False)
+def source_of(nicotine: Nicotine, remote_path: str) -> Path:
+    """The file that Nicotine+ shares under this path"""
+    return Path(nicotine.get_shared_files()[remote_path])
 
 
-async def assert_uploaded(nicotine: Nicotine, transfer: Transfer) -> None:
-    await wait_until(lambda: transfer.state is TransferState.COMPLETE)
-    await nicotine.wait_for_status('download_status', CLIENT, transfer.remote_path, 'Finished')
-    local_path = transfer.snapshot().local_path
-    assert filecmp.cmp(nicotine.download_dir / local_path.name, local_path, shallow=False)
+def downloads_of(client: StrictClient) -> Path:
+    directory = client.config.transfers.download.directory
+    assert directory is not None
+    return Path(directory)
 
 
 async def start_download(nicotine: Nicotine, client: StrictClient) -> Transfer:
@@ -346,7 +365,32 @@ class TestTransfers:
     async def test_download(self, nicotine: Nicotine, start_client: StartClient, mode: PeerConnectMode):
         client = await start_client(connect_mode=mode)
 
-        await assert_downloaded(nicotine, await client.transfers.download(USERNAME, ALBUM_FILE))
+        transfer = await client.transfers.download(USERNAME, ALBUM_FILE)
+
+        snapshot = await finished(transfer.wait())
+        source = source_of(nicotine, ALBUM_FILE)
+        target = downloads_of(client) / source.name
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username=USERNAME,
+            remote_path=ALBUM_FILE,
+            state=TransferState.COMPLETE,
+            size=source.stat().st_size,
+            bytes_transferred=source.stat().st_size,
+            speed=0.0,
+            destination=target,
+            incomplete_path=None,
+            local_path=target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert filecmp.cmp(target, source, shallow=False)
 
     async def test_download_multiple(self, nicotine: Nicotine, start_client: StartClient, mode: PeerConnectMode):
         """Downloads files at the same time while there is no connection yet.
@@ -354,10 +398,34 @@ class TestTransfers:
         """
         client = await start_client(connect_mode=mode)
 
-        transfers = [await client.transfers.download(USERNAME, name) for name in (LARGE_FILE, SMALL_FILE, ALBUM_FILE)]
+        names = (LARGE_FILE, SMALL_FILE, ALBUM_FILE)
+        transfers = [await client.transfers.download(USERNAME, name) for name in names]
 
-        for transfer in transfers:
-            await assert_downloaded(nicotine, transfer)
+        for transfer, name in zip(transfers, names, strict=True):
+            snapshot = await finished(transfer.wait())
+            source = source_of(nicotine, name)
+            target = downloads_of(client) / source.name
+            assert snapshot == TransferSnapshot(
+                id=IsPositiveInt,
+                direction=TransferDirection.DOWNLOAD,
+                username=USERNAME,
+                remote_path=name,
+                state=TransferState.COMPLETE,
+                size=source.stat().st_size,
+                bytes_transferred=source.stat().st_size,
+                speed=0.0,
+                destination=target,
+                incomplete_path=None,
+                local_path=target,
+                queue=None,
+                retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+                failure=None,
+                created_at=IsNow(tz=UTC, delta=60),
+                started_at=IsNow(tz=UTC, delta=60),
+                finished_at=IsNow(tz=UTC, delta=60),
+                connecting_step=None,
+            )
+            assert filecmp.cmp(target, source, shallow=False)
 
     async def test_download_file_not_shared(self, nicotine: Nicotine, start_client: StartClient):
         client = await start_client()
@@ -365,7 +433,30 @@ class TestTransfers:
         transfer = await client.transfers.download(USERNAME, f'{SHARE_NAME}\\missing.mp3')
 
         snapshot = await finished(transfer.wait())
-        assert snapshot.failure.reason is TransferFailure.FILE_NOT_SHARED
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username=USERNAME,
+            remote_path=f'{SHARE_NAME}\\missing.mp3',
+            state=TransferState.FAILED,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=downloads_of(client) / 'missing.mp3',
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=FailureInfo(
+                TransferFailure.FILE_NOT_SHARED,
+                remote_reason='File not shared.',
+                message='the peer refused : File not shared.',
+            ),
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
 
     async def test_download_refused_for_now(
         self, server: MockServer, start_client: StartClient, stopped_nicotine: Nicotine
@@ -380,20 +471,64 @@ class TestTransfers:
 
         transfers = [await client.transfers.download(USERNAME, name) for name in names]
 
-        def refused() -> list[str | None]:
-            queues = [transfer.snapshot().queue for transfer in transfers]
-            return [
-                queue.remote_reason
-                for queue in queues
-                if queue is not None and queue.waiting_for is QueueWait.TEMPORARILY_REFUSED
-            ]
+        def refused() -> list[TransferSnapshot]:
+            snapshots = [transfer.snapshot() for transfer in transfers]
+            return [snapshot for snapshot in snapshots if snapshot.queue and snapshot.queue.remote_reason]
 
         await wait_until(refused)
-        assert set(refused()) == {'Too many files'}
+        for snapshot in refused():
+            assert snapshot == TransferSnapshot(
+                id=IsPositiveInt,
+                direction=TransferDirection.DOWNLOAD,
+                username=USERNAME,
+                remote_path=IsOneOf(*names),
+                state=TransferState.QUEUED,
+                size=None,
+                bytes_transferred=0,
+                speed=0.0,
+                destination=downloads_of(client) / snapshot.remote_path.rpartition('\\')[2],
+                incomplete_path=None,
+                local_path=None,
+                queue=QueueInfo(
+                    QueueLocation.LOCAL,
+                    position=None,
+                    waiting_for=QueueWait.TEMPORARILY_REFUSED,
+                    remote_reason='Too many files',
+                ),
+                retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+                failure=None,
+                created_at=IsNow(tz=UTC, delta=60),
+                started_at=None,
+                finished_at=None,
+                connecting_step=None,
+            )
 
         await stopped_nicotine.run_command('limit_uploads', 0)
-        for transfer in transfers:
-            await assert_downloaded(stopped_nicotine, transfer)
+        for transfer, name in zip(transfers, names, strict=True):
+            snapshot = await finished(transfer.wait())
+            source = source_of(stopped_nicotine, name)
+            target = downloads_of(client) / source.name
+            assert snapshot == TransferSnapshot(
+                id=IsPositiveInt,
+                direction=TransferDirection.DOWNLOAD,
+                username=USERNAME,
+                remote_path=name,
+                state=TransferState.COMPLETE,
+                size=source.stat().st_size,
+                bytes_transferred=source.stat().st_size,
+                speed=0.0,
+                destination=target,
+                incomplete_path=None,
+                local_path=target,
+                queue=None,
+                retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+                failure=None,
+                created_at=IsNow(tz=UTC, delta=60),
+                started_at=IsNow(tz=UTC, delta=60),
+                finished_at=IsNow(tz=UTC, delta=60),
+                connecting_step=None,
+            )
+            assert filecmp.cmp(target, source, shallow=False)
 
     async def test_upload(self, server: MockServer, reached_client: StrictClient, stopped_nicotine: Nicotine):
         """Nicotine+ downloads multiple files from us"""
@@ -403,7 +538,32 @@ class TestTransfers:
 
         await wait_until(lambda: len(uploads(reached_client)) == len(names))
         for transfer in uploads(reached_client):
-            await assert_uploaded(stopped_nicotine, transfer)
+            assert transfer.remote_path in names
+            source = local_file(reached_client, transfer.remote_path)
+            await wait_until(lambda transfer=transfer: transfer.state is TransferState.COMPLETE)
+            await stopped_nicotine.wait_for_status('download_status', CLIENT, transfer.remote_path, 'Finished')
+            snapshot = transfer.snapshot()
+            assert snapshot == TransferSnapshot(
+                id=IsPositiveInt,
+                direction=TransferDirection.UPLOAD,
+                username=USERNAME,
+                remote_path=transfer.remote_path,
+                state=TransferState.COMPLETE,
+                size=source.stat().st_size,
+                bytes_transferred=source.stat().st_size,
+                speed=0.0,
+                destination=None,
+                incomplete_path=None,
+                local_path=source,
+                queue=None,
+                retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+                failure=None,
+                created_at=IsNow(tz=UTC, delta=60),
+                started_at=IsNow(tz=UTC, delta=60),
+                finished_at=IsNow(tz=UTC, delta=60),
+                connecting_step=None,
+            )
+            assert filecmp.cmp(stopped_nicotine.download_dir / source.name, source, shallow=False)
 
 
 class TestStopTransfer:
@@ -415,31 +575,140 @@ class TestStopTransfer:
 
         await transfer.pause()
 
-        received = transfer.snapshot().bytes_transferred
-        assert 0 < received < transfer.snapshot().size
+        source = source_of(nicotine, LARGE_FILE)
+        target = downloads_of(client) / source.name
+        paused = transfer.snapshot()
+        assert paused == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username=USERNAME,
+            remote_path=LARGE_FILE,
+            state=TransferState.PAUSED,
+            size=source.stat().st_size,
+            bytes_transferred=IsInt(gt=0, lt=source.stat().st_size),
+            speed=0.0,
+            destination=target,
+            incomplete_path=IsInstance(Path),
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=None,
+            connecting_step=None,
+        )
+        assert paused.incomplete_path.stat().st_size == paused.bytes_transferred
 
         offsets = record_offsets(client)
         await nicotine.run_command('limit_uploads', 0)
         await transfer.resume()
 
-        await assert_downloaded(nicotine, transfer)
-        assert offsets == [received]
+        snapshot = await finished(transfer.wait())
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username=USERNAME,
+            remote_path=LARGE_FILE,
+            state=TransferState.COMPLETE,
+            size=source.stat().st_size,
+            bytes_transferred=source.stat().st_size,
+            speed=0.0,
+            destination=target,
+            incomplete_path=None,
+            local_path=target,
+            queue=None,
+            # Nicotine+ says that the upload we paused failed, sometimes after we asked again
+            retry=IsOneOf(
+                RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+                RetryInfo(attempts=1, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+            ),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert filecmp.cmp(target, source, shallow=False)
+        assert offsets == [paused.bytes_transferred]
 
     async def test_download_abort(self, nicotine: Nicotine, start_client: StartClient):
         client = await start_client()
         transfer = await start_download(nicotine, client)
-        partial_path = transfer.snapshot().incomplete_path
+        source = source_of(nicotine, LARGE_FILE)
+        target = downloads_of(client) / source.name
+        receiving = transfer.snapshot()
+        assert receiving == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username=USERNAME,
+            remote_path=LARGE_FILE,
+            state=TransferState.TRANSFERRING,
+            size=source.stat().st_size,
+            bytes_transferred=IsInt(gt=0, lt=source.stat().st_size),
+            speed=IsFloat(ge=0),
+            destination=target,
+            incomplete_path=IsInstance(Path),
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=None,
+            connecting_step=AttemptStep.TRANSFERRING,
+        )
 
         await transfer.abort()
 
-        assert transfer.state is TransferState.ABORTED
-        assert not partial_path.exists()
+        assert transfer.snapshot() == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username=USERNAME,
+            remote_path=LARGE_FILE,
+            state=TransferState.ABORTED,
+            size=source.stat().st_size,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=target,
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert not receiving.incomplete_path.exists()
         await nicotine.wait_for_status('upload_status', CLIENT, LARGE_FILE, 'Cancelled')
 
         await nicotine.run_command('limit_uploads', 0)
         await transfer.restart()
 
-        await assert_downloaded(nicotine, transfer)
+        snapshot = await finished(transfer.wait())
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username=USERNAME,
+            remote_path=LARGE_FILE,
+            state=TransferState.COMPLETE,
+            size=source.stat().st_size,
+            bytes_transferred=source.stat().st_size,
+            speed=0.0,
+            destination=target,
+            incomplete_path=None,
+            local_path=target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert filecmp.cmp(target, source, shallow=False)
         await nicotine.wait_for_status('upload_status', CLIENT, LARGE_FILE, 'Finished')
 
     async def test_download_aborted_by_nicotine(self, nicotine: Nicotine, start_client: StartClient):
@@ -455,7 +724,30 @@ class TestStopTransfer:
         await wait_until(lambda: nicotine.read_log().count('IN: <P - QueueUpload>') == 2)
         await nicotine.run_command('limit_uploads', 0)
 
-        await assert_downloaded(nicotine, transfer)
+        snapshot = await finished(transfer.wait())
+        source = source_of(nicotine, LARGE_FILE)
+        target = downloads_of(client) / source.name
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username=USERNAME,
+            remote_path=LARGE_FILE,
+            state=TransferState.COMPLETE,
+            size=source.stat().st_size,
+            bytes_transferred=source.stat().st_size,
+            speed=0.0,
+            destination=target,
+            incomplete_path=None,
+            local_path=target,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert filecmp.cmp(target, source, shallow=False)
         [offset] = offsets
         assert 0 < offset < transfer.snapshot().size
 
@@ -469,8 +761,50 @@ class TestStopTransfer:
         await nicotine.run_command('abort_upload', CLIENT, SMALL_FILE)
 
         snapshot = await finished(transfer.wait())
-        assert snapshot.failure.remote_reason == 'Cancelled'
-        assert active.state is TransferState.TRANSFERRING
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username=USERNAME,
+            remote_path=SMALL_FILE,
+            state=TransferState.FAILED,
+            size=None,
+            bytes_transferred=0,
+            speed=0.0,
+            destination=downloads_of(client) / source_of(nicotine, SMALL_FILE).name,
+            incomplete_path=None,
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=FailureInfo(
+                TransferFailure.REMOTE_REJECTED, remote_reason='Cancelled', message='the peer refused : Cancelled'
+            ),
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=None,
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        source = source_of(nicotine, LARGE_FILE)
+        target = downloads_of(client) / source.name
+        assert active.snapshot() == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.DOWNLOAD,
+            username=USERNAME,
+            remote_path=LARGE_FILE,
+            state=TransferState.TRANSFERRING,
+            size=source.stat().st_size,
+            bytes_transferred=IsInt(gt=0, lt=source.stat().st_size),
+            speed=IsFloat(ge=0),
+            destination=target,
+            incomplete_path=IsInstance(Path),
+            local_path=None,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=None,
+            connecting_step=AttemptStep.TRANSFERRING,
+        )
 
     async def test_upload_paused_by_nicotine(self, nicotine: Nicotine, start_client: StartClient):
         client = await start_client()
@@ -479,20 +813,78 @@ class TestStopTransfer:
         await nicotine.run_command('pause_download', CLIENT, transfer.remote_path)
 
         await wait_until(lambda: transfer.state is TransferState.FAILED)
+        source = local_file(client, LARGE_FILE)
+        assert transfer.snapshot() == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.UPLOAD,
+            username=USERNAME,
+            remote_path=shared_file(client, LARGE_FILE),
+            state=TransferState.FAILED,
+            size=source.stat().st_size,
+            bytes_transferred=IsInt(gt=0, lt=source.stat().st_size),
+            speed=0.0,
+            destination=None,
+            incomplete_path=None,
+            local_path=source,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+            failure=FailureInfo(
+                TransferFailure.REMOTE_REJECTED, remote_reason='Cancelled', message='the user refused : Cancelled'
+            ),
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
         await nicotine.wait_for_status('download_status', CLIENT, transfer.remote_path, 'Paused')
 
         await set_limits(client)
         await nicotine.run_command('retry_download', CLIENT, transfer.remote_path)
 
-        await assert_uploaded(nicotine, transfer)
+        await wait_until(lambda: transfer.state is TransferState.COMPLETE)
+        await nicotine.wait_for_status('download_status', CLIENT, transfer.remote_path, 'Finished')
+        snapshot = transfer.snapshot()
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.UPLOAD,
+            username=USERNAME,
+            remote_path=transfer.remote_path,
+            state=TransferState.COMPLETE,
+            size=source.stat().st_size,
+            bytes_transferred=source.stat().st_size,
+            speed=0.0,
+            destination=None,
+            incomplete_path=None,
+            local_path=source,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert filecmp.cmp(nicotine.download_dir / source.name, source, shallow=False)
         # Continued from the partial file
         first, last = (int(offset) for offset in OFFSET_SENT.findall(nicotine.read_log()))
         assert first == 0
         assert 0 < last < transfer.snapshot().size
 
-    @pytest.mark.parametrize('stop', [Transfer.abort, Transfer.pause], ids=['abort', 'pause'])
+    @pytest.mark.parametrize(
+        ('stop', 'state', 'finished_at'),
+        [
+            (Transfer.abort, TransferState.ABORTED, IsNow(tz=UTC, delta=60)),
+            (Transfer.pause, TransferState.PAUSED, None),
+        ],
+        ids=['abort', 'pause'],
+    )
     async def test_upload_stop(
-        self, nicotine: Nicotine, start_client: StartClient, stop: Callable[[Transfer], Awaitable[None]]
+        self,
+        nicotine: Nicotine,
+        start_client: StartClient,
+        stop: Callable[[Transfer], Awaitable[None]],
+        state: TransferState,
+        finished_at: Any,
     ):
         """The file is refused until the upload is removed"""
         client = await start_client()
@@ -501,6 +893,27 @@ class TestStopTransfer:
 
         await stop(transfer)
 
+        source = local_file(client, LARGE_FILE)
+        assert transfer.snapshot() == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.UPLOAD,
+            username=USERNAME,
+            remote_path=remote_path,
+            state=state,
+            size=source.stat().st_size,
+            bytes_transferred=IsInt(gt=0, lt=source.stat().st_size),
+            speed=0.0,
+            destination=None,
+            incomplete_path=None,
+            local_path=source,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=finished_at,
+            connecting_step=None,
+        )
         await nicotine.wait_for_status('download_status', CLIENT, remote_path, 'Cancelled')
 
         await set_limits(client)
@@ -512,7 +925,31 @@ class TestStopTransfer:
         await nicotine.run_command('retry_download', CLIENT, remote_path)
 
         await wait_until(lambda: uploads(client))
-        await assert_uploaded(nicotine, uploads(client)[0])
+        [again] = uploads(client)
+        await wait_until(lambda: again.state is TransferState.COMPLETE)
+        await nicotine.wait_for_status('download_status', CLIENT, remote_path, 'Finished')
+        snapshot = again.snapshot()
+        assert snapshot == TransferSnapshot(
+            id=IsPositiveInt,
+            direction=TransferDirection.UPLOAD,
+            username=USERNAME,
+            remote_path=remote_path,
+            state=TransferState.COMPLETE,
+            size=source.stat().st_size,
+            bytes_transferred=source.stat().st_size,
+            speed=0.0,
+            destination=None,
+            incomplete_path=None,
+            local_path=source,
+            queue=None,
+            retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+            failure=None,
+            created_at=IsNow(tz=UTC, delta=60),
+            started_at=IsNow(tz=UTC, delta=60),
+            finished_at=IsNow(tz=UTC, delta=60),
+            connecting_step=None,
+        )
+        assert filecmp.cmp(nicotine.download_dir / source.name, source, shallow=False)
 
 
 class TestDistributed:

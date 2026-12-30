@@ -4,13 +4,31 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from datetime import UTC
 import os
 from pathlib import Path
 import sys
+from typing import Any
 
+from dirty_equals import IsFloat, IsInstance, IsInt, IsNow, IsPositiveInt
 import pytest
 
-from aioslsk import BlockFlag, Client, ShareAccess, Transfer, TransferFailure, TransferState
+from aioslsk import (
+    AttemptStep,
+    BlockFlag,
+    Client,
+    FailureInfo,
+    QueueInfo,
+    QueueLocation,
+    QueueWait,
+    RetryInfo,
+    ShareAccess,
+    Transfer,
+    TransferDirection,
+    TransferFailure,
+    TransferSnapshot,
+    TransferState,
+)
 from aioslsk.config import LimitsConfig
 from aioslsk.errors import TransferRemovedError
 from tests.e2e.test_client_downloads import (
@@ -47,12 +65,8 @@ class Sending:
         directory = self.root / 'downloads' / '.incomplete'
         return list(directory.iterdir()) if directory.exists() else []
 
-    async def is_complete(self) -> None:
-        """The rest comes as fast as it can, and the file is whole"""
+    async def without_a_limit(self) -> None:
         await self.alice.update_config(limited(self.alice, LimitsConfig()))
-        assert (await finished(self.download.wait())).state is S.COMPLETE  # type: ignore[attr-defined]
-        assert digest((self.root / 'downloads' / 'song.flac').read_bytes()) == digest(LARGE)
-        await eventually(lambda: self.upload.state is S.COMPLETE)
 
 
 @pytest.fixture
@@ -73,16 +87,139 @@ def send(world: World) -> Callable[[], Awaitable[Sending]]:
 
 async def test_a_download_that_is_aborted(send: Callable[[], Awaitable[Sending]]):
     sending = await send()
+    assert sending.download.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=SONG,
+        state=TransferState.TRANSFERRING,
+        size=len(LARGE),
+        bytes_transferred=IsInt(gt=0, lt=len(LARGE)),
+        speed=IsFloat(ge=0),
+        destination=sending.root / 'downloads' / 'song.flac',
+        incomplete_path=IsInstance(Path),
+        local_path=None,
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=None,
+        connecting_step=AttemptStep.TRANSFERRING,
+    )
+    assert sending.upload.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path=SONG,
+        state=TransferState.TRANSFERRING,
+        size=len(LARGE),
+        bytes_transferred=IsInt(gt=0, lt=len(LARGE)),
+        speed=IsFloat(ge=0),
+        destination=None,
+        incomplete_path=None,
+        local_path=sending.root / 'Music' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=None,
+        connecting_step=AttemptStep.TRANSFERRING,
+    )
 
     await sending.download.abort()
 
-    assert sending.download.state is S.ABORTED
+    assert sending.download.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=SONG,
+        state=TransferState.ABORTED,
+        size=len(LARGE),
+        bytes_transferred=0,
+        speed=0.0,
+        destination=sending.root / 'downloads' / 'song.flac',
+        incomplete_path=None,
+        local_path=None,
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
     assert sending.unfinished == []
-    await eventually(lambda: sending.upload.state is not S.TRANSFERRING)
-    assert uploads(sending.alice)[0].bytes_transferred < len(LARGE)
+    await eventually(lambda: sending.upload.state in (S.FAILED, S.ABORTED))
+    assert sending.upload.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path=SONG,
+        state=TransferState.FAILED,
+        size=len(LARGE),
+        bytes_transferred=IsInt(gt=0, lt=len(LARGE)),
+        speed=0.0,
+        destination=None,
+        incomplete_path=None,
+        local_path=sending.root / 'Music' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+        failure=FailureInfo(
+            TransferFailure.REMOTE_REJECTED, remote_reason='Cancelled', message='the user refused : Cancelled'
+        ),
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
 
     await sending.download.restart()
-    await sending.is_complete()
+    await sending.without_a_limit()
+    snapshot = await finished(sending.download.wait())
+    assert snapshot == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=SONG,
+        state=TransferState.COMPLETE,
+        size=len(LARGE),
+        bytes_transferred=len(LARGE),
+        speed=0.0,
+        destination=sending.root / 'downloads' / 'song.flac',
+        incomplete_path=None,
+        local_path=sending.root / 'downloads' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
+    assert digest((sending.root / 'downloads' / 'song.flac').read_bytes()) == digest(LARGE)
+    await eventually(lambda: sending.upload.state is S.COMPLETE)
+    assert sending.upload.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path=SONG,
+        state=TransferState.COMPLETE,
+        size=len(LARGE),
+        bytes_transferred=len(LARGE),
+        speed=0.0,
+        destination=None,
+        incomplete_path=None,
+        local_path=sending.root / 'Music' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
 
 
 async def test_a_download_that_is_removed(send: Callable[[], Awaitable[Sending]]):
@@ -96,27 +233,139 @@ async def test_a_download_that_is_removed(send: Callable[[], Awaitable[Sending]]
 
     assert sending.unfinished == []
     assert not (sending.root / 'downloads' / 'song.flac').exists()
-    await eventually(lambda: sending.upload.state is not S.TRANSFERRING)
+    await eventually(lambda: sending.upload.state in (S.FAILED, S.ABORTED))
+    assert sending.upload.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path=SONG,
+        state=TransferState.FAILED,
+        size=len(LARGE),
+        bytes_transferred=IsInt(gt=0, lt=len(LARGE)),
+        speed=0.0,
+        destination=None,
+        incomplete_path=None,
+        local_path=sending.root / 'Music' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=TransferFailure.INTERRUPTED),
+        failure=FailureInfo(
+            TransferFailure.REMOTE_REJECTED, remote_reason='Cancelled', message='the user refused : Cancelled'
+        ),
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
     assert (sending.root / 'Music' / 'song.flac').read_bytes() == LARGE
 
 
-@pytest.mark.parametrize('stop', [Transfer.abort, Transfer.pause], ids=['aborted', 'paused'])
+@pytest.mark.parametrize(
+    ('stop', 'state', 'finished_at'),
+    [(Transfer.abort, S.ABORTED, IsNow(tz=UTC, delta=60)), (Transfer.pause, S.PAUSED, None)],
+    ids=['aborted', 'paused'],
+)
 async def test_an_upload_that_we_stop(
-    send: Callable[[], Awaitable[Sending]], stop: Callable[[Transfer], Awaitable[None]]
+    send: Callable[[], Awaitable[Sending]],
+    stop: Callable[[Transfer], Awaitable[None]],
+    state: TransferState,
+    finished_at: Any,
 ):
     """The user is told, and gets the rest after the upload is removed"""
     sending = await send()
 
     await stop(sending.upload)
 
+    assert sending.upload.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path=SONG,
+        state=state,
+        size=len(LARGE),
+        bytes_transferred=IsInt(gt=0, lt=len(LARGE)),
+        speed=0.0,
+        destination=None,
+        incomplete_path=None,
+        local_path=sending.root / 'Music' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=finished_at,
+        connecting_step=None,
+    )
     snapshot = await finished(sending.download.wait())
-    assert snapshot.state is S.FAILED  # type: ignore[attr-defined]
-    assert snapshot.failure.remote_reason == 'Cancelled'  # type: ignore[attr-defined]
+    assert snapshot == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=SONG,
+        state=TransferState.FAILED,
+        size=len(LARGE),
+        bytes_transferred=IsInt(gt=0, lt=len(LARGE)),
+        speed=0.0,
+        destination=sending.root / 'downloads' / 'song.flac',
+        incomplete_path=IsInstance(Path),
+        local_path=None,
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=FailureInfo(
+            TransferFailure.REMOTE_REJECTED, remote_reason='Cancelled', message='the peer refused : Cancelled'
+        ),
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
     assert sending.unfinished, "what was received is kept"
 
     await sending.upload.remove()
     await sending.download.resume()
-    await sending.is_complete()
+    await sending.without_a_limit()
+    snapshot = await finished(sending.download.wait())
+    assert snapshot == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=SONG,
+        state=TransferState.COMPLETE,
+        size=len(LARGE),
+        bytes_transferred=len(LARGE),
+        speed=0.0,
+        destination=sending.root / 'downloads' / 'song.flac',
+        incomplete_path=None,
+        local_path=sending.root / 'downloads' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
+    assert digest((sending.root / 'downloads' / 'song.flac').read_bytes()) == digest(LARGE)
+    await eventually(lambda: sending.upload.state is S.COMPLETE)
+    assert sending.upload.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path=SONG,
+        state=TransferState.COMPLETE,
+        size=len(LARGE),
+        bytes_transferred=len(LARGE),
+        speed=0.0,
+        destination=None,
+        incomplete_path=None,
+        local_path=sending.root / 'Music' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
 
 
 async def test_an_upload_that_we_remove(send: Callable[[], Awaitable[Sending]]):
@@ -126,12 +375,75 @@ async def test_an_upload_that_we_remove(send: Callable[[], Awaitable[Sending]]):
     await sending.upload.remove()
 
     snapshot = await finished(sending.download.wait())
-    assert snapshot.state is S.FAILED  # type: ignore[attr-defined]
-    assert snapshot.failure.remote_reason == 'Cancelled'  # type: ignore[attr-defined]
+    assert snapshot == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=SONG,
+        state=TransferState.FAILED,
+        size=len(LARGE),
+        bytes_transferred=IsInt(gt=0, lt=len(LARGE)),
+        speed=0.0,
+        destination=sending.root / 'downloads' / 'song.flac',
+        incomplete_path=IsInstance(Path),
+        local_path=None,
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=FailureInfo(
+            TransferFailure.REMOTE_REJECTED, remote_reason='Cancelled', message='the peer refused : Cancelled'
+        ),
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
     assert sending.alice.transfers.list() == []
 
     await sending.download.resume()
-    await sending.is_complete()
+    await sending.without_a_limit()
+    snapshot = await finished(sending.download.wait())
+    assert snapshot == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=SONG,
+        state=TransferState.COMPLETE,
+        size=len(LARGE),
+        bytes_transferred=len(LARGE),
+        speed=0.0,
+        destination=sending.root / 'downloads' / 'song.flac',
+        incomplete_path=None,
+        local_path=sending.root / 'downloads' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
+    assert digest((sending.root / 'downloads' / 'song.flac').read_bytes()) == digest(LARGE)
+    await eventually(lambda: sending.upload.state is S.COMPLETE)
+    assert sending.upload.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path=SONG,
+        state=TransferState.COMPLETE,
+        size=len(LARGE),
+        bytes_transferred=len(LARGE),
+        speed=0.0,
+        destination=None,
+        incomplete_path=None,
+        local_path=sending.root / 'Music' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
 
 
 async def test_a_user_who_is_blocked_and_unblocked(send: Callable[[], Awaitable[Sending]]):
@@ -140,12 +452,97 @@ async def test_a_user_who_is_blocked_and_unblocked(send: Callable[[], Awaitable[
     await sending.alice.users.block('bob', BlockFlag.UPLOADS)
 
     snapshot = await finished(sending.download.wait())
-    assert snapshot.state is S.FAILED  # type: ignore[attr-defined]
-    assert sending.upload.snapshot().failure.reason is TransferFailure.BLOCKED  # type: ignore[union-attr]
+    assert snapshot == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=SONG,
+        state=TransferState.FAILED,
+        size=len(LARGE),
+        bytes_transferred=IsInt(gt=0, lt=len(LARGE)),
+        speed=0.0,
+        destination=sending.root / 'downloads' / 'song.flac',
+        incomplete_path=IsInstance(Path),
+        local_path=None,
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=FailureInfo(
+            TransferFailure.FILE_NOT_SHARED,
+            remote_reason='File not shared.',
+            message='the peer refused : File not shared.',
+        ),
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
+    assert sending.upload.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path=SONG,
+        state=TransferState.FAILED,
+        size=len(LARGE),
+        bytes_transferred=IsInt(gt=0, lt=len(LARGE)),
+        speed=0.0,
+        destination=None,
+        incomplete_path=None,
+        local_path=sending.root / 'Music' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=FailureInfo(TransferFailure.BLOCKED, remote_reason=None, message='refused : File not shared.'),
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
 
     await sending.alice.users.unblock('bob')
     await sending.download.resume()
-    await sending.is_complete()
+    await sending.without_a_limit()
+    snapshot = await finished(sending.download.wait())
+    assert snapshot == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=SONG,
+        state=TransferState.COMPLETE,
+        size=len(LARGE),
+        bytes_transferred=len(LARGE),
+        speed=0.0,
+        destination=sending.root / 'downloads' / 'song.flac',
+        incomplete_path=None,
+        local_path=sending.root / 'downloads' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
+    assert digest((sending.root / 'downloads' / 'song.flac').read_bytes()) == digest(LARGE)
+    await eventually(lambda: sending.upload.state is S.COMPLETE)
+    assert sending.upload.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path=SONG,
+        state=TransferState.COMPLETE,
+        size=len(LARGE),
+        bytes_transferred=len(LARGE),
+        speed=0.0,
+        destination=None,
+        incomplete_path=None,
+        local_path=sending.root / 'Music' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
 
 
 async def test_a_file_that_is_not_shared_any_more_and_shared_again(send: Callable[[], Awaitable[Sending]]):
@@ -155,12 +552,97 @@ async def test_a_file_that_is_not_shared_any_more_and_shared_again(send: Callabl
     await sending.alice.shares.update_directory(music, access=ShareAccess.USERS)
 
     snapshot = await finished(sending.download.wait())
-    assert snapshot.state is S.FAILED  # type: ignore[attr-defined]
-    assert sending.upload.snapshot().failure.reason is TransferFailure.FILE_NOT_SHARED  # type: ignore[union-attr]
+    assert snapshot == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=SONG,
+        state=TransferState.FAILED,
+        size=len(LARGE),
+        bytes_transferred=IsInt(gt=0, lt=len(LARGE)),
+        speed=0.0,
+        destination=sending.root / 'downloads' / 'song.flac',
+        incomplete_path=IsInstance(Path),
+        local_path=None,
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=FailureInfo(
+            TransferFailure.FILE_NOT_SHARED,
+            remote_reason='File not shared.',
+            message='the peer refused : File not shared.',
+        ),
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
+    assert sending.upload.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path=SONG,
+        state=TransferState.FAILED,
+        size=len(LARGE),
+        bytes_transferred=IsInt(gt=0, lt=len(LARGE)),
+        speed=0.0,
+        destination=None,
+        incomplete_path=None,
+        local_path=sending.root / 'Music' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=FailureInfo(TransferFailure.FILE_NOT_SHARED, remote_reason=None, message='refused : File not shared.'),
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
 
     await sending.alice.shares.update_directory(music, access=ShareAccess.EVERYONE)
     await sending.download.resume()
-    await sending.is_complete()
+    await sending.without_a_limit()
+    snapshot = await finished(sending.download.wait())
+    assert snapshot == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=SONG,
+        state=TransferState.COMPLETE,
+        size=len(LARGE),
+        bytes_transferred=len(LARGE),
+        speed=0.0,
+        destination=sending.root / 'downloads' / 'song.flac',
+        incomplete_path=None,
+        local_path=sending.root / 'downloads' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
+    assert digest((sending.root / 'downloads' / 'song.flac').read_bytes()) == digest(LARGE)
+    await eventually(lambda: sending.upload.state is S.COMPLETE)
+    assert sending.upload.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path=SONG,
+        state=TransferState.COMPLETE,
+        size=len(LARGE),
+        bytes_transferred=len(LARGE),
+        speed=0.0,
+        destination=None,
+        incomplete_path=None,
+        local_path=sending.root / 'Music' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
 
 
 async def test_a_user_who_goes_and_comes_back(world: World):
@@ -171,14 +653,130 @@ async def test_a_user_who_goes_and_comes_back(world: World):
     download = await bob.transfers.download('alice', SONG)
     await eventually(lambda: uploads(alice))
     await alice.stop()
-    assert download.state is S.QUEUED
+    await eventually(lambda: download.snapshot().queue.waiting_for is not None)
+    assert download.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=SONG,
+        state=TransferState.QUEUED,
+        size=None,
+        bytes_transferred=0,
+        speed=0.0,
+        destination=world.root / 'downloads' / 'song.flac',
+        incomplete_path=None,
+        local_path=None,
+        queue=QueueInfo(QueueLocation.LOCAL, position=None, waiting_for=QueueWait.PEER_ONLINE, remote_reason=None),
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=None,
+        finished_at=None,
+        connecting_step=None,
+    )
 
     transfers = replace(alice.config.transfers, upload_slots=1)
     await alice.update_config(replace(alice.config, transfers=transfers, data_dir=world.root / 'empty'))
     await alice.start()
 
-    assert (await finished(download.wait())).state is S.COMPLETE  # type: ignore[attr-defined]
+    snapshot = await finished(download.wait())
+    assert snapshot == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=SONG,
+        state=TransferState.COMPLETE,
+        size=len(DATA),
+        bytes_transferred=len(DATA),
+        speed=0.0,
+        destination=world.root / 'downloads' / 'song.flac',
+        incomplete_path=None,
+        local_path=world.root / 'downloads' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
     assert digest((world.root / 'downloads' / 'song.flac').read_bytes()) == digest(DATA)
+
+
+async def test_a_client_that_stops_while_it_receives(send: Callable[[], Awaitable[Sending]]):
+    sending = await send()
+
+    await sending.bob.stop()
+
+    stopped = sending.download.snapshot()
+    assert stopped == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=SONG,
+        state=TransferState.QUEUED,
+        size=len(LARGE),
+        bytes_transferred=IsInt(gt=0, lt=len(LARGE)),
+        speed=0.0,
+        destination=sending.root / 'downloads' / 'song.flac',
+        incomplete_path=IsInstance(Path),
+        local_path=None,
+        queue=QueueInfo(QueueLocation.LOCAL, position=None, waiting_for=None, remote_reason=None),
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=None,
+        connecting_step=None,
+    )
+    # The last part can be written and not be counted yet
+    assert stopped.incomplete_path.stat().st_size >= stopped.bytes_transferred
+
+    await sending.bob.start()
+    await sending.without_a_limit()
+    snapshot = await finished(sending.download.wait())
+    assert snapshot == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.DOWNLOAD,
+        username='alice',
+        remote_path=SONG,
+        state=TransferState.COMPLETE,
+        size=len(LARGE),
+        bytes_transferred=len(LARGE),
+        speed=0.0,
+        destination=sending.root / 'downloads' / 'song.flac',
+        incomplete_path=None,
+        local_path=sending.root / 'downloads' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
+    assert digest((sending.root / 'downloads' / 'song.flac').read_bytes()) == digest(LARGE)
+    await eventually(lambda: sending.upload.state is S.COMPLETE)
+    assert sending.upload.snapshot() == TransferSnapshot(
+        id=IsPositiveInt,
+        direction=TransferDirection.UPLOAD,
+        username='bob',
+        remote_path=SONG,
+        state=TransferState.COMPLETE,
+        size=len(LARGE),
+        bytes_transferred=len(LARGE),
+        speed=0.0,
+        destination=None,
+        incomplete_path=None,
+        local_path=sending.root / 'Music' / 'song.flac',
+        queue=None,
+        retry=RetryInfo(attempts=0, next_attempt_at=None, last_failure=None),
+        failure=None,
+        created_at=IsNow(tz=UTC, delta=60),
+        started_at=IsNow(tz=UTC, delta=60),
+        finished_at=IsNow(tz=UTC, delta=60),
+        connecting_step=None,
+    )
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason="needs a file system that takes any name")
