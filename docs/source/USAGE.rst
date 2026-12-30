@@ -339,8 +339,8 @@ The states of a transfer
      - Stopped by the application, what was received is deleted
 
 
-Downloads that wait
--------------------
+Why a download is queued
+------------------------
 
 A download that is ``QUEUED`` usually waits for its turn at the other user. When it waits for
 something else, ``snapshot().queue.waiting_for`` tells what:
@@ -364,12 +364,19 @@ something else, ``snapshot().queue.waiting_for`` tells what:
 
 You do not have to do anything for this. A download that was interrupted goes on from where it was
 
-The delay of ``RETRY`` gets longer with every failure. This goes on without end, unless
-:class:`~aioslsk.config.RetryPolicy` has a maximum. Then the download becomes ``FAILED``
+The delay of ``RETRY`` gets longer with every failure. By default there is no limit to the number of
+tries. If you set one with :class:`~aioslsk.config.RetryPolicy`, the download is ``FAILED`` once that
+limit is reached
 
-With ``REFUSED``, ``snapshot().queue.remote_reason`` has the reason that the user gave, for example
-``Too many files``. It does not count as a failure. Refused for another reason, such as a file that
-is not shared, the download becomes ``FAILED``
+A download is ``REFUSED`` when the user gives one of these reasons, which you can find in
+``snapshot().queue.remote_reason``:
+
+* ``Too many files``: you have too many files in the queue of the user
+* ``Too many megabytes``: the files that you have in the queue of the user are too large together
+* ``Pending shutdown.``: the client of the user is closing
+
+These do not count as a failure. For any other reason, such as ``File not shared.``, the download is
+``FAILED`` and is not asked for again
 
 
 Managing transfers
