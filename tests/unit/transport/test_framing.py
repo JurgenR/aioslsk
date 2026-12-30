@@ -5,7 +5,7 @@ import struct
 
 import pytest
 
-from aioslsk._transport.constants import FRAME_READ_CHUNK
+from aioslsk._transport.constants import FRAME_PROGRESS_SIZE
 from aioslsk._transport.framing import read_frame
 from aioslsk.protocol import obfuscation
 from aioslsk.protocol.codec import DEFAULT_LIMITS, Channel, ProtocolLimits
@@ -188,14 +188,14 @@ class TestAdmissionAndProgress:
         assert admitted == []
 
     async def test_a_large_body_is_read_in_pieces_with_progress(self):
-        length = FRAME_READ_CHUNK * 2 + 10
+        length = FRAME_PROGRESS_SIZE * 2 + 10
         reader = RecordingReader(struct.pack('<I', length) + b'\x01' * length)
         calls: list[int] = []
 
         frame = await read_frame(reader, Channel.PEER, progress=lambda: calls.append(len(calls)))
 
         assert frame == struct.pack('<I', length) + b'\x01' * length
-        assert reader.requests == [4, FRAME_READ_CHUNK, FRAME_READ_CHUNK, 10]
+        assert reader.requests == [4, FRAME_PROGRESS_SIZE, FRAME_PROGRESS_SIZE, 10]
         assert len(calls) == 3
 
     async def test_a_small_body_is_read_at_once(self):
@@ -206,10 +206,10 @@ class TestAdmissionAndProgress:
         assert reader.requests == [4, 6]
 
     async def test_the_stream_ending_inside_a_large_body(self):
-        length = FRAME_READ_CHUNK * 2
-        reader = RecordingReader(struct.pack('<I', length) + b'\x01' * (FRAME_READ_CHUNK + 5))
+        length = FRAME_PROGRESS_SIZE * 2
+        reader = RecordingReader(struct.pack('<I', length) + b'\x01' * (FRAME_PROGRESS_SIZE + 5))
 
         with pytest.raises(IncompleteFrameError) as info:
             await read_frame(reader, Channel.PEER, progress=lambda: None)
 
-        assert info.value.received == FRAME_READ_CHUNK + 5
+        assert info.value.received == FRAME_PROGRESS_SIZE + 5

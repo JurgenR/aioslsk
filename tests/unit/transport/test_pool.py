@@ -18,7 +18,7 @@ from aioslsk._transport.types import CloseReason, PeerKind
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.tasks import TaskScope
 from aioslsk.protocol.codec import Channel
-from aioslsk.protocol.messages import PeerPlaceInQueueRequest, PeerUserInfoRequest
+from aioslsk.protocol.messages import PeerPlaceInQueueRequest, PeerUserInfoReply, PeerUserInfoRequest
 from tests.waiting import eventually
 
 from .helpers import Streams, socket_pair
@@ -74,9 +74,11 @@ def pool(connector: FakeConnector, requests: RequestRegistry, scope: TaskScope, 
     return PeerPool(connector, router, requests, scope)  # type: ignore[arg-type]
 
 
-def make_connection(streams: Streams, username: str, decoder: Decoder, clock: ManualClock) -> MessageConnection:
+def make_connection(
+    streams: Streams, username: str, decoder: Decoder, clock: ManualClock, **timeouts: float
+) -> MessageConnection:
     return MessageConnection(
-        streams.reader, streams.writer, Channel.PEER, decoder=decoder, clock=clock, username=username
+        streams.reader, streams.writer, Channel.PEER, decoder=decoder, clock=clock, username=username, **timeouts
     )
 
 
@@ -137,6 +139,18 @@ class TestGet:
             with pytest.raises(asyncio.CancelledError):
                 await leaving
             await pool.close()
+
+    async def test_a_caller_that_leaves_while_the_connect_is_stopped(self, pool: PeerPool, connector: FakeConnector):
+        """It was cancelled itself, so it does not get the error of the pool"""
+        leaving = asyncio.ensure_future(pool.get('alice'))
+        await eventually(lambda: connector.calls)
+        connect = pool._connecting['alice']
+
+        connect.add_done_callback(lambda _: leaving.cancel())
+        await pool.close()
+
+        with pytest.raises(asyncio.CancelledError):
+            await leaving
 
     async def test_a_connection_that_ends_is_forgotten(
         self, pool: PeerPool, connector: FakeConnector, decoder: Decoder, clock: ManualClock
@@ -264,6 +278,48 @@ class TestClosing:
             assert not first.closed.done()
             assert second.close_reason is CloseReason.OVERLOADED
             await pool.close()
+
+
+class TestUnused:
+    """A second connection to a user, that the user may send a reply over"""
+
+    @pytest_asyncio.fixture
+    async def unused(self, pool: PeerPool, decoder: Decoder, clock: ManualClock) -> AsyncIterator[MessageConnection]:
+        async with socket_pair() as (ours, _):
+            connection = make_connection(ours, 'alice', decoder, clock, read_timeout=60, unused_timeout=10)
+            pool.adopt(incoming(connection))
+            yield connection
+            await pool.close()
+
+    async def test_it_is_closed_when_nothing_is_expected(
+        self, pool: PeerPool, unused: MessageConnection, clock: ManualClock
+    ):
+        await clock.advance(10)
+
+        assert unused.close_reason is CloseReason.TIMEOUT
+        await eventually(lambda: len(pool) == 0)
+
+    async def test_it_stays_while_a_reply_is_expected(
+        self, unused: MessageConnection, requests: RequestRegistry, clock: ManualClock
+    ):
+        async with requests.expect(PeerUserInfoReply.Request, peer='alice'):
+            await clock.advance(59)
+
+            assert unused.close_reason is None
+
+    async def test_a_reply_of_somebody_else_does_not_matter(
+        self, unused: MessageConnection, requests: RequestRegistry, clock: ManualClock
+    ):
+        async with requests.expect(PeerUserInfoReply.Request, peer='bob'):
+            await clock.advance(10)
+
+            assert unused.close_reason is CloseReason.TIMEOUT
+
+    async def test_it_stays_while_work_uses_it(self, pool: PeerPool, unused: MessageConnection, clock: ManualClock):
+        with pool.busy(unused):
+            await clock.advance(59)
+
+            assert unused.close_reason is None
 
 
 class TestOutgoingLimit:

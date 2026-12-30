@@ -8,11 +8,24 @@ SERVER_PING_INTERVAL: float = 5 * 60
 SERVER_READ_TIMEOUT: float = SERVER_PING_INTERVAL * 2
 """Idle time after which the server connection is considered dead"""
 
+SERVER_KEEPALIVE_IDLE: int = 10
+"""Time without traffic before the operating system checks the connection"""
+SERVER_KEEPALIVE_INTERVAL: int = 2
+"""Time between two checks when the previous one was not answered"""
+SERVER_KEEPALIVE_COUNT: int = 10
+"""Unanswered checks after which the connection is considered dead"""
+
 PEER_CONNECT_TIMEOUT: float = 10
 """Direct connection timeout"""
 PEER_INDIRECT_CONNECT_TIMEOUT: float = 60
+PEER_LATE_CONNECT_TIMEOUT: float = 10
+"""Time the other attempt of a race gets once the first one has succeeded"""
 PEER_INIT_TIMEOUT: float = 10
 """Time an incoming connection has to send its first message"""
+PEER_UNUSED_TIMEOUT: float = 10
+"""Time after which a peer connection is closed on which nothing was sent or
+received
+"""
 PEER_READ_TIMEOUT: float = 60
 """Idle time after which a peer or distributed connection is closed"""
 NO_ADDRESS: str = '0.0.0.0'
@@ -72,4 +85,6 @@ FRAME_MEMORY: int = 256 * 1024 * 1024
 MAX_POOL_CONNECTIONS: int = 1024
 """Open connections of type ``P`` in total, more are closed"""
 FRAME_READ_CHUNK: int = 256 * 1024
-"""Bytes read at a time from the body of a frame, between two idle checks"""
+"""Most bytes read at a time from a body that is taken in pieces"""
+FRAME_PROGRESS_SIZE: int = 64 * 1024
+"""Bytes of a frame that a peer has to send within the read timeout"""

@@ -1,6 +1,7 @@
 """The server link against a scripted server"""
 
 import asyncio
+import socket
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock
 
@@ -9,6 +10,7 @@ import pytest_asyncio
 
 from aioslsk._model.config import Credentials, NetworkConfig
 from aioslsk._model.errors import AuthenticationError
+from aioslsk._transport import server_link
 from aioslsk._transport.constants import SERVER_LOGIN_TIMEOUT, SERVER_PING_INTERVAL
 from aioslsk._transport.decoder import Decoder
 from aioslsk._transport.errors import ConnectionLost
@@ -265,6 +267,24 @@ class TestReading:
 
 
 class TestKeepalive:
+    async def test_the_operating_system_checks_the_connection(self, setup: Setup):
+        await connect_and_login(setup)
+        sock = setup.link._require()._writer.get_extra_info('socket')
+
+        assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)
+        for name, value in server_link.KEEPALIVE_OPTIONS:
+            if hasattr(socket, name):
+                assert sock.getsockopt(socket.IPPROTO_TCP, getattr(socket, name)) == value
+
+        await setup.link.close()
+
+    async def test_an_option_that_cannot_be_set_does_not_matter(self):
+        class Refusing:
+            def setsockopt(self, *args: object) -> None:
+                raise OSError("no")
+
+        server_link.enable_keepalive(Refusing())  # type: ignore[arg-type]
+
     async def test_a_ping_goes_out_every_interval(self, setup: Setup, clock: ManualClock):
         await connect_and_login(setup)
         setup.link.start_reading()

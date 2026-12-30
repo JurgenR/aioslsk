@@ -9,7 +9,7 @@ import zlib
 import pytest
 import pytest_asyncio
 
-from aioslsk._transport.constants import DISCONNECT_TIMEOUT, FRAME_READ_CHUNK
+from aioslsk._transport.constants import DISCONNECT_TIMEOUT, FRAME_PROGRESS_SIZE
 from aioslsk._transport.connection import FileConnection, MessageConnection
 from aioslsk._transport.decoder import Decoder
 from aioslsk._transport.errors import ConnectionLost, ConnectionOverloaded
@@ -274,6 +274,62 @@ class TestIdleTimeout:
             await conn.close()
 
             assert clock.pending_timers == 0
+
+
+class TestUnusedTimeout:
+    """A connection on which nothing was sent or received yet"""
+
+    async def test_it_is_closed_early(self, clock: ManualClock):
+        async with socket_pair() as (a, _):
+            conn = connection(a, clock, read_timeout=60, unused_timeout=10)
+
+            await clock.advance(9)
+            assert conn.close_reason is None
+
+            await clock.advance(1)
+            assert conn.close_reason is CloseReason.TIMEOUT
+            await conn.close()
+
+    async def test_sending_gives_it_the_read_timeout(self, clock: ManualClock):
+        async with socket_pair() as (a, _):
+            conn = connection(a, clock, read_timeout=60, unused_timeout=10)
+            await clock.advance(9)
+            await conn.send(PeerUserInfoRequest.Request())
+
+            await clock.advance(59)
+            assert conn.close_reason is None
+
+            await clock.advance(1)
+            assert conn.close_reason is CloseReason.TIMEOUT
+            await conn.close()
+
+    async def test_a_first_message_that_begins_to_arrive_does_too(self, clock: ManualClock):
+        async with socket_pair() as (a, b):
+            conn = connection(a, clock, read_timeout=60, unused_timeout=10)
+            task = asyncio.create_task(collect(conn, 1))
+            data = PeerPlaceInQueueRequest.Request('x' * 1000).serialize()
+            await clock.advance(9)
+            b.writer.write(data[:100])
+            await eventually(lambda: conn._used)
+
+            await clock.advance(59)
+            assert conn.close_reason is None
+
+            b.writer.write(data[100:])
+            assert await task == [PeerPlaceInQueueRequest.Request('x' * 1000)]
+            await conn.close()
+
+    async def test_while_it_is_needed_it_has_the_read_timeout(self, clock: ManualClock):
+        async with socket_pair() as (a, _):
+            conn = connection(a, clock, read_timeout=60, unused_timeout=10)
+            conn.needed = lambda: True
+
+            await clock.advance(59)
+            assert conn.close_reason is None
+
+            await clock.advance(1)
+            assert conn.close_reason is CloseReason.TIMEOUT
+            await conn.close()
 
 
 class TestAbort:
@@ -837,7 +893,7 @@ class TestFrameMemory:
 
 class TestLargeFrames:
     async def test_a_large_frame_that_keeps_arriving_is_not_idle(self, clock: ManualClock):
-        message = PeerPlaceInQueueRequest.Request('x' * (FRAME_READ_CHUNK * 3))
+        message = PeerPlaceInQueueRequest.Request('x' * (FRAME_PROGRESS_SIZE * 3))
         data = message.serialize()
         async with socket_pair() as (a, b):
             conn = connection(a, clock, read_timeout=60)
@@ -857,11 +913,11 @@ class TestLargeFrames:
             await conn.close()
 
     async def test_a_frame_that_stops_arriving_is_idle(self, clock: ManualClock):
-        message = PeerPlaceInQueueRequest.Request('x' * (FRAME_READ_CHUNK * 3))
+        message = PeerPlaceInQueueRequest.Request('x' * (FRAME_PROGRESS_SIZE * 3))
         async with socket_pair() as (a, b):
             conn = connection(a, clock, read_timeout=60)
             receiving = asyncio.ensure_future(conn.receive())
-            b.writer.write(message.serialize()[: FRAME_READ_CHUNK + 100])
+            b.writer.write(message.serialize()[: FRAME_PROGRESS_SIZE + 100])
             await b.writer.drain()
             await let_the_loop_run()
 

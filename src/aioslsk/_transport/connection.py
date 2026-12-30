@@ -117,6 +117,9 @@ class MessageConnection:
     :param obfuscated: whether the frames are obfuscated
     :param read_timeout: idle time (nothing read and nothing sent) after which
         the connection is closed with :attr:`.CloseReason.TIMEOUT`
+    :param unused_timeout: as ``read_timeout``, for a connection on which
+        nothing was sent or received since it was made. See also
+        :attr:`needed`
     :param high_water: bytes that may wait in the write buffer before
         :meth:`send_nowait` refuses to write more
     :param budget: where the memory for the frames that are read is reserved,
@@ -134,6 +137,7 @@ class MessageConnection:
         username: str | None = None,
         obfuscated: bool = False,
         read_timeout: float = PEER_READ_TIMEOUT,
+        unused_timeout: float | None = None,
         write_timeout: float = WRITE_TIMEOUT,
         high_water: int = WRITE_HIGH_WATER,
         budget: ByteBudget | None = None,
@@ -153,16 +157,23 @@ class MessageConnection:
         """Tells by the message code where a body goes that is read in pieces,
         ``None`` for one that is read as a whole
         """
+        self.needed: Callable[[], bool] | None = None
+        """Tells whether something is still expected of a connection that was
+        not used yet, it then has the whole read timeout
+        """
         self.closed: asyncio.Future[CloseReason] = asyncio.get_running_loop().create_future()
         self._reader: asyncio.StreamReader = reader
         self._writer: asyncio.StreamWriter = writer
         self._decoder: Decoder = decoder
         self._clock: Clock = clock if clock is not None else SystemClock()
         self._read_timeout: float = read_timeout
+        self._unused_timeout: float = read_timeout if unused_timeout is None else unused_timeout
         self._write_timeout: float = write_timeout
         self._high_water: int = high_water
         self._budget: ByteBudget | None = budget
         self._reserved: int = 0
+        self._used: bool = False
+        """Something was written, or a message has begun to come in"""
         self._waits_for_us: bool = False
         """Not reading, for memory or for who takes a body in pieces"""
         self._written: int = 0
@@ -181,7 +192,7 @@ class MessageConnection:
         """When something came in of a body that is read in pieces, ``None``
         outside of one. What we send does not keep such a body waiting
         """
-        self._idle: TimerHandle | None = self._clock.call_later(read_timeout, self._on_idle)
+        self._idle: TimerHandle | None = self._clock.call_later(self._unused_timeout, self._on_idle)
         self._deadline: TimerHandle | None = None
         """When a closed connection drops what the peer did not take"""
 
@@ -314,6 +325,7 @@ class MessageConnection:
                 if not valid():
                     return False
 
+                self._used = True
                 self._unsent = len(data)
                 self._written += len(data)
                 self._touch()
@@ -406,6 +418,7 @@ class MessageConnection:
         else:
             self._put(data)
 
+        self._used = True
         self._written += len(data)
         self._touch()
 
@@ -451,6 +464,8 @@ class MessageConnection:
             if header is None:
                 return None
 
+            self._used = True
+            self._touch()
             sink = None
             if self.body_sink is not None:
                 message_id = await read_message_id(self._reader, header)
@@ -537,13 +552,20 @@ class MessageConnection:
             self._touch()
 
         last = self._last_activity if self._last_piece is None else self._last_piece
-        remaining = last + self._read_timeout - self._clock.monotonic()
+        timeout = self._idle_timeout()
+        remaining = last + timeout - self._clock.monotonic()
         if remaining > 0:
             self._idle = self._clock.call_later(remaining, self._on_idle)
             return
 
-        logger.debug("%s idle timeout after %s seconds", self, self._read_timeout)
+        logger.debug("%s idle timeout after %s seconds", self, timeout)
         self._abort(CloseReason.TIMEOUT)
+
+    def _idle_timeout(self) -> float:
+        if self._used or (self.needed is not None and self.needed()):
+            return self._read_timeout
+
+        return self._unused_timeout
 
     def _abort(self, reason: CloseReason) -> None:
         """Close the transport and record why, the first reason wins

@@ -43,6 +43,9 @@ class PeerPool:
       caller that gives up does not stop it for the others
     * Several established connections to a user are fine, only the attempts to
       make one are shared
+    * A connection on which nothing is sent or received is closed early, such as
+      the second one of a race, unless a reply of the user is expected: it may
+      come over that connection
     * A connection that the peer opened is closed when it is no longer needed,
       see :meth:`close_if_idle`. The others close on the idle timeout
     """
@@ -91,13 +94,13 @@ class PeerPool:
             self._connecting[username] = task
             task.add_done_callback(lambda _: self._connecting.pop(username, None))
 
-        try:
-            result = await asyncio.shield(task)
-        except asyncio.CancelledError:
-            if task.cancelled():  # the pool stopped the connect, this caller was not cancelled
-                raise PeerError("the pool is closed") from None
-            raise
+        # Does not cancel the task when this caller is cancelled, and raises
+        # only for this caller: the pool may be stopping the connect meanwhile
+        await asyncio.wait([task])
+        if task.cancelled():
+            raise PeerError("the pool is closed")
 
+        result = task.result()
         if isinstance(result, PeerError):
             raise result
         return result
@@ -160,13 +163,7 @@ class PeerPool:
         :return: whether it is being closed
         """
         state = self._states.get(connection)
-        if state is None or not state.opened_by_peer or state.busy:
-            return False
-
-        if connection.username is not None and self._requests.pending_for_peer(connection.username):
-            return False
-
-        if connection.buffered:
+        if state is None or not state.opened_by_peer or self._needed(connection) or connection.buffered:
             return False
 
         # At once, so that nobody gets it from the pool from here on. Nothing is
@@ -226,9 +223,18 @@ class PeerPool:
             return False
 
         connection.body_sink = partial(self._requests.body_sink, connection)
+        connection.needed = partial(self._needed, connection)
         self._states[connection] = _State(connection, opened_by_peer)
         self._by_user.setdefault(username, []).append(connection)
         return True
+
+    def _needed(self, connection: MessageConnection) -> bool:
+        """Whether work uses the connection or a reply of the user may come"""
+        state = self._states.get(connection)
+        if state is not None and state.busy:
+            return True
+
+        return connection.username is not None and self._requests.pending_for_peer(connection.username) > 0
 
     async def _read(self, connection: MessageConnection) -> None:
         try:

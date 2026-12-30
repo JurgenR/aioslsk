@@ -24,13 +24,14 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from functools import partial
 import logging
 from typing import cast
 
 from .._model.config import Credentials, NetworkConfig
 from .._model.enums import PeerConnectMode
 from .._model.errors import PeerError, RequestTimeoutError
-from .._util.clock import Clock, SystemClock
+from .._util.clock import Clock, SystemClock, TimerHandle
 from .._util.config_view import ConfigView
 from .._util.tasks import TaskScope
 from .._util.tickets import TicketGenerator
@@ -43,7 +44,9 @@ from .constants import (
     NO_ADDRESS,
     PEER_CONNECT_TIMEOUT,
     PEER_INDIRECT_CONNECT_TIMEOUT,
+    PEER_LATE_CONNECT_TIMEOUT,
     PEER_READ_TIMEOUT,
+    PEER_UNUSED_TIMEOUT,
 )
 from .decoder import Decoder
 from .errors import ConnectionLost
@@ -64,6 +67,9 @@ logger = logging.getLogger(__name__)
 
 PeerConnection = MessageConnection | FileConnection
 
+_Attempt = asyncio.Task[PeerConnection | None]
+"""One way to connect, without a result when it failed"""
+
 
 @dataclass(frozen=True, slots=True)
 class Streams:
@@ -80,7 +86,11 @@ class Streams:
 
 @dataclass(frozen=True, slots=True)
 class IncomingPeer:
-    """A connection that a peer asked for, ready to be taken over"""
+    """A connection that a peer asked for, ready to be taken over
+
+    Or the additional one of a race, that we asked for and do not need. It is
+    treated the same way, the peer may use it
+    """
 
     username: str
     kind: PeerKind
@@ -190,26 +200,26 @@ class PeerConnector:
                 return
 
             connection = self._make_connection(kind, init.username, streams, 'incoming')
-            await self._deliver(IncomingPeer(init.username, kind, connection, init.ticket, indirect=False))
+            self._deliver(IncomingPeer(init.username, kind, connection, init.ticket, indirect=False))
 
         elif self._pierce.resolve(init.ticket, streams) == 0:
             logger.debug("unknown ticket in pierce firewall message : %d", init.ticket)
             streams.close()
 
-    async def _deliver(self, incoming: IncomingPeer) -> None:
+    def _deliver(self, incoming: IncomingPeer) -> None:
         acceptor = self._acceptors.get(incoming.kind)
         if acceptor is None:
             logger.warning(
                 "unsupported connection type %s, closing connection from %s", incoming.kind.name, incoming.username
             )
-            await incoming.connection.close()
+            incoming.connection.abort()
             return
 
         try:
             acceptor(incoming)
         except Exception:
             logger.exception("failed to accept incoming %s connection", incoming.kind.name)
-            await incoming.connection.close()
+            incoming.connection.abort()
             if self._scope.strict:
                 raise
 
@@ -229,11 +239,17 @@ class PeerConnector:
     async def _race(self, ticket: int, username: str, kind: PeerKind, address: Endpoint | None) -> PeerConnection:
         """Try both ways at once, the first connection that arrives wins
 
-        Every connection that an attempt makes is returned to the caller or
-        closed here, whatever happens in between: the caller is cancelled,
-        the other attempt fails or a second attempt succeeds as well
+        The request to the server cannot be taken back: the peer may connect
+        after the direct connection was made, and choose to send its messages
+        over that connection. The other way around, a peer that has our
+        ``PeerInit`` may choose the direct one. So for peer connections the
+        other one is not closed, see :meth:`_keep`
+
+        Every connection that an attempt makes is returned to the caller,
+        handed to the acceptor or closed, whatever happens in between: the
+        caller is cancelled, the other attempt fails or succeeds as well
         """
-        tasks: list[asyncio.Task[PeerConnection | None]] = []
+        tasks: list[_Attempt] = []
         winner: PeerConnection | None = None
         try:
             tasks.append(
@@ -249,16 +265,25 @@ class PeerConnector:
                 )
             )
 
-            winner = await self._first(tasks)
-            if winner is None:
+            first = await self._first(tasks)
+            if first is None:
                 raise PeerError(f"failed to connect to {username} (kind={kind.value}, ticket={ticket})")
 
-            # The losers have to be over before the winner is handed out: one
-            # of them may have a connection of its own by now
-            for task in tasks:
-                task.cancel()
-            await asyncio.wait(tasks)
-            _abort_all(tasks, except_for=winner)
+            direct, indirect = tasks
+            winner = first.result()
+            assert winner is not None
+            other = indirect if first is direct else direct
+            # A direct attempt that is not done did not send its PeerInit yet,
+            # the peer does not know who it is from and cannot use it
+            if kind is PeerKind.PEER and (other is indirect or other.done()):
+                self._keep(other, username, ticket)
+                return winner
+
+            # It has to be over before the winner is handed out: it may have a
+            # connection of its own by now
+            other.cancel()
+            await asyncio.wait([other])
+            _abort_result(other)
             return winner
 
         except BaseException:
@@ -270,22 +295,37 @@ class PeerConnector:
             raise
 
     @staticmethod
-    async def _first(tasks: list[asyncio.Task[PeerConnection | None]]) -> PeerConnection | None:
-        """The first connection an attempt makes, ``None`` if none does"""
-        winner: PeerConnection | None = None
-        pending = set(tasks)
-        while pending and winner is None:
-            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                found = task.result()
-                if found is None:
-                    continue
-                if winner is None:
-                    winner = found
-                else:
-                    found.abort()  # two attempts made it at the same time
+    async def _first(tasks: list[_Attempt]) -> _Attempt | None:
+        """The first attempt that makes a connection, ``None`` if none does
 
-        return winner
+        When both made one the direct connection is preferred
+        """
+        pending = set(tasks)
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            made = [task for task in tasks if task in done and task.result() is not None]
+            if made:
+                return made[0]
+
+        return None
+
+    def _keep(self, attempt: _Attempt, username: str, ticket: int) -> None:
+        """Let the other attempt of a race finish, for a limited time
+
+        Its connection goes to the acceptor, as one that nobody here asked for
+        """
+        timer = self._clock.call_later(PEER_LATE_CONNECT_TIMEOUT, attempt.cancel)
+        attempt.add_done_callback(partial(self._kept, timer, username, ticket))
+
+    def _kept(self, timer: TimerHandle, username: str, ticket: int, attempt: _Attempt) -> None:
+        timer.cancel()
+        if attempt.cancelled() or attempt.exception() is not None:
+            return
+
+        connection = attempt.result()
+        if connection is not None:
+            logger.debug("%s kept as an additional connection", connection)
+            self._deliver(IncomingPeer(username, PeerKind.PEER, connection, ticket, indirect=False))
 
     @staticmethod
     async def _attempt(attempt: Callable[[], Awaitable[PeerConnection]]) -> PeerConnection | None:
@@ -413,6 +453,7 @@ class PeerConnector:
             username=username,
             obfuscated=streams.obfuscated and kind is PeerKind.PEER,
             read_timeout=PEER_READ_TIMEOUT,
+            unused_timeout=PEER_UNUSED_TIMEOUT if kind is PeerKind.PEER else None,
             budget=self._decoder.frames,
         )
         logger.debug("%s connected (%s%s)", connection, how, ', obfuscated' if connection.obfuscated else '')
@@ -458,7 +499,7 @@ class PeerConnector:
             return
 
         connection = self._make_connection(kind, request.username, streams, 'outgoing, indirect')
-        await self._deliver(IncomingPeer(request.username, kind, connection, request.ticket, indirect=True))
+        self._deliver(IncomingPeer(request.username, kind, connection, request.ticket, indirect=True))
 
     def _refuse(self, request: m.ConnectToPeer.Response) -> None:
         try:
@@ -467,24 +508,14 @@ class PeerConnector:
             logger.debug("failed to report %s as unreachable : not connected to the server", request.username)
 
 
-def _abort_all(tasks: list[asyncio.Task[PeerConnection | None]], *, except_for: PeerConnection) -> None:
-    """Close the connections that finished attempts made, but the winner"""
-    for task in tasks:
-        if task.cancelled() or task.exception() is not None:
-            continue
-        extra = task.result()
-        if extra is not None and extra is not except_for:
-            extra.abort()
-
-
-def _abandon(tasks: list[asyncio.Task[PeerConnection | None]]) -> None:
+def _abandon(tasks: list[_Attempt]) -> None:
     """Stop the attempts and close whatever connection they end up with"""
     for task in tasks:
         task.cancel()
         task.add_done_callback(_abort_result)
 
 
-def _abort_result(task: asyncio.Task[PeerConnection | None]) -> None:
+def _abort_result(task: _Attempt) -> None:
     if task.cancelled() or task.exception() is not None:
         return
     connection = task.result()
