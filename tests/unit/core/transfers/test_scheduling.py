@@ -1111,7 +1111,7 @@ class TestWhatTheEventsShow:
         assert event.queue is not None and event.queue.waiting_for is QueueWait.RETRY
         assert event == h.service.snapshot(record)
 
-    async def test_the_queued_event_of_a_transfer_whose_peer_is_away_says_so(self, h: Harness):
+    async def test_the_queued_event_of_a_transfer_whose_peer_is_offline_says_so(self, h: Harness):
         h.users.statuses['alice'] = UserStatus.OFFLINE
         record = await h.download()
         await h.settle()
@@ -1262,6 +1262,64 @@ class TestLateReplies:
         assert record.activity.queue is not None and record.activity.queue.position == 4
 
 
+class TestPlacesOfAFailedRequest:
+    """The peer dropped the file: the place that it had is not one any more"""
+
+    @staticmethod
+    def place(record: TransferRecord) -> int | None:
+        queue = record.activity.queue
+        assert queue is not None
+        return queue.position
+
+    @pytest_asyncio.fixture
+    async def placed(self, h: Harness) -> TransferRecord:
+        h.users.statuses['alice'] = UserStatus.ONLINE
+        record = await h.download()
+        await h.settle()
+        h.controller.place_in_queue(record, 7)
+        assert self.place(record) == 7
+        return record
+
+    async def check_places(self, h: Harness, record: TransferRecord) -> None:
+        """No place is shown until there is one for the next request"""
+        assert record.activity.queue == QueueInfo(QueueLocation.LOCAL, waiting_for=QueueWait.RETRY)
+
+        h.controller.place_in_queue(record, 9)
+        assert self.place(record) is None
+
+        await h.clock.advance(h.policy.initial_backoff.total_seconds() * 2)
+        await h.settle()
+        assert h.peers.asked() == 2
+        assert record.activity.queue == QueueInfo(QueueLocation.REMOTE)
+
+        h.controller.place_in_queue(record, 3)
+        assert self.place(record) == 3
+
+    async def test_the_peer_says_that_its_upload_failed(self, h: Harness, placed: TransferRecord):
+        h.controller.upload_failed(placed)
+
+        await self.check_places(h, placed)
+
+    async def test_a_try_that_failed(self, h: Harness, placed: TransferRecord):
+        await h.fail_try(placed)
+
+        await self.check_places(h, placed)
+
+    async def test_the_place_that_is_asked_for_while_it_waits(self, h: Harness, placed: TransferRecord):
+        h.controller.upload_failed(placed)
+
+        async def reply() -> None:
+            await h.settle()
+            message = m.PeerPlaceInQueueReply.Request(FILE, 4)
+            h.requests.resolve(message, FakeConnection(Channel.PEER, 'alice'))  # type: ignore[arg-type]
+            h.controller.place_in_queue(placed, 4)
+
+        h.scope.spawn(reply(), name='reply')
+
+        assert await h.controller.request_place_in_queue(placed) == 4
+        assert self.place(placed) == 4
+
+
 class TestStatusesThatCoalesce:
     async def test_a_peer_that_came_back_and_changed_status_still_starts_at_once(self, h: Harness):
         h.users.statuses['alice'] = UserStatus.OFFLINE
@@ -1290,6 +1348,25 @@ class TestStatusesThatCoalesce:
         assert record.data.retry.next_attempt_at is not None
         assert record.activity.queue is not None and record.activity.queue.waiting_for is QueueWait.PEER_ONLINE
         assert h.peers.asked() == 0
+
+    async def test_an_older_status_does_not_end_the_delay_of_a_new_failure(self, h: Harness):
+        # Asked for without a status, so the user can still come online
+        record = await h.download()
+        await h.clock.advance(STATUS_TIMEOUT + SWEEP_INTERVAL)
+        await h.settle()
+        assert h.peers.asked() == 1
+
+        h.online()
+        h.controller.upload_failed(record)
+        next_at = record.data.retry.next_attempt_at
+        assert next_at is not None
+        await h.settle()
+
+        assert record.data.retry.next_attempt_at == next_at
+        assert h.peers.asked() == 1
+        await h.clock.advance(next_at.timestamp() - h.now)
+        await h.settle()
+        assert h.peers.asked() == 2
 
 
 class TestAdmissionThatFails:
