@@ -6,17 +6,17 @@ import errno
 import logging
 from typing import Protocol
 
-from ..._model.enums import AttemptStep, TransferFailure
-from ..._model.errors import PeerError, StoreError
-from ..._model.storage import DownloadStorage, PartialWriter
-from ..._transport.connection import FileConnection
-from ..._transport.errors import ConnectionLost
-from ..._util.clock import Clock
-from ..._util.tasks import run_to_completion
-from ...protocol import messages as m
-from .attempts import REASON_CANCELLED, REASON_COMPLETE, AttemptOutcome, AttemptRunner, TransferAttempt
-from .record import TransferRecord
-from .service import TransferService
+from ...._model.enums import AttemptStep, TransferFailure
+from ...._model.errors import PeerError, StoreError
+from ...._model.storage import DownloadStorage, PartialWriter
+from ...._transport.connection import FileConnection
+from ...._transport.errors import ConnectionLost
+from ...._util.clock import Clock
+from ...._util.tasks import run_to_completion
+from ....protocol import messages as m
+from ..attempts import REASON_CANCELLED, REASON_COMPLETE, AttemptOutcome, AttemptRunner, TransferAttempt
+from ..record import TransferRecord
+from ..service import TransferService
 
 __all__ = ['DownloadReceiver']
 

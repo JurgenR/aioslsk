@@ -14,22 +14,22 @@ import logging
 import os
 from typing import BinaryIO, Protocol
 
-from ..._model.enums import AttemptStep, TransferFailure
-from ..._model.errors import PeerError
-from ..._model.hooks import Reject
-from ..._transport.connection import FileConnection
-from ..._transport.connector import PeerConnection
-from ..._transport.errors import ConnectionLost
-from ..._transport.requests import RequestRegistry
-from ..._transport.types import PeerKind
-from ..._util.clock import Clock
-from ..._util.tasks import run_to_completion, run_uninterruptible
-from ...protocol import messages as m
-from ..shares.source import NotSharedError
-from .attempts import REASON_QUEUED, REASON_READ_ERROR, AttemptOutcome, AttemptRunner, TransferAttempt
-from .requester import PeerSender
-from .retry import failure_for_reason
-from .service import TransferService
+from ...._model.enums import AttemptStep, TransferFailure
+from ...._model.errors import PeerError
+from ...._model.hooks import Reject
+from ...._transport.connection import FileConnection
+from ...._transport.connector import PeerConnection
+from ...._transport.errors import ConnectionLost
+from ...._transport.requests import RequestRegistry
+from ...._transport.types import PeerKind
+from ...._util.clock import Clock
+from ...._util.tasks import run_to_completion, run_uninterruptible
+from ....protocol import messages as m
+from ...ask import PeerSender
+from ...shares.source import NotSharedError
+from ..attempts import REASON_QUEUED, REASON_READ_ERROR, AttemptOutcome, AttemptRunner, TransferAttempt
+from ..retry import failure_for_reason
+from ..service import TransferService
 from .upload_rules import UploadRules
 
 __all__ = ['FileConnector', 'UploadSender']

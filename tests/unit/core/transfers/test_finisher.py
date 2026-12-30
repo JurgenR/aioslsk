@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-from aioslsk._core.transfers.destination import DestinationPlanner
+from aioslsk._core.transfers.downloads.destination import DestinationPlanner
 from aioslsk._core.storage.finaliser import FinalisationRecord, Phase, Strategy
 from aioslsk._core.storage.memory import MemoryDownloadStorage
 from aioslsk._core.transfers.record import InvalidTransition, TransferRecord, snapshot_of

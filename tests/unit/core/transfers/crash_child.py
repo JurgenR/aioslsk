@@ -10,7 +10,7 @@ import asyncio
 from pathlib import Path
 import sys
 
-from aioslsk._core.transfers.destination import DestinationPlanner
+from aioslsk._core.transfers.downloads.destination import DestinationPlanner
 from aioslsk._util.fileops import FileOps
 from tests.unit.core.transfers.helpers import FakeUsers, make_controller
 from aioslsk._core.transfers.record import snapshot_of

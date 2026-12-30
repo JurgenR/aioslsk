@@ -20,18 +20,18 @@ from ..._util.clock import Clock
 from ..._util.config_view import ConfigView
 from ..._util.tasks import ScopeClosedError, TaskScope
 from ..._util.timers import BackgroundTask
+from ..ask import PeerSender
 from ..session import SessionInfo
 from .attempts import AttemptOutcome, AttemptRunner, TransferAttempt
-from .destination import DestinationPlanner
-from .downloads import Downloads
+from .downloads.destination import DestinationPlanner
+from .downloads.downloads import Downloads
+from .downloads.receiver import DownloadReceiver
 from .progress import ProgressReporter
-from .receiver import DownloadReceiver
 from .record import ACTIVE, FINISHED, InvalidTransition, TransferRecord, Waiting
-from .requester import PeerSender
 from .service import StaleTransferError, TransferService
-from .uploads import UploadPorts, Uploads
-from .upload_rules import UploadRules
-from .sender import UploadSender
+from .uploads.sender import UploadSender
+from .uploads.upload_rules import UploadRules
+from .uploads.uploads import UploadPorts, Uploads
 from .workflow import TransferUsers, Workflow
 
 __all__ = ['SWEEP_INTERVAL', 'TransferRuntime']

@@ -5,7 +5,7 @@ entry in the changelog
 """
 
 from ._core.shares.metadata import mutagen_extractor
-from ._core.transfers.upload_rules import DefaultUploadPolicy
+from ._core.transfers.uploads.upload_rules import DefaultUploadPolicy
 from ._model.enums import RejectReason
 from ._model.hooks import (
     Allow,

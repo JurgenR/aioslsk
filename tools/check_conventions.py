@@ -46,13 +46,15 @@ GLOBAL_STATE_NAMES = frozenset({'basicConfig', 'set_exception_handler'})
 
 TRANSFERS = Path('_core') / 'transfers'
 STATE_OWNER = TRANSFERS / 'service.py'
+DOWNLOADS = 'downloads/downloads.py'
+UPLOADS = 'uploads/uploads.py'
 PHASE_OWNERS = (STATE_OWNER, TRANSFERS / 'record.py')
-MOVERS = {'downloads.py', 'uploads.py', 'workflow.py', 'runtime.py'}
+MOVERS = {DOWNLOADS, UPLOADS, 'workflow.py', 'runtime.py'}
 """Who may change a state with the ``move()`` of the downloads or the uploads"""
 LIFECYCLE_OWNERS = {
     'move': {'workflow.py'},
-    'complete_download': {'downloads.py'},
-    'set_retry': {'downloads.py', 'uploads.py', 'workflow.py'},
+    'complete_download': {DOWNLOADS},
+    'set_retry': {DOWNLOADS, UPLOADS, 'workflow.py'},
     'remove': {'runtime.py'},
 }
 

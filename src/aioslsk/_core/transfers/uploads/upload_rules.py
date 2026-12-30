@@ -7,14 +7,14 @@ import logging
 import os
 from typing import BinaryIO, Protocol
 
-from ..._model.enums import BlockFlag, RejectReason, UserStatus
-from ..._model.hooks import Allow, Reject, UploadPolicy, UploadRequest
-from ..._model.transfers import TransferSnapshot
-from ..._model.users import UserSnapshot
-from ..._util.tasks import run_to_completion, run_uninterruptible
-from ..._util.text import on_one_line
-from ..shares.service import LocatedFile
-from ..shares.source import NotSharedError
+from ...._model.enums import BlockFlag, RejectReason, UserStatus
+from ...._model.hooks import Allow, Reject, UploadPolicy, UploadRequest
+from ...._model.transfers import TransferSnapshot
+from ...._model.users import UserSnapshot
+from ...._util.tasks import run_to_completion, run_uninterruptible
+from ...._util.text import on_one_line
+from ...shares.service import LocatedFile
+from ...shares.source import NotSharedError
 
 __all__ = ['DefaultUploadPolicy', 'SharedFiles', 'UploadRules']
 

@@ -4,7 +4,7 @@ import asyncio
 from pathlib import Path
 from unittest.mock import patch
 
-from aioslsk._core.transfers.uploads import UploadAnswer
+from aioslsk._core.transfers.uploads.uploads import UploadAnswer
 from aioslsk._core.transfers.workflow import FANOUT_BATCH
 from aioslsk._core.transfers.record import Requested
 from aioslsk._model.config import RetryPolicy

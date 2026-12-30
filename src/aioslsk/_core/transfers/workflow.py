@@ -22,7 +22,6 @@ from ..._util.config_view import ConfigView
 from ..._util.tasks import ScopeClosedError, TaskScope
 from .attempts import REASON_CANCELLED, REASON_QUEUED, AttemptOutcome, AttemptRunner, TransferAttempt
 from .record import Phase, Requested, TransferRecord, Waiting
-from .requester import Users
 from .schedule import Schedule, SchedulingFacts, decide
 from .service import KEEP, Keep, TransferService
 
@@ -36,8 +35,10 @@ FANOUT_BATCH: int = 50
 """Transfers that are scheduled before the loop is given back"""
 
 
-class TransferUsers(Users, Protocol):
+class TransferUsers(Protocol):
     """What is known of the users"""
+
+    def status(self, username: str) -> UserStatus | None: ...
 
     def describe(self, username: str) -> UserSnapshot: ...
 

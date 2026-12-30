@@ -11,10 +11,10 @@ from aioslsk._core.session import SessionInfo
 from aioslsk._core.transfers.attempts import AttemptOutcome, TransferAttempt
 from aioslsk._core.transfers.record import InvalidTransition, TransferRecord
 from aioslsk._core.transfers.record import Waiting
-from aioslsk._core.transfers.downloads import STATUS_TIMEOUT
+from aioslsk._core.transfers.downloads.downloads import STATUS_TIMEOUT
 from aioslsk._core.transfers.runtime import SWEEP_INTERVAL
-from aioslsk._core.transfers.destination import DestinationPlanner
-from aioslsk._core.transfers.peer_waits import MIN_BATCH, REFUSED_DELAY
+from aioslsk._core.transfers.downloads.destination import DestinationPlanner
+from aioslsk._core.transfers.downloads.peer_waits import MIN_BATCH, REFUSED_DELAY
 from aioslsk._core.transfers.service import TransferService, to_stored
 from aioslsk._model.config import DownloadConfig, RetryPolicy, TransferConfig
 from aioslsk._model.enums import (

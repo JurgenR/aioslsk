@@ -16,10 +16,10 @@ from ..._util.text import on_one_line
 from ...protocol import messages as m
 from ..ask import send_if_connected
 from .attempts import REASON_CANCELLED, REASON_QUEUED
-from .downloads import Downloads
-from .uploads import UploadAnswer, Uploads
+from .downloads.downloads import Downloads
 from .record import TransferRecord
 from .service import TransferService
+from .uploads.uploads import UploadAnswer, Uploads
 
 __all__ = ['TransferHandlers']
 

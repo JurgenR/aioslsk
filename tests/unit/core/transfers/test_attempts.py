@@ -13,7 +13,7 @@ from aioslsk._core.transfers.attempts import (
     AttemptRunner,
     OutcomeKind,
 )
-from aioslsk._core.transfers.receiver import FILE_CONNECTION_TIMEOUT, DownloadReceiver
+from aioslsk._core.transfers.downloads.receiver import FILE_CONNECTION_TIMEOUT, DownloadReceiver
 from aioslsk._core.transfers.record import TransferRecord
 from aioslsk._core.transfers.service import StaleTransferError, TransferService
 from aioslsk._model.config import LimitsConfig

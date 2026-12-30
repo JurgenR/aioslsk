@@ -17,7 +17,7 @@ import pytest_asyncio
 
 from aioslsk._api.readers import DownloadReader
 from aioslsk._core.storage.memory import MemoryDownloadStorage
-from aioslsk._core.transfers.readers import READ_LIMIT, WORTH_WAITING, WORTH_WAKING
+from aioslsk._core.transfers.downloads.readers import READ_LIMIT, WORTH_WAITING, WORTH_WAKING
 from aioslsk._core.transfers.record import TransferRecord
 from aioslsk._model.enums import OnExists, TransferFailure, TransferState
 from aioslsk._model.errors import (

@@ -12,9 +12,9 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 import itertools
 
-from ..._model.hooks import UploadRequest
-from ..._util.clock import Clock
-from .record import TransferRecord
+from ...._model.hooks import UploadRequest
+from ...._util.clock import Clock
+from ..record import TransferRecord
 
 __all__ = ['UploadQueue']
 

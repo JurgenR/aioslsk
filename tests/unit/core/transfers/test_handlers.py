@@ -2,7 +2,7 @@
 
 import pytest
 
-from aioslsk._core.transfers.destination import DestinationPlanner
+from aioslsk._core.transfers.downloads.destination import DestinationPlanner
 from aioslsk._core.transfers.handlers import TransferHandlers
 from aioslsk._core.transfers.record import TransferRecord
 from aioslsk._model.transfers import FailureInfo

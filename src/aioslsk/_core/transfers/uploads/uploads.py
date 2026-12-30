@@ -11,8 +11,8 @@ from dataclasses import dataclass, replace
 import enum
 import logging
 
-from ..._model.config import Config
-from ..._model.enums import (
+from ...._model.config import Config
+from ...._model.enums import (
     QueueWait,
     RejectReason,
     TransferDirection,
@@ -20,24 +20,23 @@ from ..._model.enums import (
     TransferState,
     UserStatus,
 )
-from ..._model.hooks import Reject, UploadPolicy, UploadRequest
-from ..._model.transfers import FailureInfo, RetryInfo
-from ..._util.tasks import ScopeClosedError
-from ..._util.text import on_one_line
-from ..._util.tickets import TicketGenerator
-from ...protocol import messages as m
-from ..ask import ServerSender, send_if_connected
-from ..shares.source import NotSharedError
-from .attempts import REASON_READ_ERROR, AttemptOutcome, OutcomeKind, TransferAttempt
+from ...._model.hooks import Reject, UploadPolicy, UploadRequest
+from ...._model.transfers import FailureInfo, RetryInfo
+from ...._util.tasks import ScopeClosedError
+from ...._util.text import on_one_line
+from ...._util.tickets import TicketGenerator
+from ....protocol import messages as m
+from ...ask import PeerSender, ServerSender, send_if_connected
+from ...shares.source import NotSharedError
+from ..attempts import REASON_READ_ERROR, AttemptOutcome, OutcomeKind, TransferAttempt
+from ..record import ACTIVE, Phase, TransferRecord
+from ..retry import GivingUp, decide_failure, sample_jitter
+from ..schedule import Next
+from ..workflow import FANOUT_BATCH, Workflow, WorkflowHost
 from .notices import RefusalNotices
-from .record import ACTIVE, Phase, TransferRecord
-from .requester import PeerSender
-from .retry import GivingUp, decide_failure, sample_jitter
-from .schedule import Next
+from .sender import FileConnector
 from .upload_queue import UploadQueue
 from .upload_rules import SharedFiles, UploadRules
-from .sender import FileConnector
-from .workflow import FANOUT_BATCH, Workflow, WorkflowHost
 
 __all__ = ['UploadAnswer', 'UploadPorts', 'Uploads']
 

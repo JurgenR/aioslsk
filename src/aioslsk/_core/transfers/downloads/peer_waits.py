@@ -14,8 +14,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from ..._util.clock import Clock
-from .record import TransferRecord
+from ...._util.clock import Clock
+from ..record import TransferRecord
 
 __all__ = ['PeerWaits']
 

@@ -9,7 +9,7 @@ from dataclasses import replace
 import logging
 from pathlib import Path
 
-from ..._model.enums import (
+from ...._model.enums import (
     AttemptStep,
     QueueLocation,
     QueueWait,
@@ -18,23 +18,23 @@ from ..._model.enums import (
     TransferState,
     UserStatus,
 )
-from ..._model.storage import DownloadStorage, RecoveryKind
-from ..._model.transfers import FailureInfo, QueueInfo, RetryInfo
-from ..._transport.connection import MessageConnection
-from ..._transport.requests import RequestRegistry
-from ..._util.clock import epoch_to_datetime
-from ...protocol import messages as m
-from ..ask import send_if_connected
-from .attempts import REASON_CANCELLED, REASON_COMPLETE, REASON_QUEUED, AttemptOutcome, OutcomeKind, TransferAttempt
+from ...._model.storage import DownloadStorage, RecoveryKind
+from ...._model.transfers import FailureInfo, QueueInfo, RetryInfo
+from ...._transport.connection import MessageConnection
+from ...._transport.requests import RequestRegistry
+from ...._util.clock import epoch_to_datetime
+from ....protocol import messages as m
+from ...ask import PeerSender, send_if_connected
+from ..attempts import REASON_CANCELLED, REASON_COMPLETE, REASON_QUEUED, AttemptOutcome, OutcomeKind, TransferAttempt
+from ..record import ACTIVE, FINISHED, InvalidTransition, Phase, Requested, TransferRecord, Waiting
+from ..retry import RETRIED, GivingUp, backoff_delay, decide_failure, failure_for_reason, is_temporary, sample_jitter
+from ..schedule import Next
+from ..service import KEEP, StaleTransferError
+from ..workflow import Workflow, WorkflowHost
 from .destination import DestinationPlanner
 from .finisher import StorageFinisher
 from .peer_waits import PeerWaits
-from .record import ACTIVE, FINISHED, InvalidTransition, Phase, Requested, TransferRecord, Waiting
-from .requester import PeerSender, QueueRequester
-from .retry import RETRIED, GivingUp, backoff_delay, decide_failure, failure_for_reason, is_temporary, sample_jitter
-from .schedule import Next
-from .service import KEEP, StaleTransferError
-from .workflow import Workflow, WorkflowHost
+from .requester import QueueRequester
 
 __all__ = ['STATUS_TIMEOUT', 'Downloads']
 

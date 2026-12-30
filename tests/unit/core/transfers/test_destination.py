@@ -7,7 +7,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from aioslsk._core.transfers.destination import NAME_RESERVE, DestinationPlanner, PlannedDestination, is_inside
+from aioslsk._core.transfers.downloads.destination import NAME_RESERVE, DestinationPlanner, PlannedDestination, is_inside
 from aioslsk._model.config import DownloadConfig
 from aioslsk._model.errors import UnsafeDownloadPathError
 from aioslsk._model.paths import to_path
@@ -285,7 +285,7 @@ class TestRefusedWhenQueued:
             planner(root, policy=lambda request: Destination('a\0b')).plan('alice', REMOTE)
 
     def test_the_containment_is_checked_when_it_is_queued(self, root: Path, monkeypatch: pytest.MonkeyPatch):
-        monkeypatch.setattr('aioslsk._core.transfers.destination.is_inside', lambda path, base: False)
+        monkeypatch.setattr('aioslsk._core.transfers.downloads.destination.is_inside', lambda path, base: False)
 
         with pytest.raises(UnsafeDownloadPathError):
             planner(root).plan('alice', REMOTE, directory='fine')

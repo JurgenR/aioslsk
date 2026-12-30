@@ -7,7 +7,7 @@ import pytest_asyncio
 
 from aioslsk._core.transfers.record import TransferRecord
 from aioslsk._core.transfers.record import Requested
-from aioslsk._core.transfers.requester import QueueRequester
+from aioslsk._core.transfers.downloads.requester import QueueRequester
 from aioslsk._core.transfers.service import TransferService
 from aioslsk._model.errors import PeerError
 from aioslsk._transport.requests import RequestRegistry

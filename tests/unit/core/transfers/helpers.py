@@ -13,11 +13,11 @@ from typing import Any, BinaryIO
 from aioslsk._util.fileops import FileOps
 from aioslsk._core.shares.service import LocatedFile
 from aioslsk._core.transfers.runtime import TransferRuntime
-from aioslsk._core.transfers.uploads import UploadPorts
+from aioslsk._core.transfers.uploads.uploads import UploadPorts
 from aioslsk._core.transfers.progress import ProgressReporter
 from aioslsk._core.transfers.record import TransferData, TransferRecord
 from aioslsk._core.transfers.service import TransferService
-from aioslsk._core.transfers.upload_rules import DefaultUploadPolicy
+from aioslsk._core.transfers.uploads.upload_rules import DefaultUploadPolicy
 from aioslsk._model.enums import AttemptStep, BlockFlag, TransferDirection, TransferState, UserStatus
 from aioslsk._model.storage import PartialWriter
 from aioslsk._model.transfers import TransferSnapshot

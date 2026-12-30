@@ -41,9 +41,9 @@ from ._core.shares.component import SharedDirectories
 from ._core.shares.metadata import mutagen_extractor
 from ._core.shares.replies import UploadLoad
 from ._core.transfers.component import Transfers
-from ._core.transfers.uploads import UploadPorts
+from ._core.transfers.uploads.uploads import UploadPorts
 from ._core.transfers.progress import merge_progress
-from ._core.transfers.upload_rules import DefaultUploadPolicy
+from ._core.transfers.uploads.upload_rules import DefaultUploadPolicy
 from ._core.storage.filesystem import FileSystemDownloadStorage
 from ._core.users.registry import UserRegistry
 from ._core.users.service import UserService

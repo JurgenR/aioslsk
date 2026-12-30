@@ -20,19 +20,19 @@ from dataclasses import dataclass, field
 import errno
 from typing import Any, Protocol, TypeVar
 
-from ..._model.enums import TransferState
-from ..._model.errors import (
+from ...._model.enums import TransferState
+from ...._model.errors import (
     ClientStoppedError,
     DownloadRestartedError,
     TransferAbortedError,
     TransferFailedError,
     TransferRemovedError,
 )
-from ..._model.storage import DownloadStorage
-from ..._model.transfers import TransferSnapshot
-from ..._util.clock import Clock
-from .record import ACTIVE, TransferRecord
-from .service import TransferService
+from ...._model.storage import DownloadStorage
+from ...._model.transfers import TransferSnapshot
+from ...._util.clock import Clock
+from ..record import ACTIVE, TransferRecord
+from ..service import TransferService
 
 __all__ = ['CHUNK_SIZE', 'DownloadData', 'Readers']
 
