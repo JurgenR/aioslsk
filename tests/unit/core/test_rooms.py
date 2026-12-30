@@ -1196,6 +1196,26 @@ class TestRoomList:
         assert room.operators == {'carol'}  # type: ignore[union-attr]
         assert room.role is RoomRole.MEMBER  # type: ignore[union-attr]
 
+    async def test_a_room_that_is_public_now(self, w: World):
+        await w.h.receive(self.LIST)
+
+        await w.h.receive(m.RoomList.Response(['mine', 'theirs'], [1, 2], [], [], [], [], []))
+
+        for name in ('mine', 'theirs'):
+            room = w.rooms.get(name)
+            assert room is not None and not room.private and room.role is RoomRole.NONE
+
+    async def test_a_joined_room_that_left_the_list_is_not_ours_any_more(self, w: World):
+        await w.h.receive(self.LIST)
+        await w.join('mine')
+        await w.join('theirs')
+
+        await w.h.receive(m.RoomList.Response([], [], [], [], [], [], []))
+
+        for name in ('mine', 'theirs'):
+            room = w.rooms.get(name)
+            assert room is not None and room.joined and room.role is RoomRole.NONE
+
     async def test_a_room_that_left_the_list_is_forgotten_unless_joined(self, w: World):
         await w.h.receive(self.LIST)
         await w.join('jazz')
@@ -1259,6 +1279,16 @@ class TestPrivateRooms:
 
         assert w.rooms.get('secret') is None
         assert w.events(RoomMembershipChanged) == [RoomMembershipChanged('secret', 'me', False)]
+
+    async def test_what_comes_after_losing_the_membership_does_not_bring_the_room_back(self, w: World):
+        await w.h.receive(m.PrivateRoomMembers.Response('secret', ['me', 'bob']))
+        await w.h.receive(m.PrivateRoomOperators.Response('secret', ['me']))
+        await w.h.receive(m.PrivateRoomMembershipRevoked.Response('secret'))
+
+        await w.h.receive(m.PrivateRoomOperatorRevoked.Response('secret'))
+        await w.h.receive(m.PrivateRoomRevokeMembership.Response('secret', 'bob'))
+
+        assert w.rooms.get('secret') is None
 
     async def test_the_lists_replace_the_members_and_operators(self, w: World):
         await w.h.receive(m.PrivateRoomMembers.Response('secret', ['bob', 'carol']))

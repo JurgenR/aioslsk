@@ -768,7 +768,7 @@ SETTING_NAMES: list[Replacement] = [
     _name(
         'settings.rooms.auto_join',
         'config.rooms.auto_join',
-        note="a list of rooms, empty joins none. Version 1 did the opposite of this setting",
+        note="a list of rooms, empty joins none. Before 1.7.5 version 1 did the opposite of this setting",
     ),
     _name('settings.rooms.favorites', 'config.rooms.auto_join', 'client.rooms.set_auto_join'),
     _name(
