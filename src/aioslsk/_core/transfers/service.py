@@ -86,6 +86,7 @@ class Follower(Protocol):
     """Who is asked to follow the users of the transfers that are not over"""
 
     def follow(self, username: str, reason: FollowReason) -> None: ...
+
     def unfollow(self, username: str, reason: FollowReason) -> None: ...
 
 
@@ -249,6 +250,7 @@ class TransferService:
             record = self._entries.get(transfer_id)
             if record is None or record.data.finalisation is None:
                 self._finalising.discard(transfer_id)
+
             else:
                 found.append((transfer_id, record.data.finalisation))
 
@@ -365,8 +367,9 @@ class TransferService:
         *,
         created: Callable[[TransferRecord], None] | None = None,
     ) -> asyncio.Future[TransferRecord]:
-        """Start the insert now. The upload workflow tracks this shared result
-        through shutdown. Cancelling one wait leaves the insert running.
+        """Create an upload, or find the one that exists for this file and this
+        user without changing it. Cancelling the result does not stop it: more
+        than one caller can wait for the same upload
 
         :param created: see :meth:`add_download`
         """
@@ -407,6 +410,7 @@ class TransferService:
                 task = self._scope.spawn(
                     self._create(key, record, creating, created), name=f'transfers/create/{data.username}', owning=True
                 )
+
             except BaseException as exc:
                 self._settle(key, creating, error=exc)
                 raise
@@ -568,6 +572,7 @@ class TransferService:
         if isinstance(phase, Connecting | Transferring):
             if step is not KEEP:
                 phase.step = step
+
             if attempt is not None:
                 phase.attempt = attempt
 
@@ -692,7 +697,9 @@ class TransferService:
         record.activity.speed = speed
 
     def accept_positions(self, record: TransferRecord, *, accept: bool) -> None:
-        """A position reply has no request number. Ignore it after a queue is lost."""
+        """Set whether a place that the peer tells still says something. The reply
+        does not tell which request it is for
+        """
         self._require_owned(record)
         record.activity.ignore_positions = not accept
 

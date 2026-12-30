@@ -1,4 +1,6 @@
-"""Upload admission, scheduling, revalidation and peer notifications."""
+"""The uploads: who gets a file, which one is next, and whether what waits or
+is being sent is still allowed
+"""
 
 from __future__ import annotations
 
@@ -79,7 +81,7 @@ class UploadPorts:
 
 
 class Uploads(Workflow):
-    """Admit requests, allocate slots and settle upload outcomes."""
+    """Decides what happens to the uploads"""
 
     def __init__(
         self,
@@ -92,38 +94,47 @@ class Uploads(Workflow):
         super().__init__(host)
         self._server = ports.server
         self._tickets = ports.tickets
+
         self._rules = rules
         self._reached = reached
+
         self.queue = UploadQueue(lambda record: rules.rank(host.service.snapshot(record)), host.clock)
         self._refusals = RefusalNotices(peers, host.scope)
-        # A socket may already be closed while its outcome still waits on the
-        # record lock. Keep this peer's turn until that outcome is settled.
         self._serving: dict[str, TransferAttempt] = {}
+        """The upload that each user is busy with, until its outcome is
+        applied. The slot can be free before that
+        """
+
         self._asked: set[str] = set()
         """Who asked for a file in this session: they are there, also when the
         server did not tell yet
         """
+
         self._uploads_held: bool = False
         """Starting an upload went wrong here, the sweep tries again"""
         self._unchecked: bool = False
         """The shares changed: uploads that wait may not be allowed any more"""
         self._checking: asyncio.Task[None] | None = None
+
         self._speeds: deque[float] = deque(maxlen=MAX_SPEEDS)
 
     def connected(self) -> None:
         self._fanout.clear()
+
         for record in self.queue:
             self._enqueue(record)
 
     def disconnected(self) -> None:
         self._fanout.clear()
         self._asked.clear()
+
         for record in self.queue:
             self.cancel_timer(record.phase)
 
     def status_changed(self, username: str, status: UserStatus | None, previous: UserStatus | None) -> None:
         self.queue.invalidate()
         back = previous in (None, UserStatus.OFFLINE) and status is not None and status is not UserStatus.OFFLINE
+
         for record in self._service.unfinished(username):
             if record.direction is TransferDirection.UPLOAD and record.state is TransferState.QUEUED:
                 self._enqueue(record, clear_delay=back)
@@ -134,7 +145,7 @@ class Uploads(Workflow):
         self.pump()
 
     def _schedule(self, record: TransferRecord) -> None:
-        """Show the wait reason and arrange a wake-up for a delayed head."""
+        """Note what a queued upload waits for, and wait for a delay"""
         if self._host.stopped or not self._host.online or record.removed or record.state is not TransferState.QUEUED:
             return
 
@@ -152,6 +163,7 @@ class Uploads(Workflow):
         if delay > 0:
             self._waiting_for(record, QueueWait.RETRY)
             self._delay(record, delay)
+
         else:
             self._waiting_for(record, QueueWait.SLOT)
 
@@ -183,6 +195,7 @@ class Uploads(Workflow):
             attempt = record.attempt
             if attempt is not None:
                 attempt.requested_again = True
+
             return UploadAnswer.BUSY
 
         if record is not None and record.state in (TransferState.PAUSED, TransferState.ABORTED):
@@ -253,9 +266,11 @@ class Uploads(Workflow):
             result = self._service.begin_upload(
                 request.username, request.remote_path, request.local_path, request.size, created=self._created
             )
+
         except ScopeClosedError:
             self.queue.release(request)
             return
+
         except BaseException:
             self.queue.release(request)
             raise
@@ -559,11 +574,14 @@ class Uploads(Workflow):
         previous = self._service.move(
             record, to, failure, step=step, attempt=attempt, retry=retry, start_over=start_over, publish=False
         )
+
         self.cancel_timer(old)
         self.sync(record)
+
         try:
             if to is TransferState.QUEUED:
                 self._schedule(record)
+
         finally:
             self._host.publish(record, previous)
 
@@ -571,6 +589,7 @@ class Uploads(Workflow):
         username = attempt.transfer.username
         if self._serving.get(username) is attempt:
             del self._serving[username]
+
         self.pump()
 
     def apply_result(self, attempt: TransferAttempt, outcome: AttemptOutcome) -> None:
@@ -578,9 +597,11 @@ class Uploads(Workflow):
         if outcome.refusal is not None:
             self._fail_refused(record, outcome.refusal)
             self._tell_refused(record, outcome.refusal)
+
         elif outcome.kind is OutcomeKind.COMPLETED:
             self.move(record, TransferState.COMPLETE, retry=RetryInfo(attempts=0))
             self._report_speed(attempt.speed)
+
         elif outcome.kind is OutcomeKind.FAILED and outcome.failure is not None:
             decision = decide_failure(
                 self._retry(),
@@ -592,13 +613,17 @@ class Uploads(Workflow):
                 now=self._clock.time(),
                 jitter=sample_jitter(self._rng),
             )
+
             if isinstance(decision, GivingUp):
                 self.move(record, TransferState.FAILED, decision.failure, retry=decision.retry)
+
                 reason = FAILURE_REASONS.get(outcome.failure)
                 if reason is not None and not outcome.told and outcome.remote_reason is None:
                     self._tell_refused(record, reason)
+
             else:
                 retry = decision.retry
                 if attempt.requested_again:
                     retry = replace(retry, next_attempt_at=None)
+
                 self.move(record, TransferState.QUEUED, retry=retry)

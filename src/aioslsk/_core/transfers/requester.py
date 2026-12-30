@@ -1,8 +1,10 @@
 """Sending the requests that ask a peer to queue our downloads
 
-The request is its own identity. The download keeps it after a send
-finishes, until the peer drops the file. The sender limits concurrent sends
-before creating a task. A cancelled send counts until its task exits.
+Only the sending is here: when a request is sent, what its answer means and
+what a failure leads to is up to the downloads, which hand in the request and
+get it back with the result. The number of requests that are being sent at the
+same time is bounded before a task is made for them: a request that has to wait
+is only remembered
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ class Users(Protocol):
 
 
 RequestDone = Callable[[Requested, Exception | None], None]
+"""Told how a request ended: the request and the error, if any"""
 
 
 class QueueRequester:
@@ -67,12 +70,19 @@ class QueueRequester:
         return len(self._sending) + len(self._deferred)
 
     def submit(self, request: Requested, done: RequestDone) -> None:
+        """Send a request as soon as there is a place. ``done`` is told how it
+        ended, unless the request is cancelled first
+        """
         if self._max is not None and len(self._sending) >= self._max:
             self._deferred[request] = done
+
         else:
             self._start(request, done)
 
     def cancel(self, request: Requested) -> None:
+        """Drop a request: it is not sent, or what becomes of it is not wanted,
+        and nobody is told about it
+        """
         if request.cancelled:
             return
 
@@ -80,6 +90,8 @@ class QueueRequester:
         self._deferred.pop(request, None)
         task = self._sending.get(request)
         if task is not None:
+            # The place is given to the next request when the task is over,
+            # not before: a send that takes time to cancel still counts
             task.cancel()
 
     def cancel_all(self) -> None:

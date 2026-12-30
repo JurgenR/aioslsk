@@ -602,6 +602,7 @@ class TestLoad:
         harness.service.move(record, S.CONNECTING)
         if state is S.TRANSFERRING:
             harness.service.move(record, S.TRANSFERRING)
+
         await store.flush()
 
         again = Harness(store, clock, scope)
@@ -656,6 +657,7 @@ def stored_data(**changes: Any) -> TransferData:
     }
     if "state" in changes:
         changes["phase"] = phase_for(changes.pop("state"))
+
     fields.update(changes)
     return TransferData(**fields)
 

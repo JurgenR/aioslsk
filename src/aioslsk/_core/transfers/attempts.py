@@ -140,9 +140,11 @@ class TransferAttempt:
     checking: bool = False
     """A task is looking at it"""
     requested_again: bool = False
-    """An upload was requested again during this attempt."""
+    """The user asked for the upload again during the try"""
     peer_refusal: str | None = None
-    """The peer's refusal can precede the failure of the file connection."""
+    """What the peer said when it refused the file during the try. That and the
+    end of the connection can come in any order
+    """
 
     @property
     def key(self) -> AttemptKey:
@@ -171,7 +173,9 @@ Worker = Callable[[TransferAttempt, 'AttemptRunner'], Awaitable[AttemptOutcome]]
 
 
 class AttemptRunner:
-    """Reserve and release connection resources around a direction-specific worker."""
+    """Runs the tries: it holds the ticket and the connection of each, and
+    leaves receiving and sending to a worker for that direction
+    """
 
     def __init__(
         self,
@@ -341,6 +345,7 @@ class AttemptRunner:
             task = self._scope.spawn(
                 self._take(connection, handover), name=f'transfers/file-connection/{incoming.username}', owning=True
             )
+
         except ScopeClosedError:
             connection.abort()
             return
@@ -354,6 +359,7 @@ class AttemptRunner:
         try:
             try:
                 ticket = await connection.read_ticket(TICKET_TIMEOUT)
+
             except ConnectionLost as exc:
                 logger.debug("%s no ticket received : %s", connection, exc)
                 return
@@ -380,6 +386,7 @@ class AttemptRunner:
             worker = self._send if attempt.is_upload else self._receive
             if worker is None:
                 raise RuntimeError("no upload sender was configured")
+
             outcome = await worker(attempt, self)
 
         except asyncio.CancelledError:
@@ -450,6 +457,7 @@ class AttemptRunner:
         leftover: FileConnection | None = None
         if not future.done():
             future.cancel()
+
         elif not future.cancelled():
             leftover = future.result()
 
@@ -472,7 +480,7 @@ class AttemptRunner:
                 raise
 
     def _current(self, attempt: TransferAttempt) -> bool:
-        # A pause can revoke the phase while this worker still owns a socket.
+        # A pause can revoke the phase while this worker still owns a socket
         record = attempt.transfer
         return record.attempt is attempt and self._by_transfer.get(record.id) is attempt
 

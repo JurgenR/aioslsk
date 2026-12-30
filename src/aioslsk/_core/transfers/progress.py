@@ -118,6 +118,7 @@ class ProgressReporter:
             record = self._service.get(transfer_id)
             if record is None or record.state is not TransferState.TRANSFERRING:
                 del self._seen[transfer_id]
+
             elif self._look(record, now):
                 updates.append(self._service.snapshot(record))
 

@@ -1,4 +1,6 @@
-"""Download commands, remote queue requests, peer offers and completion."""
+"""The downloads: when a peer is asked for a file, and what its offers and
+refusals and the end of a try lead to
+"""
 
 from __future__ import annotations
 
@@ -55,7 +57,7 @@ REFUSALS: dict[TransferState, str] = {
 
 
 class Downloads(Workflow):
-    """Ask peers for files and accept their offers independently."""
+    """Decides what happens to the downloads"""
 
     def __init__(
         self,
@@ -70,8 +72,10 @@ class Downloads(Workflow):
         self.finisher = StorageFinisher(
             self._service, storage, planner, self._config.select(lambda c: c.download), self
         )
+
         self.queue = QueueRequester(peers, requests, self._scope, max_requests=max_requests)
         self._waits = PeerWaits(self._clock)
+
         self._on_finished: Callable[[Path], None] = lambda path: None
         self._unknown: dict[str, float] = {}
         """Since when the status is waited for of a user whose files we want.
@@ -211,10 +215,11 @@ class Downloads(Workflow):
     ) -> None:
         """The peer is ready to send the file of a download
 
-        Reserve the transfer and the peer's ticket together before yielding.
-        If launch or the move to ``CONNECTING`` fails, give the reservation
-        back and tell the peer. The runner holds the reservation through
-        finalisation.
+        The offer is taken or refused at once, nothing is awaited in between:
+        the attempt and the ticket of the peer are reserved together, and only
+        then the transfer goes to ``CONNECTING``. When that fails the
+        reservation is given back and the peer is told. A reservation lasts as
+        long as the attempt does, which includes the finalisation of the file
         """
         self.reached(record.username)
         if record.state in REFUSALS:
@@ -232,6 +237,7 @@ class Downloads(Workflow):
 
         if record.step is AttemptStep.TRANSFERRING:
             self.refuse(connection, ticket, REASON_QUEUED)
+
         else:
             logger.debug("%s : ignored transfer request : attempt in progress", record)
 
@@ -290,8 +296,10 @@ class Downloads(Workflow):
         """
         logger.debug("%s : refused for now : %s", record, reason)
         self._retire(record)
+
         # Not in the queue of the peer, a place that still comes is not one
         self._service.accept_positions(record, accept=False)
+
         self._waits.refused(record, reason)
         if record.state not in ACTIVE:
             self._schedule(record)
@@ -342,6 +350,7 @@ class Downloads(Workflow):
         async with self._service.lock(record):
             if record.attempt is not attempt or record.state is not TransferState.CONNECTING:
                 raise StaleTransferError(f"attempt of transfer {record.id} is over")
+
             return await self.finisher.adopt_existing_locked(record, attempt.size)
 
     async def finalise(self, record: TransferRecord) -> None:
@@ -384,6 +393,7 @@ class Downloads(Workflow):
         record = attempt.transfer
         if attempt.peer_refusal is not None and outcome.failure in RETRIED:
             self._refused(record, attempt.peer_refusal, progressed=outcome.progressed)
+
         elif outcome.kind is OutcomeKind.FAILED and outcome.failure is not None:
             self._failed(
                 record,
@@ -399,6 +409,7 @@ class Downloads(Workflow):
     def _cancel(self, phase: Phase) -> None:
         if isinstance(phase, Requested):
             self.queue.cancel(phase)
+
         else:
             self.cancel_timer(phase)
 
@@ -430,6 +441,7 @@ class Downloads(Workflow):
 
     def _changed(self, record: TransferRecord, old: Phase, previous: TransferState | None) -> None:
         self._cancel(old)
+
         if record.state is TransferState.COMPLETE:
             self._waits.completed(record.username)
             self._ask_refused()
@@ -437,14 +449,17 @@ class Downloads(Workflow):
         try:
             if record.state is TransferState.QUEUED:
                 self._schedule(record)
+
             else:
                 self._waits.forget(record)
+
         finally:
             self._host.publish(record, previous)
 
     def connected(self) -> None:
         self._fanout.clear()
         self._waits.clear()
+
         for record in self._queued():
             self._enqueue(record)
 
@@ -453,13 +468,16 @@ class Downloads(Workflow):
         self.queue.cancel_all()
         self._unknown.clear()
         self._waits.clear()
+
         for record in self._queued():
             self._retire(record)
             self._lose_place(record)
 
     def status_changed(self, username: str, status: UserStatus | None, previous: UserStatus | None) -> None:
         self._unknown.pop(username, None)
+
         downloads = [r for r in self._service.unfinished(username) if r.direction is TransferDirection.DOWNLOAD]
+
         if status is UserStatus.OFFLINE or previous is UserStatus.OFFLINE:
             # A peer drops what it holds for a user who goes away, also for
             # the transfers that are paused: they ask again when they resume
@@ -467,6 +485,7 @@ class Downloads(Workflow):
             for record in downloads:
                 if record.state is TransferState.QUEUED:
                     self._retire(record)
+
                 self._lose_place(record)
 
         # The failures from before are no reason to wait for a peer that is
@@ -503,6 +522,7 @@ class Downloads(Workflow):
                 if record.direction is TransferDirection.DOWNLOAD
                 and (record.state in ACTIVE or self._requested(record))
             ]
+
             active = any(record.state in ACTIVE for record in accepted)
             for record in self._waits.take_refused(username, accepted=bool(accepted), active=active):
                 self._enqueue(record)
@@ -518,7 +538,7 @@ class Downloads(Workflow):
     # Deciding what a queued transfer does
 
     def _schedule(self, record: TransferRecord) -> None:
-        """Schedule a queue request or wait for the next peer event."""
+        """Ask the peer for a queued download, or note what it waits for"""
         if self._host.stopped or record.removed or record.state is not TransferState.QUEUED:
             return
 
@@ -579,6 +599,7 @@ class Downloads(Workflow):
             retry_at = self._waits.unreachable(
                 record, lambda failures: backoff_delay(self._retry(), failures, sample_jitter(self._rng))
             )
+
             self._failed(
                 record,
                 TransferFailure.CONNECTION_FAILED,
@@ -620,6 +641,7 @@ class Downloads(Workflow):
             now=self._clock.time(),
             jitter=sample_jitter(self._rng),
         )
+
         try:
             if isinstance(decision, GivingUp):
                 self.move(record, TransferState.FAILED, decision.failure, retry=decision.retry)
@@ -665,6 +687,7 @@ class Downloads(Workflow):
 
             if status is None:
                 logger.debug("%s : status of user is unknown, requesting anyway", record)
+
             else:
                 logger.warning("%s : no trigger scheduled for queued transfer, starting it", record)
 

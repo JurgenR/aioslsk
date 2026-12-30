@@ -804,7 +804,7 @@ class TestLimits:
             s.share(name, bytes(10))
 
         assert s.ask('alice', 'Music\\a') is UploadAnswer.QUEUED
-        # Check admission before the insert result callbacks get their turn.
+        # Before the callbacks of the insert get their turn
         await eventually(lambda: len(s.controller.uploads.queue) == 1)
 
         assert s.ask('alice', 'Music\\b') is UploadAnswer.QUEUED

@@ -99,6 +99,7 @@ class TestTheLimit:
 
         for token, record in enumerate((first, second, third), 1):
             limited.submit(record, token)
+
         await let_the_loop_run()
         assert limited.peers.sent == [] and len(limited.requester) == 3
 

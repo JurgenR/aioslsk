@@ -456,6 +456,7 @@ class TestStopping:
         assert world.registry.get(record) is attempt
         with pytest.raises(StaleTransferError):
             world.registry.own(attempt)
+
         world.registry.moved(attempt, 17)
         assert record.activity.bytes_transferred == 0
 
@@ -524,6 +525,7 @@ class TestRegistry:
         assert len(world.registry) == 2
         for record in (alice, bob):
             world.registry.cancel(record)
+
         await eventually(lambda: len(world.ended) == 2)
 
     async def test_a_transfer_has_one_attempt(self, world: World):

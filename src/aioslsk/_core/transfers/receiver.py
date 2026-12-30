@@ -1,4 +1,4 @@
-"""Receive a download, validate the partial data and finish it through storage."""
+"""One try of a download: taking the offer of a peer and receiving the file"""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ __all__ = ['DownloadReceiver']
 logger = logging.getLogger(__name__)
 
 FILE_CONNECTION_TIMEOUT: float = 60.0
-"""Seconds that the peer has to open the connection that carries the file."""
+"""Seconds that the peer has to open the connection that carries the file"""
 
 
 class DownloadHooks(Protocol):
@@ -46,6 +46,8 @@ class DownloadHooks(Protocol):
 
 
 class DownloadReceiver:
+    """Receives files from peers"""
+
     def __init__(self, service: TransferService, storage: DownloadStorage, hooks: DownloadHooks, clock: Clock) -> None:
         self._service = service
         self._storage = storage
@@ -60,6 +62,7 @@ class DownloadReceiver:
         try:
             runner.own(attempt)
             self._service.set_size(record, size)
+
         except ValueError as exc:
             await self._refuse(attempt, REASON_CANCELLED)
             return AttemptOutcome.failed(TransferFailure.REMOTE_REJECTED, str(exc))
@@ -76,6 +79,7 @@ class DownloadReceiver:
         # Reply: the peer opens the connection when it has this
         try:
             await attempt.peer_connection.send(m.PeerTransferReply.Request(ticket=attempt.ticket, allowed=True))
+
         except (ConnectionLost, PeerError) as exc:
             return AttemptOutcome.failed(TransferFailure.CONNECTION_FAILED, f"the reply could not be sent : {exc}")
 
@@ -93,6 +97,7 @@ class DownloadReceiver:
             await attempt.peer_connection.send(
                 m.PeerTransferReply.Request(ticket=attempt.ticket, allowed=False, reason=reason)
             )
+
         except (ConnectionLost, PeerError):
             logger.debug("%s : failed to send refusal (ticket=%d)", attempt.transfer, attempt.ticket)
 
@@ -103,6 +108,7 @@ class DownloadReceiver:
         try:
             async with self._clock.timeout(FILE_CONNECTION_TIMEOUT):
                 return await attempt.file_connection
+
         except TimeoutError:
             return None
 
@@ -113,6 +119,7 @@ class DownloadReceiver:
 
         try:
             writer = await self._open(record, size)
+
         except OSError as exc:
             return _local_failure(exc, progressed=False)
 
@@ -132,6 +139,7 @@ class DownloadReceiver:
 
         try:
             await self._hooks.finalise(record)
+
         except OSError as exc:
             return _local_failure(exc, progressed=attempt.moved > 0)
 
@@ -154,6 +162,7 @@ class DownloadReceiver:
 
             try:
                 await file.send_offset(writer.offset)
+
             except ConnectionLost as exc:
                 return AttemptOutcome.failed(TransferFailure.CONNECTION_FAILED, f"the offset was not sent : {exc}")
 
@@ -163,6 +172,7 @@ class DownloadReceiver:
                     writer, attempt.size - writer.offset, lambda count: runner.moved(attempt, count)
                 )
                 await writer.flush()
+
             except ConnectionLost as exc:
                 return AttemptOutcome.failed(TransferFailure.INTERRUPTED, str(exc), progressed=attempt.moved > 0)
 

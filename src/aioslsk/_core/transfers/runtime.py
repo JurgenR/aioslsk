@@ -1,4 +1,6 @@
-"""Shared lifetime, commands and observation of the two transfer workflows."""
+"""What the downloads and the uploads share: starting and stopping, the
+operations of the application on either, and waiting for a transfer
+"""
 
 from __future__ import annotations
 
@@ -44,7 +46,9 @@ PAUSABLE: frozenset[TransferState] = frozenset(
 
 
 class TransferRuntime:
-    """Wire the two workflows to shared I/O, handle commands and the client lifetime."""
+    """Builds the downloads and the uploads and runs them together. What happens
+    to a transfer is decided by the workflow of its direction
+    """
 
     def __init__(
         self,
@@ -69,18 +73,24 @@ class TransferRuntime:
         self.clock = clock
         self.config = config
         self.rng = rng if rng is not None else random.Random()
+
         self._progress = progress
         rules = UploadRules(uploads.shares, uploads.policy, users.describe)
+
         self._waiting: dict[int, set[asyncio.Future[Any]]] = {}
         self._removing: Counter[int] = Counter()
         self._operations: set[asyncio.Future[Any]] = set()
+
         self.stopped: bool = False
         self.online: bool = False
+
         self._sweep: BackgroundTask = BackgroundTask(
             scope, SWEEP_INTERVAL, self._reconcile, name='transfers/sweep', preempt_wait=True
         )
+
         self.downloads = Downloads(self, storage, planner, peers, requests, max_requests)
         self.uploads = Uploads(self, uploads, rules, peers, self.downloads.reached)
+
         receiver = DownloadReceiver(service, storage, self.downloads, clock)
         sender = UploadSender(service, rules, peers, uploads.connector, requests, clock)
         self.attempts = AttemptRunner(service, self, scope, receive=receiver.receive, send=sender.send)
@@ -95,14 +105,17 @@ class TransferRuntime:
     def session_started(self, info: SessionInfo) -> None:
         if self.stopped:
             return
+
         self.online = True
         self._sweep.start()
+
         self.downloads.connected()
         self.uploads.connected()
 
     def session_ended(self) -> None:
         self.online = False
         self._sweep.cancel()
+
         self.downloads.disconnected()
         self.uploads.disconnected()
 
@@ -347,6 +360,7 @@ class TransferRuntime:
         record = attempt.transfer
         if record.attempt is not attempt or record.state is not TransferState.CONNECTING:
             raise StaleTransferError(f"attempt of transfer {record.id} is over")
+
         self.workflow(record).move(record, TransferState.TRANSFERRING, step=AttemptStep.TRANSFERRING)
 
     def attempt_finished(self, attempt: TransferAttempt, outcome: AttemptOutcome) -> None:
@@ -370,22 +384,26 @@ class TransferRuntime:
         record = attempt.transfer
         try:
             if attempt.is_upload and record.lock.locked():
-                # This peer is still busy. Others can use the released slot.
+                # This user waits for the outcome, others can use the slot
                 self.uploads.pump()
+
             async with self.service.lock(record):
                 if not record.removed and record.attempt is attempt:
                     self.workflow(record).apply_result(attempt, outcome)
+
         finally:
             if attempt.is_upload:
                 self.uploads.released(attempt)
 
     def publish(self, record: TransferRecord, previous: TransferState | None) -> None:
-        """Publish the fully scheduled snapshot before notifying waiters."""
+        """Tell that a transfer changed, before whoever waits for it is woken"""
         try:
             self._progress.moved(record)
+
         finally:
             if previous is not None:
                 self.service.announce(record, previous)
+
         if record.state in FINISHED and not self.is_removing(record):
             self._settle(record)
 
@@ -393,9 +411,11 @@ class TransferRuntime:
         self.attempts.cancel(record)
         if record.direction is TransferDirection.DOWNLOAD:
             self.downloads.forget(record)
+
         else:
             self.uploads.cancel_timer(record.phase)
             self.uploads.queue.forget(record)
+
         self._progress.forget(record)
         self._wake(record.id, StaleTransferError(f"transfer {record.id} was removed"))
 

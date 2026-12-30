@@ -1,4 +1,6 @@
-"""Common task scheduling, retry deadlines and attempt admission."""
+"""What the downloads and the uploads do the same way: scheduling what waits,
+the delay after a failure and starting a try
+"""
 
 from __future__ import annotations
 
@@ -43,7 +45,7 @@ class TransferUsers(Users, Protocol):
 
 
 class WorkflowHost(Protocol):
-    """The shared resources available to either workflow."""
+    """What a workflow uses of the runtime that it is a part of"""
 
     service: TransferService
     attempts: AttemptRunner
@@ -56,23 +58,29 @@ class WorkflowHost(Protocol):
     stopped: bool
 
     def track(self, result: asyncio.Future[Any]) -> None: ...
+
     def require_running(self) -> None: ...
+
     async def owned(self, name: str, operation: Coroutine[Any, Any, T]) -> T: ...
+
     def publish(self, record: TransferRecord, previous: TransferState | None) -> None: ...
 
 
 class Workflow(ABC):
-    """Shared mechanics for two independent queues."""
+    """Decides what happens to the transfers of one direction"""
 
     def __init__(self, host: WorkflowHost) -> None:
         self._host = host
         self._service = host.service
         self._users = host.users
+
         self._scope = host.scope
+
         self._config = host.config
         self._clock = host.clock
         self._retry = host.config.select(lambda c: c.retry)
         self._rng = host.rng
+
         self._fanout: OrderedDict[int, tuple[TransferRecord, RetryInfo | None]] = OrderedDict()
         """A transfer to schedule and the retry whose delay may be cleared"""
         self._draining: asyncio.Task[None] | None = None
@@ -185,8 +193,10 @@ class Workflow(ABC):
         return self._users.status(username) is UserStatus.OFFLINE
 
     def _launch(self, attempt: TransferAttempt) -> str | None:
-        """Start either direction before yielding. On failure roll back and
-        return the reason a download offer should receive.
+        """Start a try that is reserved, nothing is awaited in between. When that
+        fails the reservation is given back
+
+        :return: why it did not start, to tell the peer
         """
         record = attempt.transfer
         try:

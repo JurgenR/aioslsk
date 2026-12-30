@@ -127,6 +127,7 @@ class InvalidTransition(Exception):
     def __init__(self, record: TransferRecord, to: TransferState, detail: str = '') -> None:
         if to is record.state and detail:
             message = f"transfer {record.id} is {to.value}"
+
         else:
             message = f"transfer {record.id} cannot go from {record.state.value} to {to.value}"
 
@@ -174,13 +175,16 @@ Phase = Waiting | Requested | Connecting | Transferring | Idle
 
 
 def phase_for(state: TransferState) -> Phase:
-    """Create a fresh phase for a new record or a transition."""
+    """The phase that a transfer begins a state with"""
     if state is S.QUEUED:
         return Waiting()
+
     if state is S.CONNECTING:
         return Connecting()
+
     if state is S.TRANSFERRING:
         return Transferring()
+
     return state
 
 
@@ -216,10 +220,13 @@ class TransferData:
         phase = self.phase
         if isinstance(phase, _Queued):
             return S.QUEUED
+
         if isinstance(phase, Connecting):
             return S.CONNECTING
+
         if isinstance(phase, Transferring):
             return S.TRANSFERRING
+
         return phase
 
 
@@ -242,7 +249,9 @@ class TransferActivity:
     version: object = None
     """Of the finished file, as the storage tells it"""
     ignore_positions: bool = False
-    """Ignore old queue positions until a new request or explicit query."""
+    """The peer does not have the file in its queue any more: a place that
+    comes is of the past until we ask again
+    """
 
 
 @dataclass(slots=True, eq=False)
@@ -372,16 +381,19 @@ def transition(
 
     if to is S.TRANSFERRING:
         data.phase = Transferring(record.attempt, record.step)
+
     else:
         data.phase = phase_for(to)
 
     if to in FINISHED:
         data.finished_at = now
+
     else:
         data.finished_at = None
 
     if to is S.FAILED:
         data.failure = failure
+
     elif previous is S.FAILED:
         data.failure = None
 

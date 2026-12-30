@@ -29,12 +29,16 @@ class _Line:
     """The files that one user waits for"""
 
     waiting: OrderedDict[int, tuple[TransferRecord, int]] = field(default_factory=OrderedDict)
-    """The head alone can run. No other file for this peer can pass it until its outcome settles."""
+    """In the order of their turns. Only the first can start, and no other file
+    of the user passes it before its outcome is known
+    """
     size: int = 0
 
 
 @dataclass(slots=True)
 class _Pending:
+    """The files of one user that are being stored for the first time"""
+
     requests: dict[str, UploadRequest] = field(default_factory=dict)
     size: int = 0
 
@@ -69,22 +73,25 @@ class UploadQueue:
 
     @property
     def occupied(self) -> int:
-        """All places taken, including files still being inserted."""
+        """The places that are taken, also by files that are still being stored"""
         return self._count + self._pending_count
 
     def usage(self, username: str) -> tuple[int, int]:
-        """Files and bytes that count against admission limits."""
+        """How many files of a user count for the limits, and their size"""
         count, size = self.of(username)
         pending = self._pending.get(username)
         if pending is None:
             return count, size
+
         return count + len(pending.requests), size + pending.size
 
     def pending(self, username: str, path: str) -> UploadRequest | None:
+        """The request of an upload that is being stored"""
         pending = self._pending.get(username)
         return None if pending is None else pending.requests.get(path)
 
     def reserve(self, request: UploadRequest) -> None:
+        """Keep a place for an upload that is being stored"""
         pending = self._pending.setdefault(request.username, _Pending())
         assert request.remote_path not in pending.requests
         pending.requests[request.remote_path] = request
@@ -92,7 +99,9 @@ class UploadQueue:
         self._pending_count += 1
 
     def release(self, request: UploadRequest) -> None:
-        """A delayed cleanup must never release a replacement reservation."""
+        """Give the place of a request back. Nothing happens when there is a newer
+        request for the same file
+        """
         pending = self._pending.get(request.username)
         if pending is None or pending.requests.get(request.remote_path) is not request:
             return
@@ -104,7 +113,7 @@ class UploadQueue:
             del self._pending[request.username]
 
     def add(self, record: TransferRecord) -> None:
-        # Creation hands the pending place to the real row synchronously.
+        # It is stored: the place that was kept for it is its own now
         pending = self.pending(record.username, record.remote_path)
         if pending is not None:
             self.release(pending)
@@ -122,7 +131,7 @@ class UploadQueue:
         line.size += size
         self._count += 1
         if turn is not None:
-            # A retry returns to the head and keeps its original global turn.
+            # It was here before, and goes back to the front of its line
             line.waiting.move_to_end(record.id, last=False)
 
         self.invalidate()

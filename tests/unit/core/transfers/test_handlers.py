@@ -148,6 +148,7 @@ class TestTransferRequest:
         if state is S.COMPLETE:
             s.service.move(record, S.CONNECTING)
             s.service.move(record, S.TRANSFERRING)
+
         s.service.move(record, state, FAILURE if state is S.FAILED else None)
 
         await s.offer()
