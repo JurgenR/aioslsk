@@ -63,15 +63,23 @@ from ...protocol import messages as m
 from ..session import SessionInfo
 from ..ask import ServerSender, send_if_connected
 from ..shares.source import NotSharedError
-from .attempts import REASON_CANCELLED, REASON_COMPLETE, REASON_QUEUED, AttemptOutcome, AttemptRunner, OutcomeKind
-from .attempts import TransferAttempt
+from .attempts import (
+    REASON_CANCELLED,
+    REASON_COMPLETE,
+    REASON_QUEUED,
+    REASON_READ_ERROR,
+    AttemptOutcome,
+    AttemptRunner,
+    OutcomeKind,
+    TransferAttempt,
+)
 from .destination import DestinationPlanner
 from .finisher import StorageFinisher
 from .notices import RefusalNotices
 from .progress import ProgressReporter
 from .record import ACTIVE, FINISHED, InvalidTransition, TransferRecord
 from .requester import PeerSender, QueueRequester, Users
-from .retry import GivingUp, decide_failure, failure_for_reason, sample_jitter
+from .retry import RETRIED, GivingUp, decide_failure, failure_for_reason, sample_jitter
 from .schedule import Next, SchedulingFacts, decide
 from .service import KEEP, Keep, StaleTransferError, TransferService
 from .upload_queue import UploadQueue
@@ -86,6 +94,10 @@ T = TypeVar('T')
 
 SWEEP_INTERVAL: float = 10.0
 """Seconds between the checks for what a trigger missed"""
+STATUS_TIMEOUT: float = 30.0
+"""Seconds to wait for the status of a user before a download is asked for
+without it
+"""
 FANOUT_BATCH: int = 50
 """Transfers that are scheduled before the loop is given back"""
 RESUMABLE: frozenset[TransferState] = frozenset({TransferState.PAUSED, TransferState.FAILED})
@@ -107,7 +119,7 @@ MAX_UINT32: int = 2**32 - 1
 # What a user is told when an upload fails for good
 FAILURE_REASONS: dict[TransferFailure, str] = {
     TransferFailure.FILE_NOT_SHARED: RejectReason.FILE_NOT_SHARED,
-    TransferFailure.LOCAL_IO_ERROR: 'File read error.',
+    TransferFailure.LOCAL_IO_ERROR: REASON_READ_ERROR,
 }
 
 # What a peer is told when it is ready to send a file in a state of ours
@@ -147,6 +159,10 @@ class _Runtime:
     """
     asked: bool = False
     """The user asked for the upload again during the try"""
+    refusal: str | None = None
+    """What the peer said when it refused the file during the try. That and
+    the end of the connection can come in any order
+    """
 
 
 class TransferUsers(Users, Protocol):
@@ -255,6 +271,10 @@ class TransferController:
         self._asked: set[str] = set()
         """Who asked for a file in this session: they are there, also when the
         server did not tell yet
+        """
+        self._unknown: dict[str, float] = {}
+        """Since when the status is waited for of a user whose files we want.
+        When it does not come, asking for a file tells whether they are there
         """
         self._uploads_held: bool = False
         """Starting an upload went wrong here, the sweep tries again"""
@@ -1113,15 +1133,27 @@ class TransferController:
         )
 
     def queue_failed(self, record: TransferRecord, reason: str) -> None:
-        """The peer could not queue the file, with ``reason``"""
-        if record.state is TransferState.QUEUED:
-            self._failed(record, failure_for_reason(reason), f"the peer refused : {reason}", remote_reason=reason)
+        """The peer could not queue the file or stopped sending it, with
+        ``reason``. During a try it is kept until the try is over
+        """
+        if record.state in ACTIVE:
+            self._run(record).refusal = reason
+
+        elif record.state is TransferState.QUEUED:
+            self._refused(record, reason)
+
+    def _refused(self, record: TransferRecord, reason: str) -> None:
+        self._failed(record, failure_for_reason(reason), f"the peer refused : {reason}", remote_reason=reason)
 
     def upload_failed(self, record: TransferRecord) -> None:
         """The peer says its upload failed. The peer does not have the file
         queued for us any more
+
+        Without a request this is about a try that is over, whose end was
+        counted already
         """
-        if record.state is TransferState.QUEUED:
+        run = self._runtime.get(record.id)
+        if record.state is TransferState.QUEUED and run is not None and run.phase is not _Phase.NONE:
             self._failed(record, TransferFailure.INTERRUPTED, "the peer says that its upload failed")
 
     def place_in_queue(self, record: TransferRecord, place: int) -> None:
@@ -1194,10 +1226,15 @@ class TransferController:
                 return
 
             self._forget_request(record)
+            refusal = run.refusal
 
             if outcome.refusal is not None:
                 self._fail_refused(record, outcome.refusal)
                 self._tell_refused(record, outcome.refusal)
+
+            elif refusal is not None and outcome.failure in RETRIED:
+                # It did not just fail, the peer does not want to send it
+                self._refused(record, refusal)
 
             elif outcome.kind is OutcomeKind.FAILED and outcome.failure is not None:
                 self._failed(
@@ -1206,6 +1243,7 @@ class TransferController:
                     outcome.message,
                     remote_reason=outcome.remote_reason,
                     progressed=outcome.progressed,
+                    told=outcome.told,
                 )
 
             elif outcome.kind is OutcomeKind.COMPLETED and attempt.is_upload:
@@ -1316,6 +1354,7 @@ class TransferController:
             run = self._runtime.get(record.id)
             if run is not None:
                 run.attempt = None
+                run.refusal = None
 
         # Whatever the peer holds for the transfer was for the state that it
         # left: a pause is answered with "Cancelled" and the peer drops the
@@ -1384,6 +1423,7 @@ class TransferController:
         self._fanout.clear()
         self.queue.cancel_all()
         self._asked.clear()
+        self._unknown.clear()
         for record in self._queued():
             self._forget_request(record)
             self._lose_place(record)
@@ -1399,6 +1439,7 @@ class TransferController:
         if self._stopped:
             return
 
+        self._unknown.pop(username, None)
         self.uploads.invalidate()
         unfinished = self._service.unfinished(username)
         downloads = [record for record in unfinished if record.direction is TransferDirection.DOWNLOAD]
@@ -1409,8 +1450,9 @@ class TransferController:
                 self._forget_request(record)
                 self._lose_place(record)
 
-        # The failures from before are no reason to wait for a peer that is back
-        back = previous is UserStatus.OFFLINE and status is not None and status is not UserStatus.OFFLINE
+        # The failures from before are no reason to wait for a peer that is
+        # back, or that is there in a new session
+        back = previous in (None, UserStatus.OFFLINE) and status is not None and status is not UserStatus.OFFLINE
         for record in unfinished:
             if record.state is TransferState.QUEUED:
                 self._enqueue(record, clear_delay=back)
@@ -1489,7 +1531,9 @@ class TransferController:
         run = self._run(record)
         is_upload = record.direction is TransferDirection.UPLOAD
         status = self._users.status(record.username)
-        if is_upload and status is None and record.username in self._asked:
+        if status is None and (
+            record.username in self._asked if is_upload else self._is_status_overdue(record.username)
+        ):
             status = UserStatus.ONLINE
 
         next_at = record.data.retry.next_attempt_at
@@ -1516,6 +1560,10 @@ class TransferController:
                 self._waiting_for(record, QueueWait.SLOT)
             else:
                 self._ask(record, run)
+
+    def _is_status_overdue(self, username: str) -> bool:
+        since = self._unknown.get(username)
+        return since is not None and self._clock.monotonic() - since >= STATUS_TIMEOUT
 
     def _waiting_for(self, record: TransferRecord, waiting_for: QueueWait) -> None:
         queue = record.activity.queue or QueueInfo(QueueLocation.REMOTE)
@@ -1601,8 +1649,12 @@ class TransferController:
         *,
         remote_reason: str | None = None,
         progressed: bool = False,
+        told: bool = False,
     ) -> None:
-        """Count a failure: wait and try again, or end the transfer"""
+        """Count a failure: wait and try again, or end the transfer
+
+        :param told: the user knows already that an upload failed
+        """
         if record.removed:
             return
 
@@ -1620,7 +1672,7 @@ class TransferController:
         try:
             if isinstance(decision, GivingUp):
                 self._move(record, TransferState.FAILED, decision.failure)
-                reason = FAILURE_REASONS.get(failure)
+                reason = None if told else FAILURE_REASONS.get(failure)
                 if record.direction is TransferDirection.UPLOAD and remote_reason is None and reason is not None:
                     self._tell_refused(record, reason)
 
@@ -1653,14 +1705,23 @@ class TransferController:
                 continue
 
             status = self._users.status(record.username)
-            if status is None or status is UserStatus.OFFLINE:
+            if status is None:
+                self._unknown.setdefault(record.username, self._clock.monotonic())
+                if not self._is_status_overdue(record.username):
+                    continue
+
+            if status is UserStatus.OFFLINE:
                 continue
 
             next_at = record.data.retry.next_attempt_at
             if next_at is not None and next_at.timestamp() > self._clock.time():
                 continue
 
-            logger.warning("%s : no trigger scheduled for queued transfer, starting it", record)
+            if status is None:
+                logger.debug("%s : status of user is unknown, requesting anyway", record)
+            else:
+                logger.warning("%s : no trigger scheduled for queued transfer, starting it", record)
+
             self._schedule(record)
 
         if self._unchecked:

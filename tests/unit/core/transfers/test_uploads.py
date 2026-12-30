@@ -19,6 +19,7 @@ import pytest_asyncio
 from aioslsk._core.session import SessionInfo
 from aioslsk._core.shares.source import NotSharedError
 from aioslsk._core.transfers import controller as controller_module
+from aioslsk._core.transfers import uploads as uploads_module
 from aioslsk._core.transfers.controller import SWEEP_INTERVAL, UploadAnswer
 from aioslsk._core.transfers.destination import DestinationPlanner
 from aioslsk._core.transfers.record import TransferRecord
@@ -445,6 +446,42 @@ class TestSending:
         assert record.data.failure is not None and record.data.failure.reason is F.FILE_NOT_SHARED
         assert s.refusals() == [('alice', 'File not shared.')]
         assert s.offers() == 0
+
+    @pytest.mark.parametrize('reachable', [True, False])
+    async def test_a_file_that_cannot_be_read(self, s: Setup, monkeypatch: pytest.MonkeyPatch, reachable: bool):
+        """The user is told once, and before the connection is closed"""
+        s.share()
+        record = await s.upload()
+        end = await s.connected()
+        await end.reader.readexactly(4)
+        connection = s.connector.made[0]
+        closed_when_told: list[bool] = []
+        send = s.peers.send
+
+        async def told(username: str, *messages: object) -> None:
+            closed_when_told.append(connection._writer.is_closing())
+            if not reachable and len(closed_when_told) == 1:
+                raise PeerError("not this time")
+
+            await send(username, *messages)
+
+        def broken(self: object, offset: int | None, size: int) -> bytes:
+            if offset is None:
+                raise OSError("the disk is gone")
+
+            return b''
+
+        monkeypatch.setattr(s.peers, 'send', told)
+        monkeypatch.setattr(uploads_module._Source, '_read', broken)
+        end.writer.write(struct.pack('<Q', 0))
+        await eventually(lambda: record.state is S.FAILED)
+        await eventually(lambda: s.refusals())
+        await let_the_loop_run()
+
+        assert s.refusals() == [('alice', 'File read error.')]
+        assert closed_when_told == ([False] if reachable else [False, True])
+        assert record.data.failure is not None
+        assert record.data.failure.reason is TransferFailure.LOCAL_IO_ERROR
 
     async def test_no_connection_can_be_made(self, s: Setup):
         s.share()

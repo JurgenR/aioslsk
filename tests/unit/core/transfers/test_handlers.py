@@ -6,7 +6,14 @@ from aioslsk._core.transfers.destination import DestinationPlanner
 from aioslsk._core.transfers.handlers import TransferHandlers
 from aioslsk._core.transfers.record import TransferRecord
 from aioslsk._model.transfers import FailureInfo
-from aioslsk._model.enums import AttemptStep, QueueLocation, TransferDirection, TransferFailure, TransferState
+from aioslsk._model.enums import (
+    AttemptStep,
+    QueueLocation,
+    TransferDirection,
+    TransferFailure,
+    TransferState,
+    UserStatus,
+)
 from aioslsk._transport.requests import RequestRegistry
 from aioslsk._transport.router import Router
 from aioslsk._util.clock import ManualClock
@@ -24,6 +31,7 @@ from tests.unit.core.transfers.helpers import (
     lost,
     make_controller,
 )
+from tests.unit.core.transfers.test_scheduling import INFO
 from tests.waiting import eventually, let_the_loop_run
 from aioslsk._core.transfers.service import TransferService
 from aioslsk._model.config import DownloadConfig, TransferConfig
@@ -235,7 +243,10 @@ class TestNews:
         assert record.data.failure.remote_reason == 'Banned'
 
     async def test_the_upload_failed(self, s: Setup):
+        s.users.statuses['alice'] = UserStatus.ONLINE
         record = await s.download()
+        s.controller.session_started(INFO)
+        await let_the_loop_run()
 
         await s.send(m.PeerUploadFailed.Request(FILE))
 

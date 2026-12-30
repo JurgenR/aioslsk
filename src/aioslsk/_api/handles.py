@@ -247,6 +247,10 @@ class Transfer:
         """Forget the transfer, after aborting it when it is not over. A file
         that was completed is kept
 
+        A user who waits for an upload is told that it was cancelled, but can
+        ask for the file again: that is a new upload. To keep refusing it,
+        abort the upload and do not remove it
+
         :raise ClientStoppedError: the client is stopped
         """
         transfers = self._transfers(running=True)
