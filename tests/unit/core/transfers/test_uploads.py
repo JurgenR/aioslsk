@@ -18,14 +18,14 @@ import pytest_asyncio
 
 from aioslsk._core.session import SessionInfo
 from aioslsk._core.shares.source import NotSharedError
-from aioslsk._core.transfers.uploads import uploads as upload_module
+from aioslsk._core.transfers.uploads import workflow as upload_module
 from aioslsk._core.transfers.uploads import sender as sender_module
 from aioslsk._core.transfers.runtime import SWEEP_INTERVAL
-from aioslsk._core.transfers.uploads.uploads import UploadAnswer
+from aioslsk._core.transfers.uploads.workflow import UploadAnswer
 from aioslsk._core.transfers.downloads.destination import DestinationPlanner
 from aioslsk._core.transfers.record import TransferRecord
 from aioslsk._core.transfers.service import TransferService
-from aioslsk._core.transfers.uploads.upload_rules import DefaultUploadPolicy
+from aioslsk._core.transfers.uploads.rules import DefaultUploadPolicy
 from aioslsk._core.transfers.uploads.sender import CLOSE_TIMEOUT, REPLY_TIMEOUT
 from aioslsk._model.config import Config, Credentials, DownloadConfig, SharesConfig, TransferConfig, UsersConfig
 from aioslsk._model.enums import (

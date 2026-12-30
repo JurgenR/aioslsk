@@ -60,7 +60,7 @@ class DownloadReceiver:
         assert attempt.peer_connection is not None
 
         try:
-            runner.own(attempt)
+            runner.require_current(attempt)
             self._service.set_size(record, size)
 
         except ValueError as exc:
@@ -156,7 +156,7 @@ class DownloadReceiver:
         try:
             # The identity of the partial data is on disk before a byte is
             # written to it
-            runner.own(attempt)
+            runner.require_current(attempt)
             self._service.set_partial(record, writer.incomplete_path, attempt.size, writer.offset)
             await self._service.save_durable(record)
 

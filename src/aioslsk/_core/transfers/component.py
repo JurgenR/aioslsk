@@ -33,8 +33,8 @@ from .progress import ProgressReporter
 from .record import TransferRecord
 from .runtime import TransferRuntime
 from .service import Follower, TransferService
-from .uploads.uploads import UploadPorts
-from .workflow import TransferUsers as WorkflowUsers
+from .uploads.workflow import UploadPorts
+from .workflow import UserLookup
 
 __all__ = ['TransferUsers', 'Transfers']
 
@@ -42,7 +42,7 @@ QUEUE_BATCH: int = 200
 """Files of a folder that are stored together"""
 
 
-class TransferUsers(Follower, WorkflowUsers, Protocol):
+class TransferUsers(Follower, UserLookup, Protocol):
     """What the transfers need of the users: their status and following them"""
 
 

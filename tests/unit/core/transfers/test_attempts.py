@@ -455,7 +455,7 @@ class TestStopping:
         world.service.move(record, S.PAUSED)
         assert world.registry.get(record) is attempt
         with pytest.raises(StaleTransferError):
-            world.registry.own(attempt)
+            world.registry.require_current(attempt)
 
         world.registry.moved(attempt, 17)
         assert record.activity.bytes_transferred == 0
@@ -889,7 +889,7 @@ class TestEndsOnce:
         await eventually(lambda: world.ended)
 
         with pytest.raises(StaleTransferError):
-            world.registry.own(attempt)
+            world.registry.require_current(attempt)
 
 
 class TestAcceptorCancelled:

@@ -400,9 +400,9 @@ class TestPlaceInQueue:
 
         # Two replies in one write: the handler runs for both before the
         # caller that waits for the first one runs again
-        requester.place_in_queue(record, 9)
+        requester.peer_told_place(record, 9)
         rig.requests.resolve(m.PeerPlaceInQueueReply.Request(REMOTE, 9), connection)  # type: ignore[arg-type]
-        requester.place_in_queue(record, 5)
+        requester.peer_told_place(record, 5)
 
         assert await task == 9
         assert record.queue is not None and record.queue.position == 5

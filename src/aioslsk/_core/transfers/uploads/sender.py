@@ -30,7 +30,7 @@ from ...shares.source import NotSharedError
 from ..attempts import REASON_QUEUED, REASON_READ_ERROR, AttemptOutcome, AttemptRunner, TransferAttempt
 from ..retry import failure_for_reason
 from ..service import TransferService
-from .upload_rules import UploadRules
+from .rules import UploadRules
 
 __all__ = ['FileConnector', 'UploadSender']
 
@@ -124,7 +124,7 @@ class UploadSender:
         try:
             info = os.fstat(file.fileno())
             source = _Source(file, info)
-            runner.own(attempt)
+            runner.require_current(attempt)
             attempt.source = info
             attempt.size = source.size
             self._service.set_upload(record, request.local_path, source.size)
@@ -220,7 +220,7 @@ class UploadSender:
         source: _Source,
         offset: int,
     ) -> AttemptOutcome:
-        runner.own(attempt)
+        runner.require_current(attempt)
         self._service.set_transferred(attempt.transfer, offset)
         runner.transferring(attempt)
         started = self._clock.monotonic()

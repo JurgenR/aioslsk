@@ -484,7 +484,7 @@ class AttemptRunner:
         record = attempt.transfer
         return record.attempt is attempt and self._by_transfer.get(record.id) is attempt
 
-    def own(self, attempt: TransferAttempt) -> None:
+    def require_current(self, attempt: TransferAttempt) -> None:
         """What an attempt writes of its transfer is its own only for as long
         as the transfer is the attempt's: after a cancellation the task can
         still run for a while, and must not touch what is not its any more
@@ -495,12 +495,12 @@ class AttemptRunner:
             raise StaleTransferError(f"the attempt of transfer {attempt.transfer.id} is over")
 
     def step(self, attempt: TransferAttempt, step: AttemptStep) -> None:
-        self.own(attempt)
+        self.require_current(attempt)
         self._service.set_step(attempt.transfer, step)
 
     def transferring(self, attempt: TransferAttempt) -> None:
         """The first byte can move: the transfer is ``TRANSFERRING``"""
-        self.own(attempt)
+        self.require_current(attempt)
         self._hooks.attempt_transferring(attempt)
 
     def moved(self, attempt: TransferAttempt, count: int) -> None:

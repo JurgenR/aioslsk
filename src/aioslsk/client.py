@@ -40,11 +40,11 @@ from ._core.session import Session
 from ._core.shares.component import SharedDirectories
 from ._core.shares.metadata import mutagen_extractor
 from ._core.shares.replies import UploadLoad
-from ._core.transfers.component import Transfers
-from ._core.transfers.uploads.uploads import UploadPorts
-from ._core.transfers.progress import merge_progress
-from ._core.transfers.uploads.upload_rules import DefaultUploadPolicy
 from ._core.storage.filesystem import FileSystemDownloadStorage
+from ._core.transfers.component import Transfers
+from ._core.transfers.progress import merge_progress
+from ._core.transfers.uploads.rules import DefaultUploadPolicy
+from ._core.transfers.uploads.workflow import UploadPorts
 from ._core.users.registry import UserRegistry
 from ._core.users.service import UserService
 from ._core.users.tracker import Tracker
@@ -54,8 +54,8 @@ from ._model.errors import ClientStoppedError
 from ._model.events import ScanProgressed, ShareEvent, TransferEvent, TransfersProgressed
 from ._model.hooks import AttributeExtractor, DestinationPolicy, UploadPolicy
 from ._model.storage import DownloadStorage
-from ._store.db import Database
 from ._model.transfers import TransferStats
+from ._store.db import Database
 from ._store.remote_shares import RemoteShareFiles
 from ._store.shares_index import SharesIndex
 from ._store.transfer_store import TransferStore

@@ -63,7 +63,7 @@ class Owner(Protocol):
     :meth:`.TransferRuntime.owned`
     """
 
-    async def owned(self, name: str, operation: Coroutine[Any, Any, T]) -> T: ...
+    async def run_operation(self, name: str, operation: Coroutine[Any, Any, T]) -> T: ...
 
 
 class Readers:
@@ -132,7 +132,7 @@ class Readers:
         """
         if _is_unknown(record):
             # Also when who asks leaves, so the next one knows it
-            await self.owner.owned('stored_size', self._count(record))
+            await self.owner.run_operation('stored_size', self._count(record))
 
     async def _count(self, record: TransferRecord) -> None:
         generation, partial_size = record.activity.generation, record.data.partial_size
@@ -231,7 +231,7 @@ class DownloadData:
         generation = record.activity.generation
         snapshot = service.snapshot(record)
         try:
-            stored = await self._readers.owner.owned(
+            stored = await self._readers.owner.run_operation(
                 'read_at', self._readers.storage.read_at(snapshot, offset, min(size, record.available - offset))
             )
 

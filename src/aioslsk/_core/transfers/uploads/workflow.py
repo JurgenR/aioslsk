@@ -32,11 +32,11 @@ from ..attempts import REASON_READ_ERROR, AttemptOutcome, OutcomeKind, TransferA
 from ..record import ACTIVE, Phase, TransferRecord
 from ..retry import GivingUp, decide_failure, sample_jitter
 from ..schedule import Next
-from ..workflow import FANOUT_BATCH, Workflow, WorkflowHost
+from ..workflow import BATCH_SIZE, Workflow, WorkflowHost
 from .notices import RefusalNotices
+from .queue import UploadQueue
+from .rules import SharedFiles, UploadRules
 from .sender import FileConnector
-from .upload_queue import UploadQueue
-from .upload_rules import SharedFiles, UploadRules
 
 __all__ = ['UploadAnswer', 'UploadPorts', 'Uploads']
 
@@ -117,13 +117,13 @@ class Uploads(Workflow):
         self._speeds: deque[float] = deque(maxlen=MAX_SPEEDS)
 
     def connected(self) -> None:
-        self._fanout.clear()
+        self._to_schedule.clear()
 
         for record in self.queue:
-            self._enqueue(record)
+            self._schedule_soon(record)
 
     def disconnected(self) -> None:
-        self._fanout.clear()
+        self._to_schedule.clear()
         self._asked.clear()
 
         for record in self.queue:
@@ -135,12 +135,12 @@ class Uploads(Workflow):
 
         for record in self._service.unfinished(username):
             if record.direction is TransferDirection.UPLOAD and record.state is TransferState.QUEUED:
-                self._enqueue(record, clear_delay=back)
+                self._schedule_soon(record, clear_delay=back)
 
     def _created(self, record: TransferRecord) -> None:
         self.queue.add(record)
         self._schedule(record)
-        self.pump()
+        self.fill_slots()
 
     def _schedule(self, record: TransferRecord) -> None:
         """Note what a queued upload waits for, and wait for a delay"""
@@ -166,7 +166,7 @@ class Uploads(Workflow):
         """Who asked for a file in this session is there"""
         return username in self._asked
 
-    def pump(self) -> None:
+    def fill_slots(self) -> None:
         self._start_uploads()
 
     def reconcile(self) -> None:
@@ -384,7 +384,7 @@ class Uploads(Workflow):
 
         self.move(record, TransferState.FAILED, FailureInfo(failure, None, message))
 
-    def cancelled(self, record: TransferRecord) -> None:
+    def tell_cancelled(self, record: TransferRecord) -> None:
         self._tell_refused(record, RejectReason.CANCELLED)
 
     def _tell_refused(self, record: TransferRecord, reason: RejectReason | str) -> None:
@@ -438,7 +438,7 @@ class Uploads(Workflow):
                     self._check_file(record)
 
             for number, record in enumerate(self.queue, start=1):
-                if number % FANOUT_BATCH == 0:
+                if number % BATCH_SIZE == 0:
                     await self._clock.sleep(0)
 
                 if self._host.stopped:
@@ -574,9 +574,9 @@ class Uploads(Workflow):
         if self._serving.get(username) is attempt:
             del self._serving[username]
 
-        self.pump()
+        self.fill_slots()
 
-    def apply_result(self, attempt: TransferAttempt, outcome: AttemptOutcome) -> None:
+    def apply_outcome(self, attempt: TransferAttempt, outcome: AttemptOutcome) -> None:
         record = attempt.transfer
         if outcome.refusal is not None:
             self._fail_refused(record, outcome.refusal)

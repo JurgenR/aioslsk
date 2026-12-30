@@ -25,17 +25,17 @@ from .record import Phase, Requested, TransferRecord, Waiting
 from .schedule import Schedule, SchedulingFacts, decide
 from .service import KEEP, Keep, TransferService
 
-__all__ = ['FANOUT_BATCH', 'TransferUsers', 'Workflow', 'WorkflowHost']
+__all__ = ['BATCH_SIZE', 'UserLookup', 'Workflow', 'WorkflowHost']
 
 logger = logging.getLogger(__name__)
 
 T = TypeVar('T')
 
-FANOUT_BATCH: int = 50
+BATCH_SIZE: int = 50
 """Transfers that are scheduled before the loop is given back"""
 
 
-class TransferUsers(Protocol):
+class UserLookup(Protocol):
     """What is known of the users"""
 
     def status(self, username: str) -> UserStatus | None: ...
@@ -54,7 +54,7 @@ class WorkflowHost(Protocol):
     config: ConfigView[TransferConfig]
     scope: TaskScope
     clock: Clock
-    users: TransferUsers
+    users: UserLookup
     rng: random.Random
     online: bool
     stopped: bool
@@ -63,7 +63,7 @@ class WorkflowHost(Protocol):
 
     def require_running(self) -> None: ...
 
-    async def owned(self, name: str, operation: Coroutine[Any, Any, T]) -> T: ...
+    async def run_operation(self, name: str, operation: Coroutine[Any, Any, T]) -> T: ...
 
     def publish(self, record: TransferRecord, previous: TransferState | None) -> None: ...
 
@@ -83,9 +83,9 @@ class Workflow(ABC):
         self._retry = host.config.select(lambda c: c.retry)
         self._rng = host.rng
 
-        self._fanout: OrderedDict[int, tuple[TransferRecord, RetryInfo | None]] = OrderedDict()
+        self._to_schedule: OrderedDict[int, tuple[TransferRecord, RetryInfo | None]] = OrderedDict()
         """A transfer to schedule and the retry whose delay may be cleared"""
-        self._draining: asyncio.Task[None] | None = None
+        self._scheduling: asyncio.Task[None] | None = None
 
     @property
     def attempts(self) -> AttemptRunner:
@@ -129,10 +129,10 @@ class Workflow(ABC):
         """Whether to go on as if a user is online when the status is not known"""
 
     @abstractmethod
-    def apply_result(self, attempt: TransferAttempt, outcome: AttemptOutcome) -> None: ...
+    def apply_outcome(self, attempt: TransferAttempt, outcome: AttemptOutcome) -> None: ...
 
     @abstractmethod
-    def pump(self) -> None:
+    def fill_slots(self) -> None:
         """Start what a free slot allows"""
 
     def _decide(self, record: TransferRecord) -> Schedule:
@@ -175,7 +175,7 @@ class Workflow(ABC):
 
         self._service.set_retry(record, replace(record.data.retry, next_attempt_at=None))
         self._schedule(record)
-        self.pump()
+        self.fill_slots()
 
     def _waiting_for(self, record: TransferRecord, waiting_for: QueueWait) -> None:
         queue = record.queue or QueueInfo(QueueLocation.LOCAL)
@@ -184,7 +184,7 @@ class Workflow(ABC):
                 record, replace(queue, where=QueueLocation.LOCAL, waiting_for=waiting_for, remote_reason=None)
             )
 
-    def _enqueue(self, record: TransferRecord, *, clear_delay: bool = False) -> None:
+    def _schedule_soon(self, record: TransferRecord, *, clear_delay: bool = False) -> None:
         """Schedule a transfer from a task that does a few at a time: one task
         however many transfers there are, and what it finds is up to date
 
@@ -192,28 +192,28 @@ class Workflow(ABC):
             of a failure that comes before the transfer has its turn stays
         """
         cleared = record.data.retry if clear_delay else None
-        earlier = self._fanout.pop(record.id, None)
+        earlier = self._to_schedule.pop(record.id, None)
         if earlier is not None:
             # What an earlier trigger asked for is not lost to a later one
             cleared = cleared or earlier[1]
 
-        self._fanout[record.id] = (record, cleared)
-        if self._draining is not None and not self._draining.done():
+        self._to_schedule[record.id] = (record, cleared)
+        if self._scheduling is not None and not self._scheduling.done():
             return
 
         try:
-            self._draining = self._scope.spawn(self._drain(), name='transfers/schedule')
+            self._scheduling = self._scope.spawn(self._schedule_batches(), name='transfers/schedule')
 
         except ScopeClosedError:
-            self._fanout.clear()
+            self._to_schedule.clear()
 
-    async def _drain(self) -> None:
-        while self._fanout and not self._host.stopped:
-            for _ in range(FANOUT_BATCH):
-                if not self._fanout:
+    async def _schedule_batches(self) -> None:
+        while self._to_schedule and not self._host.stopped:
+            for _ in range(BATCH_SIZE):
+                if not self._to_schedule:
                     break
 
-                _, (record, cleared) = self._fanout.popitem(last=False)
+                _, (record, cleared) = self._to_schedule.popitem(last=False)
                 if record.removed or record.state is not TransferState.QUEUED:
                     continue
 
@@ -223,7 +223,7 @@ class Workflow(ABC):
 
                 self._schedule(record)
 
-            self.pump()
+            self.fill_slots()
             await self._clock.sleep(0)
 
     def _is_offline(self, username: str) -> bool:

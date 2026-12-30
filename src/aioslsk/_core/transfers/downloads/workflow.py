@@ -73,7 +73,7 @@ class Downloads(Workflow):
             self._service, storage, planner, self._config.select(lambda c: c.download), self
         )
 
-        self.queue = QueueRequester(peers, requests, self._scope, max_requests=max_requests)
+        self.requester = QueueRequester(peers, requests, self._scope, max_requests=max_requests)
         self._waits = PeerWaits(self._clock)
 
         self._on_finished: Callable[[Path], None] = lambda path: None
@@ -94,7 +94,7 @@ class Downloads(Workflow):
     ) -> TransferRecord:
         """Queue a download, or find the one that exists for this file"""
         self._host.require_running()
-        return await self._host.owned(
+        return await self._host.run_operation(
             'download',
             self._service.add_download(
                 username,
@@ -113,7 +113,7 @@ class Downloads(Workflow):
         :raise InvalidTransition: the transfer is complete or aborted, which
             start over, or it is an upload, which the user has to ask for
         """
-        await self._host.owned('resume', self._resume(record))
+        await self._host.run_operation('resume', self._resume(record))
 
     async def _resume(self, record: TransferRecord) -> None:
         if record.direction is not TransferDirection.DOWNLOAD:
@@ -148,7 +148,7 @@ class Downloads(Workflow):
         :raise InvalidTransition: the transfer is not over, or it is an upload
         :raise OSError: what was received cannot be deleted
         """
-        await self._host.owned('restart', self._restart(record))
+        await self._host.run_operation('restart', self._restart(record))
 
     async def _restart(self, record: TransferRecord) -> None:
         if record.direction is not TransferDirection.DOWNLOAD:
@@ -172,7 +172,7 @@ class Downloads(Workflow):
         :raise InvalidTransition: the download is complete, or it is an upload
         :raise OSError: a finalisation that failed cannot be taken back
         """
-        await self._host.owned('set-destination', self._set_destination(record, directory, filename))
+        await self._host.run_operation('set-destination', self._set_destination(record, directory, filename))
 
     async def _set_destination(self, record: TransferRecord, directory: str | None, filename: str | None) -> None:
         if record.direction is not TransferDirection.DOWNLOAD:
@@ -206,7 +206,7 @@ class Downloads(Workflow):
         # The handler of the reply updates the record, a newer position that
         # came in the meantime must not be overwritten by this one
         self._service.accept_positions(record, accept=True)
-        place = await self.queue.request_place_in_queue(record)
+        place = await self.requester.request_place_in_queue(record)
         self._host.require_running()
         return place
 
@@ -269,7 +269,7 @@ class Downloads(Workflow):
             what=f"refusal of ticket {ticket}",
         )
 
-    def queue_failed(self, record: TransferRecord, reason: str) -> None:
+    def peer_refused(self, record: TransferRecord, reason: str) -> None:
         """The peer could not queue the file or stopped sending it, with
         ``reason``. During a try it is kept until the try is over
         """
@@ -311,7 +311,7 @@ class Downloads(Workflow):
         except StaleTransferError:
             logger.debug("%s : transfer was removed", record)
 
-    def upload_failed(self, record: TransferRecord) -> None:
+    def peer_upload_failed(self, record: TransferRecord) -> None:
         """The peer says its upload failed. The peer does not have the file
         queued for us any more
 
@@ -321,7 +321,7 @@ class Downloads(Workflow):
         if record.state is TransferState.QUEUED and self._requested(record):
             self._failed(record, TransferFailure.INTERRUPTED, "the peer says that its upload failed")
 
-    def place_in_queue(self, record: TransferRecord, place: int) -> None:
+    def peer_told_place(self, record: TransferRecord, place: int) -> None:
         """The peer told us the place of the transfer in its queue
 
         A reply that was on its way when the session ended, the peer went away
@@ -389,7 +389,7 @@ class Downloads(Workflow):
         if record.state is not TransferState.FAILED:
             self.move(record, TransferState.FAILED, failure)
 
-    def apply_result(self, attempt: TransferAttempt, outcome: AttemptOutcome) -> None:
+    def apply_outcome(self, attempt: TransferAttempt, outcome: AttemptOutcome) -> None:
         record = attempt.transfer
         if attempt.peer_refusal is not None and outcome.failure in RETRIED:
             self._refused(record, attempt.peer_refusal, progressed=outcome.progressed)
@@ -408,7 +408,7 @@ class Downloads(Workflow):
 
     def _cancel(self, phase: Phase) -> None:
         if isinstance(phase, Requested):
-            self.queue.cancel(phase)
+            self.requester.cancel(phase)
 
         else:
             self.cancel_timer(phase)
@@ -440,15 +440,15 @@ class Downloads(Workflow):
             self._host.publish(record, previous)
 
     def connected(self) -> None:
-        self._fanout.clear()
+        self._to_schedule.clear()
         self._waits.clear()
 
         for record in self._queued():
-            self._enqueue(record)
+            self._schedule_soon(record)
 
     def disconnected(self) -> None:
-        self._fanout.clear()
-        self.queue.cancel_all()
+        self._to_schedule.clear()
+        self.requester.cancel_all()
         self._unknown.clear()
         self._waits.clear()
 
@@ -479,7 +479,7 @@ class Downloads(Workflow):
 
         for record in downloads:
             if record.state is TransferState.QUEUED:
-                self._enqueue(record, clear_delay=back)
+                self._schedule_soon(record, clear_delay=back)
 
     def _queued(self) -> list[TransferRecord]:
         return [
@@ -488,13 +488,13 @@ class Downloads(Workflow):
             if record.direction is TransferDirection.DOWNLOAD and record.state is TransferState.QUEUED
         ]
 
-    def pump(self) -> None:
+    def fill_slots(self) -> None:
         """The peer decides when a download starts, there are no slots"""
 
     def reached(self, username: str) -> None:
         """There is contact with a user: nothing waits for that any more"""
         for record in self._waits.reached(username):
-            self._enqueue(record, clear_delay=True)
+            self._schedule_soon(record, clear_delay=True)
 
     def _ask_refused(self) -> None:
         """Ask again for what users refused for now, when it is time"""
@@ -508,7 +508,7 @@ class Downloads(Workflow):
 
             active = any(record.state in ACTIVE for record in accepted)
             for record in self._waits.take_refused(username, accepted=bool(accepted), active=active):
-                self._enqueue(record)
+                self._schedule_soon(record)
 
     def _lose_place(self, record: TransferRecord) -> None:
         """The peer drops its queue for us when we or it go away, and a file
@@ -555,7 +555,7 @@ class Downloads(Workflow):
     def _ask(self, record: TransferRecord) -> None:
         request = self._service.set_requested(record)
         self._service.accept_positions(record, accept=True)
-        self.queue.submit(request, self._request_done)
+        self.requester.submit(request, self._request_done)
 
     def _request_done(self, request: Requested, error: Exception | None) -> None:
         record = request.record
@@ -649,7 +649,7 @@ class Downloads(Workflow):
                 # A user is waited for from the first round that needs the status
                 self._unknown.setdefault(record.username, self._clock.monotonic())
 
-            if self._decide(record).next is not Next.ASK:
+            if self._decide(record).next is not Next.READY:
                 continue
 
             if status is None:

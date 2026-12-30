@@ -11,7 +11,7 @@ from aioslsk._core.session import SessionInfo
 from aioslsk._core.transfers.attempts import AttemptOutcome, TransferAttempt
 from aioslsk._core.transfers.record import InvalidTransition, TransferRecord
 from aioslsk._core.transfers.record import Waiting
-from aioslsk._core.transfers.downloads.downloads import STATUS_TIMEOUT
+from aioslsk._core.transfers.downloads.workflow import STATUS_TIMEOUT
 from aioslsk._core.transfers.runtime import SWEEP_INTERVAL
 from aioslsk._core.transfers.downloads.destination import DestinationPlanner
 from aioslsk._core.transfers.downloads.peer_waits import MIN_BATCH, REFUSED_DELAY
@@ -530,7 +530,7 @@ class TestWhatThePeerSays:
         record = await h.download()
         await h.settle()
 
-        h.controller.downloads.queue_failed(record, 'File not shared.')
+        h.controller.downloads.peer_refused(record, 'File not shared.')
 
         assert record.state is S.FAILED
         assert record.data.failure is not None
@@ -541,7 +541,7 @@ class TestWhatThePeerSays:
         record = await h.download()
         h.controller.workflow(record).move(record, S.PAUSED)
 
-        h.controller.downloads.queue_failed(record, 'Banned')
+        h.controller.downloads.peer_refused(record, 'Banned')
 
         assert record.state is S.PAUSED
 
@@ -555,7 +555,7 @@ class TestWhatThePeerSays:
         if state is S.TRANSFERRING:
             h.controller.workflow(record).move(record, S.TRANSFERRING)
 
-        h.controller.downloads.queue_failed(record, 'File read error.')
+        h.controller.downloads.peer_refused(record, 'File read error.')
         assert record.state is state
 
         await h.end_try(record, AttemptOutcome.failed(F.INTERRUPTED, 'it ended', progressed=True))
@@ -568,7 +568,7 @@ class TestWhatThePeerSays:
     async def test_a_refusal_does_not_hide_what_went_wrong_here(self, h: Harness):
         record = await h.download()
         h.begin_try(record)
-        h.controller.downloads.queue_failed(record, 'Cancelled')
+        h.controller.downloads.peer_refused(record, 'Cancelled')
 
         await h.end_try(record, AttemptOutcome.failed(F.INSUFFICIENT_SPACE, 'the disk is full'))
 
@@ -578,7 +578,7 @@ class TestWhatThePeerSays:
     async def test_a_refusal_is_forgotten_with_its_try(self, h: Harness):
         record = await h.download()
         h.begin_try(record)
-        h.controller.downloads.queue_failed(record, 'Cancelled')
+        h.controller.downloads.peer_refused(record, 'Cancelled')
         h.controller.workflow(record).move(record, S.PAUSED)
         h.controller.workflow(record).move(record, S.QUEUED)
 
@@ -593,7 +593,7 @@ class TestWhatThePeerSays:
         await h.fail_try(record, F.INTERRUPTED)
         delay = record.data.retry
 
-        h.controller.downloads.upload_failed(record)
+        h.controller.downloads.peer_upload_failed(record)
 
         assert record.data.retry == delay
         assert delay.attempts == 1
@@ -603,7 +603,7 @@ class TestWhatThePeerSays:
         record = await h.download()
         await h.settle()
 
-        h.controller.downloads.upload_failed(record)
+        h.controller.downloads.peer_upload_failed(record)
         await h.clock.advance(10)
         await h.settle()
 
@@ -615,7 +615,7 @@ class TestWhatThePeerSays:
         record = await h.download()
         await h.settle()
 
-        h.controller.downloads.place_in_queue(record, 7)
+        h.controller.downloads.peer_told_place(record, 7)
 
         assert record.queue is not None
         assert (record.queue.where, record.queue.position) == (QueueLocation.REMOTE, 7)
@@ -630,7 +630,7 @@ class TestWhatThePeerSays:
             h.requests.resolve(message, connection)  # type: ignore[arg-type]
 
         task = h.scope.spawn(reply(), name='reply')
-        place = await h.controller.downloads.queue.request_place_in_queue(record)
+        place = await h.controller.downloads.requester.request_place_in_queue(record)
         await task
 
         assert place == 3
@@ -640,7 +640,7 @@ class TestWhatThePeerSays:
     async def test_the_peer_that_does_not_answer(self, h: Harness):
         record = await h.download()
 
-        task = asyncio.ensure_future(h.controller.downloads.queue.request_place_in_queue(record))
+        task = asyncio.ensure_future(h.controller.downloads.requester.request_place_in_queue(record))
         await h.settle()
         await h.clock.advance(30)
 
@@ -653,7 +653,7 @@ class TestWhatThePeerSays:
         h.peers.error = PeerError("cannot connect")
 
         with pytest.raises(PeerError):
-            await h.controller.downloads.queue.request_place_in_queue(record)
+            await h.controller.downloads.requester.request_place_in_queue(record)
 
         assert len(h.requests) == 0
 
@@ -668,7 +668,7 @@ class TestRefusedForNow:
         records = [await h.download(filename=f'f{number}') for number in range(count)]
         await h.settle()
         for record in records:
-            h.controller.downloads.queue_failed(record, reason)
+            h.controller.downloads.peer_refused(record, reason)
 
         h.peers.sent.clear()
         return records
@@ -727,7 +727,7 @@ class TestRefusedForNow:
         [record] = await self.refused(h, 1)
         h.controller.session_ended()
         assert record.queue == QueueInfo(QueueLocation.LOCAL)
-        h.controller.downloads.queue_failed(record, 'Too many files')  # was on its way
+        h.controller.downloads.peer_refused(record, 'Too many files')  # was on its way
 
         h.controller.session_started(INFO)
         await h.settle()
@@ -758,7 +758,7 @@ class TestRefusedForNow:
         await h.settle()
         h.service.set_retry(record, RetryInfo(attempts=2))
         h.begin_try(record)
-        h.controller.downloads.queue_failed(record, 'Pending shutdown.')
+        h.controller.downloads.peer_refused(record, 'Pending shutdown.')
         assert record.state is S.CONNECTING
 
         await h.end_try(record, AttemptOutcome.failed(F.INTERRUPTED, 'it failed', progressed=progressed))
@@ -990,7 +990,7 @@ class TestRequestsOnTheirWay:
         await h.settle()
 
         # The peer answers before our send has drained
-        h.controller.downloads.upload_failed(record)
+        h.controller.downloads.peer_upload_failed(record)
         h.peers.hold.set()
         await h.settle()
 
@@ -1041,7 +1041,7 @@ class TestRequestsOnTheirWay:
         await h.download(filename='b')
         await h.settle()
         assert h.peers.sent == []
-        assert len(h.controller.downloads.queue) == 2
+        assert len(h.controller.downloads.requester) == 2
 
         h.peers.hold.set()
         await h.settle()
@@ -1130,7 +1130,7 @@ class TestWhatTheEventsShow:
         h.users.statuses['alice'] = UserStatus.ONLINE
         record = await h.download()
         await h.settle()
-        h.controller.downloads.place_in_queue(record, 7)
+        h.controller.downloads.peer_told_place(record, 7)
         assert record.queue is not None and record.queue.position == 7
 
         h.controller.session_ended()
@@ -1141,7 +1141,7 @@ class TestWhatTheEventsShow:
         h.users.statuses['alice'] = UserStatus.ONLINE
         record = await h.download()
         await h.settle()
-        h.controller.downloads.place_in_queue(record, 7)
+        h.controller.downloads.peer_told_place(record, 7)
 
         h.online('alice', UserStatus.OFFLINE)
 
@@ -1190,9 +1190,9 @@ class TestRemotelyQueued:
         elif end == 'session':
             h.controller.session_ended()
         elif end == 'refused':
-            h.controller.downloads.queue_failed(record, 'Too many files')
+            h.controller.downloads.peer_refused(record, 'Too many files')
         elif end == 'failed':
-            h.controller.downloads.upload_failed(record)
+            h.controller.downloads.peer_upload_failed(record)
         else:
             h.peers.hold = asyncio.Event()
             await h.controller.pause(record)
@@ -1207,11 +1207,11 @@ class TestLateReplies:
         h.users.statuses['alice'] = UserStatus.ONLINE
         record = await h.download()
         await h.settle()
-        h.controller.downloads.place_in_queue(record, 7)
+        h.controller.downloads.peer_told_place(record, 7)
         h.online('alice', UserStatus.OFFLINE)
         await h.settle()
 
-        h.controller.downloads.place_in_queue(record, 9)
+        h.controller.downloads.peer_told_place(record, 9)
 
         assert record.queue is not None
         assert record.queue.position is None
@@ -1223,7 +1223,7 @@ class TestLateReplies:
         await h.settle()
         h.controller.session_ended()
 
-        h.controller.downloads.place_in_queue(record, 9)
+        h.controller.downloads.peer_told_place(record, 9)
 
         assert record.queue is None or record.queue.position is None
 
@@ -1232,7 +1232,7 @@ class TestLateReplies:
         h.peers.hold = asyncio.Event()
         record = await h.download()
         await h.settle()
-        h.controller.downloads.place_in_queue(record, 6)
+        h.controller.downloads.peer_told_place(record, 6)
         h.peers.hold.set()
         await h.settle()
 
@@ -1245,11 +1245,11 @@ class TestLateReplies:
         await h.settle()
         h.online('alice', UserStatus.OFFLINE)
         await h.settle()
-        h.controller.downloads.place_in_queue(record, 9)
+        h.controller.downloads.peer_told_place(record, 9)
         h.online('alice', UserStatus.ONLINE)
         await h.settle()
 
-        h.controller.downloads.place_in_queue(record, 3)
+        h.controller.downloads.peer_told_place(record, 3)
 
         assert record.queue is not None and record.queue.position == 3
 
@@ -1260,7 +1260,7 @@ class TestLateReplies:
         h.online('alice', UserStatus.ONLINE)
         await h.settle()
 
-        h.controller.downloads.place_in_queue(record, 4)
+        h.controller.downloads.peer_told_place(record, 4)
 
         assert record.queue is not None and record.queue.position == 4
 
@@ -1279,7 +1279,7 @@ class TestPlacesOfAFailedRequest:
         h.users.statuses['alice'] = UserStatus.ONLINE
         record = await h.download()
         await h.settle()
-        h.controller.downloads.place_in_queue(record, 7)
+        h.controller.downloads.peer_told_place(record, 7)
         assert self.place(record) == 7
         return record
 
@@ -1287,7 +1287,7 @@ class TestPlacesOfAFailedRequest:
         """No place is shown until there is one for the next request"""
         assert record.queue == QueueInfo(QueueLocation.LOCAL, waiting_for=QueueWait.RETRY)
 
-        h.controller.downloads.place_in_queue(record, 9)
+        h.controller.downloads.peer_told_place(record, 9)
         assert self.place(record) is None
 
         await h.clock.advance(h.policy.initial_backoff.total_seconds() * 2)
@@ -1295,11 +1295,11 @@ class TestPlacesOfAFailedRequest:
         assert h.peers.asked() == 2
         assert record.queue == QueueInfo(QueueLocation.REMOTE)
 
-        h.controller.downloads.place_in_queue(record, 3)
+        h.controller.downloads.peer_told_place(record, 3)
         assert self.place(record) == 3
 
     async def test_the_peer_says_that_its_upload_failed(self, h: Harness, placed: TransferRecord):
-        h.controller.downloads.upload_failed(placed)
+        h.controller.downloads.peer_upload_failed(placed)
 
         await self.check_places(h, placed)
 
@@ -1309,13 +1309,13 @@ class TestPlacesOfAFailedRequest:
         await self.check_places(h, placed)
 
     async def test_the_place_that_is_asked_for_while_it_waits(self, h: Harness, placed: TransferRecord):
-        h.controller.downloads.upload_failed(placed)
+        h.controller.downloads.peer_upload_failed(placed)
 
         async def reply() -> None:
             await h.settle()
             message = m.PeerPlaceInQueueReply.Request(FILE, 4)
             h.requests.resolve(message, FakeConnection(Channel.PEER, 'alice'))  # type: ignore[arg-type]
-            h.controller.downloads.place_in_queue(placed, 4)
+            h.controller.downloads.peer_told_place(placed, 4)
 
         h.scope.spawn(reply(), name='reply')
 
@@ -1360,7 +1360,7 @@ class TestStatusesThatCoalesce:
         assert h.peers.asked() == 1
 
         h.online()
-        h.controller.downloads.upload_failed(record)
+        h.controller.downloads.peer_upload_failed(record)
         next_at = record.data.retry.next_attempt_at
         assert next_at is not None
         await h.settle()

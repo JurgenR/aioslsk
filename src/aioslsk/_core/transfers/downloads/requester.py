@@ -13,15 +13,12 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import Callable
 import logging
-from typing import Protocol
 
-from ...._model.enums import UserStatus
 from ...._model.errors import PeerError
 from ...._transport.errors import ConnectionLost
 from ...._transport.requests import RequestRegistry
 from ...._util.tasks import ScopeClosedError, TaskScope
 from ....protocol import messages as m
-from ....protocol.primitives import MessageDataclass
 from ...ask import PeerSender
 from ..record import Requested, TransferRecord
 
