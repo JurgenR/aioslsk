@@ -323,8 +323,7 @@ The states of a transfer
    * - State
      - Meaning
    * - ``QUEUED``
-     - Waiting for a slot, for its turn at the other user, for that user to come online or for the
-       next try. ``snapshot().queue`` tells which
+     - Not started yet, or waiting to continue. ``snapshot().queue`` tells why
    * - ``CONNECTING``
      - Its turn has come and the connection is made
    * - ``TRANSFERRING``
@@ -342,41 +341,45 @@ The states of a transfer
 Why a download is queued
 ------------------------
 
-A download that is ``QUEUED`` usually waits for its turn at the other user. When it waits for
-something else, ``snapshot().queue.waiting_for`` tells what:
+Users send only a few files at the same time. The other files that people want from them are in their
+upload queue. Most downloads are ``QUEUED`` because the file is in the upload queue of the other
+user, and start when that user begins to send it. In this case ``snapshot().queue.waiting_for`` is
+``None``
+
+When the file is not in the upload queue of the other user, ``waiting_for`` tells why:
 
 .. list-table::
    :header-rows: 1
+   :widths: 20 40 40
 
    * - ``waiting_for``
-     - What happened
-     - When the file is asked for again
+     - Reason
+     - What the library does
    * - ``PEER_ONLINE``
-     - The user is offline
-     - When the user comes online
+     - The other user is offline
+     - Requests the file when the user comes online
    * - ``RETRY``
-     - The user could not be reached, or the connection was lost
-     - After a delay, ``snapshot().retry`` tells when
+     - Connecting to the other user failed, or the connection was lost during the download
+     - Requests the file again at ``snapshot().retry.next_attempt_at``
    * - ``REFUSED``
-     - The user does not accept more files at the moment
-     - When the files that the user did accept are complete, or after about 10 minutes. With many
-       files, some at a time
+     - The other user does not accept more files in the upload queue for now
+     - Requests the file again when the other downloads from this user are complete, or after about
+       10 minutes
 
-You do not have to do anything for this. A download that was interrupted goes on from where it was
+All of this is automatic. A download that was interrupted continues with what it already received
 
-The delay of ``RETRY`` gets longer with every failure. By default there is no limit to the number of
-tries. If you set one with :class:`~aioslsk.config.RetryPolicy`, the download is ``FAILED`` once that
-limit is reached
+**RETRY**: the time between two tries gets longer with every failure. There is no maximum number of
+tries, unless you set one with :class:`~aioslsk.config.RetryPolicy`. After the last try the download
+is ``FAILED``
 
-A download is ``REFUSED`` when the user gives one of these reasons, which you can find in
-``snapshot().queue.remote_reason``:
+**REFUSED**: ``snapshot().queue.remote_reason`` is the reason that the other user gave:
 
-* ``Too many files``: you have too many files in the queue of the user
-* ``Too many megabytes``: the files that you have in the queue of the user are too large together
-* ``Pending shutdown.``: the client of the user is closing
+* ``Too many files``: you already have the maximum number of files in the upload queue
+* ``Too many megabytes``: the files that you have in the upload queue are too large in total
+* ``Pending shutdown.``: the client of the other user is closing
 
-These do not count as a failure. For any other reason, such as ``File not shared.``, the download is
-``FAILED`` and is not asked for again
+With any other reason, such as ``File not shared.``, the download is ``FAILED`` and the file is not
+requested again
 
 
 Managing transfers
