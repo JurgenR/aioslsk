@@ -165,6 +165,7 @@ ignore = [
 "src/aioslsk/protocol/{server,peer,distributed,init}.py" = ["RUF045"]
 # The e2e tests import pytest fixtures, which look unused (F401) and redefined (F811) to ruff
 "tests/e2e/*.py" = ["F401", "F811"]
+"tests/interop/*.py" = ["F401", "F811"]
 
 [tool.ty.rules]
 # Strictest settings (CLAUDE.md): every rule is an error, including the ones that are off or warn by default
@@ -192,5 +193,5 @@ log_cli_format = "%(asctime)s [%(levelname)8s] %(message)s (%(filename)s:%(linen
 log_cli_date_format = "%Y-%m-%d %H:%M:%S"
 
 [build-system]
-requires = ["uv_build>=0.13.17,<0.14"]
+requires = ["uv_build>=0.13.17,<0.15"]
 build-backend = "uv_build"
