@@ -104,9 +104,9 @@
    "remove_request",
    "requests",
    "search",
-   "search_inactivity_timeout",
    "search_room",
    "search_user",
+   "server_inactivity_timeout",
    "start",
    "stop",
    "store_data",
@@ -898,8 +898,10 @@
    "disconnect",
    "download_rate_limiter",
    "encode_message_data",
+   "first_message_timeout",
    "get_connecting_ip",
    "incoming",
+   "init_timeout",
    "queue_message",
    "queue_messages",
    "receive_data",
@@ -966,6 +968,10 @@
   "network.network.PeerConnectMode": [
    "FALLBACK",
    "RACE"
+  ],
+  "network.network.PeerConnectionAttempt": [
+   "task",
+   "waiters"
   ],
   "network.network.PeerFuture": [
    "ticket",
@@ -1148,7 +1154,10 @@
    "COMPLETE",
    "FILE_NOT_SHARED",
    "FILE_READ_ERROR",
-   "QUEUED"
+   "PENDING_SHUTDOWN",
+   "QUEUED",
+   "TOO_MANY_FILES",
+   "TOO_MANY_MEGABYTES"
   ],
   "transfer.model.Transfer": [
    "abort_reason",
@@ -1171,11 +1180,13 @@
    "is_transferring",
    "is_upload",
    "last_queue_attempt",
+   "last_queue_denied",
    "last_upload_request_attempt",
    "local_path",
    "place_in_queue",
    "progress_snapshot",
    "queue_attempts",
+   "queue_denied_reason",
    "remote_path",
    "remotely_queued",
    "reset_local_vars",
@@ -1204,6 +1215,7 @@
    "bytes_transferred",
    "complete_time",
    "fail_reason",
+   "queue_denied_reason",
    "speed",
    "start_time",
    "state"

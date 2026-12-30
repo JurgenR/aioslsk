@@ -3,7 +3,7 @@
 Version 1 has the same package name, so this runs with the source of its last
 release instead of ours. The result is committed, version 1 does not change::
 
-    git worktree add ../aioslsk-v1 v1.7.4
+    git worktree add ../aioslsk-v1 v1.7.5
     PYTHONPATH=../aioslsk-v1/src python tools/v1_surface.py > tests/unit/snapshots/v1_surface.json
 """
 
