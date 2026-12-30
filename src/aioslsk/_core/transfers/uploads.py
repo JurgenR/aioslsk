@@ -180,9 +180,9 @@ class Uploads(Workflow):
 
         if record is not None and record.state in ACTIVE:
             # The connection may be gone without us knowing it yet
-            current = record.attempt
-            if isinstance(current, TransferAttempt):
-                current.requested_again = True
+            attempt = record.attempt
+            if attempt is not None:
+                attempt.requested_again = True
             return UploadAnswer.BUSY
 
         if record is not None and record.state in (TransferState.PAUSED, TransferState.ABORTED):
@@ -583,7 +583,10 @@ class Uploads(Workflow):
             self._report_speed(attempt.speed)
         elif outcome.kind is OutcomeKind.FAILED and outcome.failure is not None:
             decision = decide_failure(
-                self._retry(), record.data.retry, outcome.failure, outcome.message,
+                self._retry(),
+                record.data.retry,
+                outcome.failure,
+                outcome.message,
                 remote_reason=outcome.remote_reason,
                 progressed=outcome.progressed,
                 now=self._clock.time(),

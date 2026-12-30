@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import Literal, Protocol
 
 from ..._model.enums import (
     AttemptStep,
@@ -24,15 +24,13 @@ from ..._model.types import TransferId
 from ..._util.clock import epoch_to_datetime
 from ..._util.text import on_one_line
 
-if TYPE_CHECKING:
-    from .attempts import TransferAttempt
-
 __all__ = [
     'ACTIVE',
     'FINISHED',
     'RECOVERABLE_COMPLETE',
     'TRANSITIONS',
     'Active',
+    'Attempt',
     'InvalidTransition',
     'Phase',
     'QueueRequest',
@@ -85,6 +83,17 @@ class InvalidTransition(Exception):
         self.to: TransferState = to
 
 
+class Attempt(Protocol):
+    """What the record keeps of the try in progress. What it does and the
+    connections that it holds are not the business of the record
+    """
+
+    requested_again: bool
+    """The user asked for the upload again during the try"""
+    peer_refusal: str | None
+    """What the peer said when it refused the file during the try"""
+
+
 @dataclass(slots=True, eq=False, kw_only=True)
 class Queued:
     queue: QueueInfo = field(default_factory=lambda: QueueInfo(QueueLocation.LOCAL))
@@ -109,7 +118,7 @@ class QueueRequest(Queued):
 class Active:
     """The same attempt continues across the start of streaming."""
 
-    attempt: TransferAttempt | None = None
+    attempt: Attempt | None = None
     step: AttemptStep | None = None
 
 
@@ -220,7 +229,7 @@ class TransferRecord:
         return self.data.phase
 
     @property
-    def attempt(self) -> TransferAttempt | None:
+    def attempt(self) -> Attempt | None:
         phase = self.phase
         return phase.attempt if isinstance(phase, Active) else None
 

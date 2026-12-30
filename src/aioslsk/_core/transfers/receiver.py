@@ -46,9 +46,7 @@ class DownloadHooks(Protocol):
 
 
 class DownloadReceiver:
-    def __init__(
-        self, service: TransferService, storage: DownloadStorage, hooks: DownloadHooks, clock: Clock
-    ) -> None:
+    def __init__(self, service: TransferService, storage: DownloadStorage, hooks: DownloadHooks, clock: Clock) -> None:
         self._service = service
         self._storage = storage
         self._hooks = hooks
@@ -108,9 +106,7 @@ class DownloadReceiver:
         except TimeoutError:
             return None
 
-    async def _receive(
-        self, attempt: TransferAttempt, runner: AttemptRunner, file: FileConnection
-    ) -> AttemptOutcome:
+    async def _receive(self, attempt: TransferAttempt, runner: AttemptRunner, file: FileConnection) -> AttemptOutcome:
         record = attempt.transfer
         size = attempt.size
         runner.step(attempt, AttemptStep.EXCHANGING_OFFSET)

@@ -100,8 +100,9 @@ class Workflow(ABC):
     @abstractmethod
     def apply_result(self, attempt: TransferAttempt, outcome: AttemptOutcome) -> None: ...
 
+    @abstractmethod
     def pump(self) -> None:
-        """Give out local capacity after a batch, if this queue needs it."""
+        """Start what a free slot allows"""
 
     @staticmethod
     def cancel_timer(phase: Phase) -> None:

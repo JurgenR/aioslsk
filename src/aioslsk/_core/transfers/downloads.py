@@ -269,9 +269,9 @@ class Downloads(Workflow):
         """
         self.reached(record.username)
         if record.state in ACTIVE:
-            current = record.attempt
-            if isinstance(current, TransferAttempt):
-                current.peer_refusal = reason
+            attempt = record.attempt
+            if attempt is not None:
+                attempt.peer_refusal = reason
 
         elif record.state is TransferState.QUEUED:
             self._refused(record, reason)
@@ -386,8 +386,11 @@ class Downloads(Workflow):
             self._refused(record, attempt.peer_refusal, progressed=outcome.progressed)
         elif outcome.kind is OutcomeKind.FAILED and outcome.failure is not None:
             self._failed(
-                record, outcome.failure, outcome.message,
-                remote_reason=outcome.remote_reason, progressed=outcome.progressed,
+                record,
+                outcome.failure,
+                outcome.message,
+                remote_reason=outcome.remote_reason,
+                progressed=outcome.progressed,
             )
 
     def _requested(self, record: TransferRecord) -> bool:
@@ -457,9 +460,7 @@ class Downloads(Workflow):
 
     def status_changed(self, username: str, status: UserStatus | None, previous: UserStatus | None) -> None:
         self._unknown.pop(username, None)
-        downloads = [
-            r for r in self._service.unfinished(username) if r.direction is TransferDirection.DOWNLOAD
-        ]
+        downloads = [r for r in self._service.unfinished(username) if r.direction is TransferDirection.DOWNLOAD]
         if status is UserStatus.OFFLINE or previous is UserStatus.OFFLINE:
             # A peer drops what it holds for a user who goes away, also for
             # the transfers that are paused: they ask again when they resume
@@ -485,6 +486,9 @@ class Downloads(Workflow):
             for record in self._service
             if record.direction is TransferDirection.DOWNLOAD and record.state is TransferState.QUEUED
         ]
+
+    def pump(self) -> None:
+        """The peer decides when a download starts, there are no slots"""
 
     def reached(self, username: str) -> None:
         """There is contact with a user: nothing waits for that any more"""
@@ -538,7 +542,7 @@ class Downloads(Workflow):
             self._waiting_for(record, QueueWait.RETRY)
             self._delay(record, decision.delay)
 
-        elif decision.next is Next.ASK:
+        else:
             self._ask(record)
 
     def _decide(self, record: TransferRecord) -> Schedule:

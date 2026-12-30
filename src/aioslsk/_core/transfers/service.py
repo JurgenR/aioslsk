@@ -17,7 +17,7 @@ from dataclasses import replace
 import enum
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import Protocol
 
 from ..._model.enums import AttemptStep, TransferDirection, TransferFailure, TransferState
 from ..._model.events import Event, TransferAdded, TransferRemoved, TransferStateChanged
@@ -31,19 +31,17 @@ from ..._util.text import on_one_line
 from ..users.follow import FollowReason
 from .record import (
     ACTIVE,
-    Active,
-    Queued,
-    phase_for,
     FINISHED,
+    Active,
+    Attempt,
+    Queued,
     TransferActivity,
     TransferRecord,
     TransferData,
+    phase_for,
     snapshot_of,
     transition,
 )
-
-if TYPE_CHECKING:
-    from .attempts import TransferAttempt
 
 __all__ = ['KEEP', 'Follower', 'Keep', 'StaleTransferError', 'TransferService', 'from_stored', 'to_stored']
 
@@ -168,7 +166,7 @@ def _ended(task: asyncio.Task[None]) -> BaseException | None:
     return task.exception() or RuntimeError("the creation ended without an outcome")
 
 
-def _retrieved(future: asyncio.Future[object]) -> None:
+def _retrieved(future: asyncio.Future[TransferRecord]) -> None:
     """Whoever waited gets the failure, when nobody waits any more it is not
     one to report as well
     """
@@ -390,14 +388,14 @@ class TransferService:
         key: TransferKey = (data.username, data.remote_path, data.direction)
         existing = self._primary(key)
         if existing is not None:
-            ready: asyncio.Future[TransferRecord] = asyncio.get_running_loop().create_future()
+            ready = asyncio.Future[TransferRecord]()
             ready.set_result(existing)
             return ready
 
         creating = self._creating.get(key)
         if creating is None:
             record = TransferRecord(data)
-            creating = asyncio.get_running_loop().create_future()
+            creating = asyncio.Future[TransferRecord]()
             creating.add_done_callback(_retrieved)
             self._creating[key] = creating
             # The task is not the caller's: more than one caller can wait for
@@ -534,7 +532,7 @@ class TransferService:
         failure: FailureInfo | None = None,
         *,
         step: AttemptStep | Keep | None = KEEP,
-        attempt: TransferAttempt | None = None,
+        attempt: Attempt | None = None,
         retry: RetryInfo | Keep = KEEP,
         start_over: bool = False,
         publish: bool = True,

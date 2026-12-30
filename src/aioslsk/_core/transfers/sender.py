@@ -133,9 +133,7 @@ class UploadSender:
         finally:
             await run_to_completion(run_uninterruptible(None, file.close))
 
-    async def _offer_and_send(
-        self, attempt: TransferAttempt, runner: AttemptRunner, source: _Source
-    ) -> AttemptOutcome:
+    async def _offer_and_send(self, attempt: TransferAttempt, runner: AttemptRunner, source: _Source) -> AttemptOutcome:
         record = attempt.transfer
         refusal = await self._offer(attempt)
         if refusal is not None:
