@@ -334,9 +334,11 @@ class DistributedNetwork(BaseManager):
         # Let the child know where we are in the distributed tree
         root, level = self._get_advertised_branch_values()
 
+        # Always send the branch root, even if we are the root ourselves.
+        # SoulSeekQt does not derive it from the branch level and would report an
+        # empty branch root to the server
         await peer.connection.send_message(DistributedBranchLevel.Request(level))
-        if level != 0:
-            await peer.connection.send_message(DistributedBranchRoot.Request(root))
+        await peer.connection.send_message(DistributedBranchRoot.Request(root))
 
         logger.debug(
             "added distributed connection as child (%d / %d children) : %s",

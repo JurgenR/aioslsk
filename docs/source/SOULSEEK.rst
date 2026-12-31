@@ -301,8 +301,9 @@ command the client will attempt to open up a connection to each of the IP addres
 find a suitable parent.
 
 After establishing a distributed connection with one of the potential parents the peer will send out
-a :ref:`DistributedBranchLevel` and optionally, if the branch level is non-zero,
-:ref:`DistributedBranchRoot` over the distributed connection. If the peer is selected to be the
+a :ref:`DistributedBranchLevel` and :ref:`DistributedBranchRoot` over the distributed connection. Some
+clients do not send the :ref:`DistributedBranchRoot` if the branch level is zero, in which case the peer
+itself is the branch root. If the peer is selected to be the
 parent the other potential parents are disconnected and the following messages are then send to the
 server to let it know where we are in the hierarchy:
 
@@ -319,6 +320,11 @@ will send us search requests.
    first peer that sends a :ref:`DistributedBranchLevel` and :ref:`DistributedBranchRoot` (except
    if level was 0, see above). Others clients decide the parent based on the first search request
    received.
+
+.. note::
+   SoulSeekQt 2018.11.16 does not send the :ref:`DistributedBranchRoot` if its branch level is zero,
+   SoulSeekQt 2026.4.30 does. Neither derives the branch root from the branch level: when the parent
+   does not send it they report an empty branch root to the server
 
 
 List of open questions:
