@@ -13,8 +13,7 @@ import pytest
 
 from aioslsk._core.transfers.record import TransferRecord
 from aioslsk._model.enums import TransferState
-from tests.unit.core.transfers.test_disk_faults import VARIANTS
-from tests.unit.core.transfers.test_lifecycle_machine import CONTENT, DownloadMachine
+from tests.unit.core.transfers.download_machine import CONTENT, VARIANTS, DownloadMachine
 
 S = TransferState
 FIRST = '@@a\\one\\track.flac'
@@ -240,13 +239,13 @@ def test_the_first_comes_and_goes_during_the_search(two: Two, operation: str, mo
         # The peer of the second goes on with its own ticket, and looks at
         # what ended
         ticket = machine.tickets
-        ended, machine.controller.ended = machine.controller.ended, []
+        ended, machine.runtime.ended = machine.runtime.ended, []
         await begin()
         found = await original(fn, *args)
         seen.append(found)
         await machine.command(operation)(first)
         assert told() == []
-        machine.controller.ended = ended
+        machine.runtime.ended = ended
         machine.tickets = ticket
         return found
 

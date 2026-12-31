@@ -14,17 +14,11 @@ import pytest
 from aioslsk._core.transfers.record import InvalidTransition, TransferRecord
 from aioslsk._model.enums import OnExists, TransferState
 from tests.unit.core.transfers.helpers import FaultyOps
-from tests.unit.core.transfers.test_lifecycle_machine import CONTENT, DownloadMachine
+from tests.unit.core.transfers.download_machine import CONTENT, VARIANTS, DownloadMachine
 
 S = TransferState
 FILE = '@@a\\one\\track.flac'
 DATA = CONTENT[FILE]
-VARIANTS: dict[str, dict[str, bool]] = {
-    'link': {'use_links': True, 'across': False},
-    'placeholder': {'use_links': False, 'across': False},
-    'across': {'use_links': True, 'across': True},
-}
-"""The ways in which a file gets its name"""
 
 
 class CountingOps(FaultyOps):

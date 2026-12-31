@@ -32,7 +32,7 @@ from aioslsk._model.storage import PartialWriter, StoredBytes
 from aioslsk._model.transfers import FailureInfo
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.tasks import TaskScope
-from tests.unit.core.transfers.test_component import REMOTE, Rig
+from tests.unit.core.transfers.helpers import REMOTE, TransfersRig
 from tests.waiting import eventually, let_the_loop_run, until_reached
 
 S = TransferState
@@ -43,7 +43,7 @@ SIZE = len(DATA)
 class Download:
     """A download whose bytes come when the test says so"""
 
-    def __init__(self, rig: Rig, record: TransferRecord) -> None:
+    def __init__(self, rig: TransfersRig, record: TransferRecord) -> None:
         self.rig = rig
         self.record = record
         self.writer: PartialWriter | None = None
@@ -87,7 +87,7 @@ class Download:
 @pytest_asyncio.fixture(params=['files', 'memory'])
 async def rig(request: pytest.FixtureRequest, tmp_path: Path, clock: ManualClock, scope: TaskScope):
     storage = MemoryDownloadStorage() if request.param == 'memory' else None
-    rig = Rig(tmp_path, clock, scope, storage=storage)
+    rig = TransfersRig(tmp_path, clock, scope, storage=storage)
     yield rig
     await rig.transfers.stop()
     assert len(rig.transfers.readers) == 0
@@ -98,14 +98,14 @@ async def rig(request: pytest.FixtureRequest, tmp_path: Path, clock: ManualClock
 
 @pytest_asyncio.fixture
 async def files(tmp_path: Path, clock: ManualClock, scope: TaskScope):
-    rig = Rig(tmp_path, clock, scope)
+    rig = TransfersRig(tmp_path, clock, scope)
     yield rig
     await rig.transfers.stop()
     await rig.storage.close()  # type: ignore[attr-defined]
 
 
 @pytest_asyncio.fixture
-async def download(rig: Rig) -> Download:
+async def download(rig: TransfersRig) -> Download:
     return Download(rig, await rig.transfers.placement.download('alice', REMOTE))
 
 
@@ -124,7 +124,7 @@ def start(scope: TaskScope) -> Callable[[Awaitable[Any]], asyncio.Task[Any]]:
     return lambda awaitable: scope.spawn(outcome(awaitable), name='reader')
 
 
-async def waits(rig: Rig, task: asyncio.Task[Any]) -> None:
+async def waits(rig: TransfersRig, task: asyncio.Task[Any]) -> None:
     """The reader got to where it waits, and does not go on by itself"""
     await eventually(lambda: len(rig.transfers.readers) or task.done())
     await let_the_loop_run(50)
@@ -157,7 +157,7 @@ async def rest(reader: DownloadReader) -> bytes:
 
 
 class TestWaiting:
-    async def test_the_size_is_waited_for(self, rig: Rig, download: Download, start: Any):
+    async def test_the_size_is_waited_for(self, rig: TransfersRig, download: Download, start: Any):
         reader = download.reader()
         task = start(reader.wait_size())
         await waits(rig, task)
@@ -168,7 +168,7 @@ class TestWaiting:
         assert await task == reader.size == SIZE
         await download.end(S.PAUSED)
 
-    async def test_bytes_are_waited_for_through_everything(self, rig: Rig, download: Download, start: Any):
+    async def test_bytes_are_waited_for_through_everything(self, rig: TransfersRig, download: Download, start: Any):
         """In the queue, while connecting, in a pause and after a retry"""
         task = start(rest(download.reader()))
         await waits(rig, task)
@@ -195,7 +195,7 @@ class TestWaiting:
         await download.end(S.PAUSED)
 
     async def test_a_few_bytes_are_given_after_a_moment(
-        self, rig: Rig, download: Download, start: Any, clock: ManualClock
+        self, rig: TransfersRig, download: Download, start: Any, clock: ManualClock
     ):
         await download.begin()
         task = start(download.reader().read())
@@ -208,7 +208,7 @@ class TestWaiting:
         assert await task == DATA[:10]
         await download.end(S.PAUSED)
 
-    async def test_enough_bytes_are_given_at_once(self, rig: Rig, download: Download, start: Any):
+    async def test_enough_bytes_are_given_at_once(self, rig: TransfersRig, download: Download, start: Any):
         await download.begin()
         task = start(download.reader().read())
         await download.receive(DATA[:10])
@@ -219,7 +219,7 @@ class TestWaiting:
         assert await task == DATA[:WORTH_WAKING]
         await download.end(S.PAUSED)
 
-    async def test_a_pause_does_not_hold_back_the_few_bytes(self, rig: Rig, download: Download, start: Any):
+    async def test_a_pause_does_not_hold_back_the_few_bytes(self, rig: TransfersRig, download: Download, start: Any):
         await download.begin()
         task = start(download.reader().read())
         await download.receive(DATA[:10])
@@ -229,7 +229,7 @@ class TestWaiting:
 
         assert await task == DATA[:10]
 
-    async def test_a_reader_that_leaves_has_read_nothing(self, rig: Rig, download: Download, scope: TaskScope):
+    async def test_a_reader_that_leaves_has_read_nothing(self, rig: TransfersRig, download: Download, scope: TaskScope):
         await download.begin()
         reader = download.reader()
         task = scope.spawn(reader.read(), name='reader')
@@ -244,7 +244,7 @@ class TestWaiting:
         await download.end(S.PAUSED)
 
     async def test_a_reader_is_not_woken_for_bytes_before_its_position(
-        self, rig: Rig, download: Download, start: Any
+        self, rig: TransfersRig, download: Download, start: Any
     ):
         await download.begin()
         reader = download.reader()
@@ -274,7 +274,9 @@ class TestWaiting:
 
 
 class TestPosition:
-    async def test_a_position_that_is_not_there_yet_is_waited_for(self, rig: Rig, download: Download, start: Any):
+    async def test_a_position_that_is_not_there_yet_is_waited_for(
+        self, rig: TransfersRig, download: Download, start: Any
+    ):
         await download.begin()
         await download.receive(DATA[:100_000])
         reader = download.reader()
@@ -299,7 +301,7 @@ class TestPosition:
         await download.end(S.PAUSED)
 
     async def test_the_end_of_a_file_that_is_not_all_there_is_waited_for(
-        self, rig: Rig, download: Download, start: Any
+        self, rig: TransfersRig, download: Download, start: Any
     ):
         await download.begin()
         await download.receive(DATA[:1000])
@@ -344,7 +346,7 @@ class TestPosition:
         with pytest.raises(ValueError, match='closed'):
             reader.seek(0)
 
-    async def test_two_tasks_cannot_read_together(self, rig: Rig, download: Download, start: Any):
+    async def test_two_tasks_cannot_read_together(self, rig: TransfersRig, download: Download, start: Any):
         reader = download.reader()
         task = start(reader.read())
         await waits(rig, task)
@@ -357,7 +359,7 @@ class TestPosition:
 
 
 class TestEndings:
-    async def test_a_failure_gives_what_there_is_first(self, rig: Rig, download: Download, start: Any):
+    async def test_a_failure_gives_what_there_is_first(self, rig: TransfersRig, download: Download, start: Any):
         await download.begin()
         await download.receive(DATA[:1000])
         failure = FailureInfo(TransferFailure.FILE_NOT_SHARED)
@@ -378,7 +380,7 @@ class TestEndings:
         assert await task == DATA[1000:]
         await download.end(S.PAUSED)
 
-    async def test_a_failure_wakes_who_waits_for_the_size(self, rig: Rig, download: Download, start: Any):
+    async def test_a_failure_wakes_who_waits_for_the_size(self, rig: TransfersRig, download: Download, start: Any):
         task = start(download.reader().wait_size())
         await waits(rig, task)
 
@@ -391,7 +393,7 @@ class TestEndings:
         ('operation', 'error'), [('abort', TransferAbortedError), ('remove', TransferRemovedError)]
     )
     async def test_an_abort_and_a_removal(
-        self, rig: Rig, download: Download, start: Any, operation: str, error: type[Exception], call: str
+        self, rig: TransfersRig, download: Download, start: Any, operation: str, error: type[Exception], call: str
     ):
         reader = download.reader()
         task = start(getattr(reader, call)())
@@ -403,7 +405,7 @@ class TestEndings:
         with pytest.raises(error):
             await getattr(reader, call)()
 
-    async def test_a_removal_is_not_told_as_an_abort(self, files: Rig, start: Any, monkeypatch: Any):
+    async def test_a_removal_is_not_told_as_an_abort(self, files: TransfersRig, start: Any, monkeypatch: Any):
         """The transfer is aborted first, and is there until its data is gone"""
         download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
@@ -432,7 +434,7 @@ class TestEndings:
         assert type(await task) is TransferRemovedError
         assert await removing is None
 
-    async def test_the_client_stops(self, rig: Rig, download: Download, start: Any):
+    async def test_the_client_stops(self, rig: TransfersRig, download: Download, start: Any):
         await download.begin()
         await download.receive(DATA[:1000])
         await download.end(S.PAUSED)
@@ -460,7 +462,7 @@ class TestStartedOver:
                 await call()
 
     @pytest.mark.parametrize('state', [S.COMPLETE, S.FAILED])
-    async def test_a_restart(self, rig: Rig, download: Download, start: Any, state: TransferState):
+    async def test_a_restart(self, rig: TransfersRig, download: Download, start: Any, state: TransferState):
         await download.begin()
         if state is S.COMPLETE:
             await download.receive(DATA)
@@ -483,7 +485,7 @@ class TestStartedOver:
         assert await task == DATA[::-1]
         await download.end(S.PAUSED)
 
-    async def test_a_restart_during_a_read(self, rig: Rig, download: Download, start: Any, monkeypatch: Any):
+    async def test_a_restart_during_a_read(self, rig: TransfersRig, download: Download, start: Any, monkeypatch: Any):
         """What was read is of the old data, and the new download has failed
         as well by the time that it is there
         """
@@ -511,7 +513,7 @@ class TestStartedOver:
 
         assert await task == DATA[1000:1010]
 
-    async def test_another_size(self, rig: Rig, download: Download):
+    async def test_another_size(self, rig: TransfersRig, download: Download):
         await download.begin()
         await download.receive(DATA[:1000])
         await download.end(S.QUEUED)
@@ -557,7 +559,7 @@ class TestStartedOver:
         await self.assert_over(reader)
         await download.end(S.PAUSED)
 
-    async def test_a_file_that_was_there_took_its_place(self, files: Rig):
+    async def test_a_file_that_was_there_took_its_place(self, files: TransfersRig):
         """What was received of the other one is not a part of it"""
         config = replace(files.config.download, skip_existing=True)
         files.config = replace(files.config, download=config)
@@ -591,7 +593,7 @@ class TestStartedOver:
 
 
 class TestFinished:
-    async def test_a_reader_goes_on_in_the_finished_file(self, rig: Rig, download: Download):
+    async def test_a_reader_goes_on_in_the_finished_file(self, rig: TransfersRig, download: Download):
         await download.begin()
         await download.receive(DATA)
         reader = download.reader()
@@ -603,7 +605,7 @@ class TestFinished:
         assert first + await rest(reader) == DATA
         assert (reader.size, reader.available) == (SIZE, SIZE)
 
-    async def test_a_finished_file_that_is_gone(self, files: Rig):
+    async def test_a_finished_file_that_is_gone(self, files: TransfersRig):
         download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
         await download.receive(DATA)
@@ -613,7 +615,7 @@ class TestFinished:
         with pytest.raises(FileNotFoundError):
             await download.reader().read()
 
-    async def test_a_finished_file_that_became_shorter(self, files: Rig):
+    async def test_a_finished_file_that_became_shorter(self, files: TransfersRig):
         download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
         await download.receive(DATA)
@@ -626,7 +628,7 @@ class TestFinished:
             with pytest.raises(FileNotFoundError, match='one of 10 bytes'):
                 await each.read()
 
-    async def test_a_partial_file_that_is_gone_is_waited_for(self, files: Rig, start: Any):
+    async def test_a_partial_file_that_is_gone_is_waited_for(self, files: TransfersRig, start: Any):
         download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
         await download.receive(DATA)
@@ -641,7 +643,7 @@ class TestFinished:
 
         assert isinstance(await task, TransferAbortedError)
 
-    async def test_the_file_is_not_moved_while_it_is_read(self, files: Rig, start: Any, monkeypatch: Any):
+    async def test_the_file_is_not_moved_while_it_is_read(self, files: TransfersRig, start: Any, monkeypatch: Any):
         """Windows refuses that. The read is held in its thread"""
         files.storage._finaliser._platform = 'win32'  # type: ignore[attr-defined]
         download = Download(files, await files.transfers.placement.download('alice', REMOTE))
@@ -682,7 +684,7 @@ class TestFinished:
         assert order == ['read', 'move']
         assert files.target.read_bytes() == DATA
 
-    async def test_a_read_that_comes_during_the_move(self, files: Rig, start: Any, monkeypatch: Any):
+    async def test_a_read_that_comes_during_the_move(self, files: TransfersRig, start: Any, monkeypatch: Any):
         """It was asked for the partial file, which is gone once it is its
         turn, and is asked again for the finished one
         """
@@ -708,7 +710,7 @@ class TestFinished:
         assert await task == DATA[:1000]
         assert await finishing is None
 
-    async def test_a_move_that_could_not_be_stored(self, files: Rig, start: Any, monkeypatch: Any):
+    async def test_a_move_that_could_not_be_stored(self, files: TransfersRig, start: Any, monkeypatch: Any):
         """The file has its name and the transfer is not complete: a reader
         waits for the next try, which finds the file where it is
         """
@@ -736,7 +738,7 @@ class TestFinished:
 
 
 class TestAfterAStart:
-    async def test_what_is_on_disk_can_be_read(self, files: Rig, clock: ManualClock, scope: TaskScope):
+    async def test_what_is_on_disk_can_be_read(self, files: TransfersRig, clock: ManualClock, scope: TaskScope):
         """Nothing is known of it before the storage was asked"""
         first = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await first.begin()
@@ -753,7 +755,7 @@ class TestAfterAStart:
 
         assert await before.read() == DATA[:1000]
 
-    async def test_a_resume_after_it_is_not_a_new_beginning(self, files: Rig):
+    async def test_a_resume_after_it_is_not_a_new_beginning(self, files: TransfersRig):
         download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
         await download.receive(DATA[:1000])
@@ -770,7 +772,7 @@ class TestAfterAStart:
         await download.end(S.PAUSED)
 
     async def test_who_leaves_while_the_storage_is_asked(
-        self, files: Rig, scope: TaskScope, monkeypatch: pytest.MonkeyPatch
+        self, files: TransfersRig, scope: TaskScope, monkeypatch: pytest.MonkeyPatch
     ):
         download, _, reached, release = await self.asked(files, monkeypatch)
         reader = download.reader()
@@ -787,7 +789,7 @@ class TestAfterAStart:
 
     @pytest.mark.parametrize('received', [0, 10])
     async def test_a_restart_while_the_storage_is_asked(
-        self, files: Rig, start: Any, monkeypatch: pytest.MonkeyPatch, received: int
+        self, files: TransfersRig, start: Any, monkeypatch: pytest.MonkeyPatch, received: int
     ):
         """The answer is about data that is not there any more"""
         download, answers, reached, release = await self.asked(files, monkeypatch, S.FAILED)
@@ -811,7 +813,9 @@ class TestAfterAStart:
             await files.transfers.stop()
             assert isinstance(await task, ClientStoppedError)
 
-    async def test_a_restart_that_received_nothing_yet(self, files: Rig, start: Any, monkeypatch: pytest.MonkeyPatch):
+    async def test_a_restart_that_received_nothing_yet(
+        self, files: TransfersRig, start: Any, monkeypatch: pytest.MonkeyPatch
+    ):
         download, answers, reached, release = await self.asked(files, monkeypatch, S.FAILED)
         task = start(download.reader().read())
         await until_reached(reached, task)
@@ -827,7 +831,7 @@ class TestAfterAStart:
         assert isinstance(await task, ClientStoppedError)
 
     async def asked(
-        self, files: Rig, monkeypatch: pytest.MonkeyPatch, state: TransferState = S.PAUSED
+        self, files: TransfersRig, monkeypatch: pytest.MonkeyPatch, state: TransferState = S.PAUSED
     ) -> tuple[Download, list[int], asyncio.Event, asyncio.Event]:
         """A download with 1000 bytes on disk that nobody knows of, and a
         storage that has looked and does not answer before ``release``
@@ -856,14 +860,14 @@ class TestAnotherFile:
     """The finished file is replaced while it is read"""
 
     @staticmethod
-    async def finished(rig: Rig, username: str, data: bytes) -> Download:
+    async def finished(rig: TransfersRig, username: str, data: bytes) -> Download:
         download = Download(rig, await rig.transfers.placement.download(username, REMOTE))
         await download.begin()
         await download.receive(data)
         await download.finish()
         return download
 
-    async def test_another_download_overwrites_it(self, files: Rig):
+    async def test_another_download_overwrites_it(self, files: TransfersRig):
         config = replace(files.config.download, on_exists=OnExists.OVERWRITE)
         files.config = replace(files.config, download=config)
         alice = await self.finished(files, 'alice', DATA)
@@ -879,7 +883,7 @@ class TestAnotherFile:
 
         assert await rest(unused) == await rest(bob.reader()) == DATA[::-1]
 
-    async def test_it_is_overwritten_before_the_first_read_of_it(self, files: Rig):
+    async def test_it_is_overwritten_before_the_first_read_of_it(self, files: TransfersRig):
         """The reader was given bytes of the partial file only"""
         config = replace(files.config.download, on_exists=OnExists.OVERWRITE)
         files.config = replace(files.config, download=config)
@@ -895,7 +899,7 @@ class TestAnotherFile:
         with pytest.raises(DownloadRestartedError):
             await reader.read(1000)
 
-    async def test_it_is_overwritten_before_it_is_complete(self, files: Rig, monkeypatch: pytest.MonkeyPatch):
+    async def test_it_is_overwritten_before_it_is_complete(self, files: TransfersRig, monkeypatch: pytest.MonkeyPatch):
         """After it got the name and before that was looked at again"""
         alice = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await alice.begin()
@@ -917,7 +921,7 @@ class TestAnotherFile:
 
     @pytest.mark.parametrize('platform', ['linux', 'win32'])
     async def test_also_by_one_with_the_same_size_and_time(
-        self, files: Rig, platform: str, monkeypatch: pytest.MonkeyPatch
+        self, files: TransfersRig, platform: str, monkeypatch: pytest.MonkeyPatch
     ):
         files.storage._finaliser._platform = platform  # type: ignore[attr-defined]
         alice = Download(files, await files.transfers.placement.download('alice', REMOTE))
@@ -941,7 +945,7 @@ class TestAnotherFile:
         with pytest.raises(DownloadRestartedError):
             await reader.read(1000)
 
-    async def test_it_is_overwritten_right_after_the_move(self, files: Rig, monkeypatch: pytest.MonkeyPatch):
+    async def test_it_is_overwritten_right_after_the_move(self, files: TransfersRig, monkeypatch: pytest.MonkeyPatch):
         files.storage._finaliser._platform = 'win32'  # type: ignore[attr-defined]
         alice = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await alice.begin()
@@ -966,7 +970,7 @@ class TestAnotherFile:
 
     @pytest.mark.parametrize('read_between', [False, True])
     @pytest.mark.parametrize('platform', ['linux', 'win32'])
-    async def test_it_is_overwritten_after_a_recovery(self, files: Rig, platform: str, read_between: bool):
+    async def test_it_is_overwritten_after_a_recovery(self, files: TransfersRig, platform: str, read_between: bool):
         """The try that moved the file did not get to the end, a later one
         found it in its place
         """
@@ -995,7 +999,7 @@ class TestAnotherFile:
         with pytest.raises(DownloadRestartedError):
             await reader.read(1000)
 
-    async def test_it_is_overwritten_after_it_was_found(self, files: Rig):
+    async def test_it_is_overwritten_after_it_was_found(self, files: TransfersRig):
         """The file that was there already is a finished one like any other"""
         config = replace(files.config.download, skip_existing=True)
         files.config = replace(files.config, download=config)
@@ -1011,7 +1015,7 @@ class TestAnotherFile:
         assert download.record.activity.version == version
 
     @pytest.mark.parametrize('data', [DATA + b'more!', DATA[:-5]])
-    async def test_a_file_of_another_size_is_not_read(self, files: Rig, data: bytes):
+    async def test_a_file_of_another_size_is_not_read(self, files: TransfersRig, data: bytes):
         """Neither cut off nor to its end"""
         config = replace(files.config.download, on_exists=OnExists.OVERWRITE)
         files.config = replace(files.config, download=config)
@@ -1031,7 +1035,9 @@ class TestAnotherFile:
         assert await rest(bob.reader()) == data
 
     @pytest.mark.parametrize('times', [1, 2, 3])
-    async def test_it_is_written_to_during_a_read(self, files: Rig, times: int, monkeypatch: pytest.MonkeyPatch):
+    async def test_it_is_written_to_during_a_read(
+        self, files: TransfersRig, times: int, monkeypatch: pytest.MonkeyPatch
+    ):
         """What was read is of neither the old nor the new file"""
         download = await self.finished(files, 'alice', DATA)
         used, unused = download.reader(), download.reader()
@@ -1063,7 +1069,7 @@ class TestAnotherFile:
             await used.read(1000)
 
     @pytest.mark.parametrize('how', ['replaced', 'written to'])
-    async def test_somebody_else_changes_it(self, files: Rig, how: str):
+    async def test_somebody_else_changes_it(self, files: TransfersRig, how: str):
         download = await self.finished(files, 'alice', DATA)
         reader = download.reader()
         await reader.read(1000)
@@ -1084,7 +1090,7 @@ class TestAnotherFile:
         assert await rest(download.reader()) == DATA[::-1]
 
     @pytest.mark.parametrize('platform', ['linux', 'win32'])
-    async def test_a_file_that_takes_its_place_right_after_the_move(self, files: Rig, platform: str):
+    async def test_a_file_that_takes_its_place_right_after_the_move(self, files: TransfersRig, platform: str):
         """With the same size and time, so only its number tells"""
         files.storage._finaliser._platform = platform  # type: ignore[attr-defined]
         if platform == 'win32':
@@ -1114,16 +1120,14 @@ class TestAnotherFile:
             await reader.read(1000)
 
     @pytest.mark.parametrize('how', ['link', 'placeholder', 'rename', 'overwrite'])
-    async def test_a_file_that_takes_its_place_right_before_the_move(self, files: Rig, how: str):
+    async def test_a_file_that_takes_its_place_right_before_the_move(self, files: TransfersRig, how: str):
         """Also with the same size and time. It is not what was received"""
         finaliser: Any = files.storage._finaliser
         finaliser._platform = 'win32' if how == 'rename' else 'linux'
         finaliser._use_links = how == 'link'
         files.ops.moves_open_files = how != 'rename'
         if how == 'overwrite':
-            files.config = replace(
-                files.config, download=replace(files.config.download, on_exists=OnExists.OVERWRITE)
-            )
+            files.config = replace(files.config, download=replace(files.config.download, on_exists=OnExists.OVERWRITE))
 
         download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
@@ -1149,7 +1153,7 @@ class TestAnotherFile:
         assert download.record.state is not TransferState.COMPLETE
 
     @pytest.mark.skipif(sys.platform == 'win32', reason="an open file is not looked at on Windows")
-    async def test_a_number_that_changes_with_the_file_open(self, files: Rig, monkeypatch: pytest.MonkeyPatch):
+    async def test_a_number_that_changes_with_the_file_open(self, files: TransfersRig, monkeypatch: pytest.MonkeyPatch):
         """As file systems do that make it of the path"""
         files.storage._finaliser._platform = 'linux'  # type: ignore[attr-defined]
         files.storage._finaliser._use_links = False  # type: ignore[attr-defined]
@@ -1179,7 +1183,7 @@ class TestAnotherFile:
     @pytest.mark.parametrize('across', [False, True])
     @pytest.mark.parametrize('renumbers', [False, True])
     async def test_the_move_itself_is_no_change(
-        self, files: Rig, platform: str, across: bool, renumbers: bool, monkeypatch: pytest.MonkeyPatch
+        self, files: TransfersRig, platform: str, across: bool, renumbers: bool, monkeypatch: pytest.MonkeyPatch
     ):
         """Also not to another disk, where the file is a copy, and not on a
         file system where the number of a file does not survive a move

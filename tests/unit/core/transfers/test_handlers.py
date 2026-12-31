@@ -22,15 +22,15 @@ from aioslsk._util.tasks import TaskScope
 from aioslsk.protocol import messages as m
 from aioslsk.protocol.codec import Channel
 from tests.unit.core.transfers.helpers import (
+    INFO,
     FakePeers,
     FakeUsers,
     FakePeerConnection,
     MemoryStorage,
     MemoryStore,
     lost,
-    make_controller,
+    make_runtime,
 )
-from tests.unit.core.transfers.test_scheduling import INFO
 from tests.waiting import eventually, let_the_loop_run
 from aioslsk._core.transfers.service import TransferService
 from aioslsk._model.config import DownloadConfig, TransferConfig
@@ -62,7 +62,7 @@ class Setup:
         self.requests = RequestRegistry(clock, strict=True)
         self.router = Router(self.requests, strict=True)
         self.storage = MemoryStorage()
-        self.controller = make_controller(
+        self.runtime = make_runtime(
             self.service,
             self.storage,
             DestinationPlanner(ConfigView.fixed(DownloadConfig())),
@@ -73,8 +73,8 @@ class Setup:
             peers=self.peers,
             requests=self.requests,
         )
-        self.attempts = self.controller.attempts
-        self.handlers = TransferHandlers(self.service, self.controller.downloads, self.controller.uploads)
+        self.attempts = self.runtime.attempts
+        self.handlers = TransferHandlers(self.service, self.runtime.downloads, self.runtime.uploads)
         self.handlers.register_handlers(self.router)
         self.connection = PeerConnection('alice')
 
@@ -244,7 +244,7 @@ class TestNews:
     async def test_the_upload_failed(self, s: Setup):
         s.users.statuses['alice'] = UserStatus.ONLINE
         record = await s.download()
-        s.controller.session_started(INFO)
+        s.runtime.session_started(INFO)
         await let_the_loop_run()
 
         await s.send(m.PeerUploadFailed.Request(FILE))
@@ -256,7 +256,7 @@ class TestNews:
     async def test_a_late_position_after_upload_failure_is_ignored(self, s: Setup, clock: ManualClock):
         s.users.statuses['alice'] = UserStatus.ONLINE
         record = await s.download()
-        s.controller.session_started(INFO)
+        s.runtime.session_started(INFO)
         await let_the_loop_run()
 
         def position() -> int | None:

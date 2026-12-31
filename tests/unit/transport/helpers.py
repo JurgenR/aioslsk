@@ -7,6 +7,12 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
+from aioslsk._model.config import LimitsConfig
+from aioslsk._transport.connection import FileConnection
+from aioslsk._transport.limits import RateLimits
+from aioslsk._util.clock import ManualClock
+from aioslsk._util.config_view import ConfigView
+
 LOCALHOST = '127.0.0.1'
 
 
@@ -42,6 +48,11 @@ async def socket_pair() -> AsyncIterator[tuple[Streams, Streams]]:
             except OSError:
                 pass
         await server.wait_closed()
+
+
+def file_connection(streams: Streams, clock: ManualClock, limits=None, **kwargs) -> FileConnection:
+    limits = limits or RateLimits(ConfigView.fixed(LimitsConfig()), clock)
+    return FileConnection(streams.reader, streams.writer, username='alice', limits=limits, clock=clock, **kwargs)
 
 
 class FakeConnection:

@@ -15,7 +15,7 @@ from aioslsk._model.events import TransferStateChanged
 from aioslsk._model.transfers import FailureInfo
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.tasks import TaskScope
-from tests.unit.core.transfers.test_finisher import DATA, INSTALL, Setup
+from tests.unit.core.transfers.helpers import DATA, INSTALL, FinisherSetup
 from tests.waiting import let_the_loop_run, until_reached
 
 S = TransferState
@@ -23,17 +23,17 @@ S = TransferState
 
 @pytest_asyncio.fixture
 async def s(tmp_path: Path, clock: ManualClock, scope: TaskScope):
-    setup = Setup(tmp_path, clock, scope)
+    setup = FinisherSetup(tmp_path, clock, scope)
     yield setup
     await setup.storage.close()
 
 
-def completions(s: Setup) -> list[object]:
+def completions(s: FinisherSetup) -> list[object]:
     return [e for e in s.published if isinstance(e, TransferStateChanged) and e.snapshot.state is S.COMPLETE]
 
 
 class TestOrder:
-    async def test_nobody_is_told_before_the_row_is_on_disk(self, s: Setup):
+    async def test_nobody_is_told_before_the_row_is_on_disk(self, s: FinisherSetup):
         record = await s.download()
         reached = asyncio.Event()
         release = asyncio.Event()
@@ -46,7 +46,7 @@ class TestOrder:
                 await release.wait()
 
         s.store.write_through_hook = gate
-        completing = asyncio.ensure_future(s.controller.downloads.finalise(record))
+        completing = asyncio.ensure_future(s.runtime.downloads.finalise(record))
         await until_reached(reached, completing)
 
         # The row is being written: the transfer still is what it was
@@ -60,16 +60,16 @@ class TestOrder:
         assert record.state is S.COMPLETE
         assert len(completions(s)) == 1
 
-    async def test_the_row_that_is_written_through_is_the_completed_one(self, s: Setup):
+    async def test_the_row_that_is_written_through_is_the_completed_one(self, s: FinisherSetup):
         record = await s.download()
 
-        await s.controller.downloads.finalise(record)
+        await s.runtime.downloads.finalise(record)
 
         row = s.store.durable[-1]
         assert (row.state, row.local_path, row.finalisation) == (S.COMPLETE, str(s.target), None)
         assert (row.incomplete_path, row.partial_size) == (None, None)
 
-    async def test_a_failed_write_changes_nothing_and_tells_nobody(self, s: Setup):
+    async def test_a_failed_write_changes_nothing_and_tells_nobody(self, s: FinisherSetup):
         record = await s.download()
 
         def fail(row) -> None:
@@ -79,7 +79,7 @@ class TestOrder:
         s.store.write_through_hook = fail
 
         with pytest.raises(OSError) as caught:
-            await s.controller.downloads.finalise(record)
+            await s.runtime.downloads.finalise(record)
 
         assert caught.value.errno == errno.EIO
         assert record.state is S.TRANSFERRING
@@ -90,7 +90,7 @@ class TestOrder:
         assert s.target.read_bytes() == DATA
         assert record.data.incomplete_path is not None and record.data.incomplete_path.exists()
 
-    async def test_a_retry_after_a_failed_write_adopts_the_file_and_completes(self, s: Setup):
+    async def test_a_retry_after_a_failed_write_adopts_the_file_and_completes(self, s: FinisherSetup):
         record = await s.download()
         failures = [StoreError("the disk is full")]
 
@@ -100,16 +100,16 @@ class TestOrder:
 
         s.store.write_through_hook = fail_once
         with pytest.raises(OSError):
-            await s.controller.downloads.finalise(record)
+            await s.runtime.downloads.finalise(record)
 
-        await s.controller.downloads.finalise(record)
+        await s.runtime.downloads.finalise(record)
 
         assert record.state is S.COMPLETE
         assert record.data.local_path == s.target
         assert sorted(p.name for p in s.target.parent.iterdir() if p.is_file()) == ['track.flac']
         assert len(completions(s)) == 1
 
-    async def test_a_transition_that_is_not_allowed_writes_nothing(self, s: Setup):
+    async def test_a_transition_that_is_not_allowed_writes_nothing(self, s: FinisherSetup):
         record = await s.download()
         s.service.move(record, S.ABORTED)
         before = len(s.store.durable)
@@ -120,7 +120,7 @@ class TestOrder:
         assert len(s.store.durable) == before
         assert record.state is S.ABORTED
 
-    async def test_a_transfer_that_was_removed_meanwhile_is_not_completed(self, s: Setup):
+    async def test_a_transfer_that_was_removed_meanwhile_is_not_completed(self, s: FinisherSetup):
         record = await s.download()
         reached = asyncio.Event()
         release = asyncio.Event()
@@ -160,7 +160,7 @@ class TestRecoveryStates:
             source_time=self.target.stat().st_mtime_ns,
         ).dumps()
 
-    async def prepared(self, s: Setup, state: TransferState) -> TransferRecord:
+    async def prepared(self, s: FinisherSetup, state: TransferState) -> TransferRecord:
         record = await s.download(S.QUEUED)
         assert record.data.incomplete_path is not None
         self.target = s.target
@@ -175,7 +175,7 @@ class TestRecoveryStates:
         return record
 
     @pytest.mark.parametrize('state', [S.QUEUED, S.PAUSED, S.FAILED])
-    async def test_a_finished_move_completes_the_transfer(self, s: Setup, state: TransferState):
+    async def test_a_finished_move_completes_the_transfer(self, s: FinisherSetup, state: TransferState):
         record = await self.prepared(s, state)
 
         await s.finisher.recover()
@@ -187,7 +187,7 @@ class TestRecoveryStates:
         assert s.store.durable[-1].state is S.COMPLETE
 
     @pytest.mark.parametrize('state', [S.PAUSED, S.FAILED])
-    async def test_a_recovery_is_the_only_way_from_there_to_complete(self, s: Setup, state: TransferState):
+    async def test_a_recovery_is_the_only_way_from_there_to_complete(self, s: FinisherSetup, state: TransferState):
         record = await self.prepared(s, state)
 
         with pytest.raises(InvalidTransition):
@@ -197,7 +197,7 @@ class TestRecoveryStates:
 
     @pytest.mark.parametrize('state', [S.PAUSED, S.FAILED])
     async def test_a_recovery_does_not_take_a_transfer_to_complete_from_anywhere_else(
-        self, s: Setup, state: TransferState
+        self, s: FinisherSetup, state: TransferState
     ):
         record = await s.download(S.QUEUED)
         s.service.move(record, S.ABORTED)
@@ -207,7 +207,7 @@ class TestRecoveryStates:
 
     @pytest.mark.parametrize('state', [S.PAUSED, S.FAILED])
     async def test_all_the_data_in_but_not_moved_leaves_a_paused_or_failed_transfer_as_it_is(
-        self, s: Setup, state: TransferState
+        self, s: FinisherSetup, state: TransferState
     ):
         record = await s.download(S.QUEUED)
         record.data.finalisation = FinalisationRecord(
@@ -224,7 +224,7 @@ class TestRecoveryStates:
         assert not s.target.exists()
 
     @pytest.mark.parametrize('stays', [False, True])
-    async def test_the_leftovers_go_at_once_or_with_the_cleanup(self, s: Setup, stays: bool):
+    async def test_the_leftovers_go_at_once_or_with_the_cleanup(self, s: FinisherSetup, stays: bool):
         record = await s.download(S.QUEUED)
         assert record.data.incomplete_path is not None
         incomplete = record.data.incomplete_path

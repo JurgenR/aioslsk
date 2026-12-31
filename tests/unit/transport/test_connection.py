@@ -13,11 +13,8 @@ from aioslsk._transport.constants import DISCONNECT_TIMEOUT, FRAME_PROGRESS_SIZE
 from aioslsk._transport.connection import FileConnection, MessageConnection
 from aioslsk._transport.decoder import Decoder
 from aioslsk._transport.errors import ConnectionLost, ConnectionOverloaded
-from aioslsk._transport.limits import RateLimits
 from aioslsk._transport.types import CloseReason
 from aioslsk._util.clock import ManualClock
-from aioslsk._util.config_view import ConfigView
-from aioslsk._model.config import LimitsConfig
 from aioslsk.protocol import obfuscation
 from aioslsk.protocol.codec import Channel, ProtocolLimits
 from aioslsk.protocol.messages import PeerPlaceInQueueRequest, PeerUserInfoRequest
@@ -25,7 +22,7 @@ from aioslsk.protocol.primitives import uint32
 
 from tests.waiting import eventually, let_the_loop_run
 
-from .helpers import Streams, socket_pair
+from .helpers import Streams, file_connection, socket_pair
 
 
 DECODERS: list[Decoder] = []
@@ -997,11 +994,6 @@ class MemorySource:
         chunk = self.data[self.pos : self.pos + size]
         self.pos += len(chunk)
         return chunk
-
-
-def file_connection(streams: Streams, clock: ManualClock, limits=None, **kwargs) -> FileConnection:
-    limits = limits or RateLimits(ConfigView.fixed(LimitsConfig()), clock)
-    return FileConnection(streams.reader, streams.writer, username='alice', limits=limits, clock=clock, **kwargs)
 
 
 class TestFileConnection:

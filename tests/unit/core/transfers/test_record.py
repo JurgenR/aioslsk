@@ -23,37 +23,11 @@ from aioslsk._model.enums import (
 )
 from aioslsk._model.transfers import FailureInfo, RetryInfo
 from aioslsk._model.types import TransferId
+from tests.unit.core.transfers.helpers import ALLOWED
 
 S = TransferState
 D = TransferDirection
 FAILURE = FailureInfo(TransferFailure.REMOTE_REJECTED, 'Banned', 'the peer said no')
-
-# 04 D.2, written out once more so that a change of the table is a change here
-ALLOWED: set[tuple[TransferState, TransferState]] = {
-    (S.QUEUED, S.CONNECTING),
-    (S.QUEUED, S.PAUSED),
-    (S.QUEUED, S.COMPLETE),
-    (S.QUEUED, S.FAILED),
-    (S.QUEUED, S.ABORTED),
-    (S.CONNECTING, S.QUEUED),
-    (S.CONNECTING, S.TRANSFERRING),
-    (S.CONNECTING, S.PAUSED),
-    (S.CONNECTING, S.COMPLETE),
-    (S.CONNECTING, S.FAILED),
-    (S.CONNECTING, S.ABORTED),
-    (S.TRANSFERRING, S.QUEUED),
-    (S.TRANSFERRING, S.PAUSED),
-    (S.TRANSFERRING, S.COMPLETE),
-    (S.TRANSFERRING, S.FAILED),
-    (S.TRANSFERRING, S.ABORTED),
-    (S.PAUSED, S.QUEUED),
-    (S.PAUSED, S.FAILED),
-    (S.PAUSED, S.ABORTED),
-    (S.COMPLETE, S.QUEUED),
-    (S.FAILED, S.QUEUED),
-    (S.FAILED, S.ABORTED),
-    (S.ABORTED, S.QUEUED),
-}
 
 
 def make(state: TransferState = S.QUEUED, direction: TransferDirection = D.DOWNLOAD) -> TransferRecord:

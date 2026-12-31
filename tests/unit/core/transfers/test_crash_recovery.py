@@ -22,7 +22,7 @@ from aioslsk._store.db import Database
 from aioslsk._store.transfer_store import TransferStore
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
-from tests.unit.core.transfers.helpers import FakeUsers, make_controller
+from tests.unit.core.transfers.helpers import FakeUsers, make_runtime
 from aioslsk._util.tasks import TaskScope
 from tests.unit.core.transfers.crash_support import DATA, INSTALL, KINDS, POINTS, CrashOps, storage_arguments
 
@@ -63,10 +63,10 @@ async def start_again(
     # The same file system as the child had, without a point to stop at
     ops = CrashOps('', kind=kind, across=across, code=0)
     storage = FileSystemDownloadStorage(view, INSTALL, ops=ops, **storage_arguments(kind))
-    controller = make_controller(
+    runtime = make_runtime(
         service, storage, DestinationPlanner(view), ConfigView.fixed(TransferConfig(download=config)), scope, clock
     )
-    finisher = controller.downloads.finisher
+    finisher = runtime.downloads.finisher
     await finisher.recover()
     await finisher.cleanup()
     return database, service, finisher, storage
