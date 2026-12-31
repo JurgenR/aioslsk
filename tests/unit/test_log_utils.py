@@ -2,9 +2,9 @@ import pytest
 from unittest.mock import AsyncMock, Mock
 
 from aioslsk.exceptions import AioSlskException
-from aioslsk.log_utils import resolve, ConnectionLoggerAdapter, MessageFilter
+from aioslsk.log_utils import resolve, ConnectionLoggerAdapter, DistributedSearchMessageFilter, MessageFilter
 from aioslsk.network.connection import ConnectionState, ServerConnection
-from aioslsk.protocol.messages import JoinRoom, Ping
+from aioslsk.protocol.messages import JoinRoom, Ping, SerializedDistributedMessage
 
 
 @pytest.fixture
@@ -46,6 +46,18 @@ class TestMessageFilter:
 
         assert len(caplog.records) == 0
         connection._writer.write.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_whenSendSerializedMessage_shouldFilterMessage(
+        self,
+        connection: ServerConnection,
+        caplog: pytest.LogCaptureFixture,
+    ):
+        with caplog.filtering(DistributedSearchMessageFilter()):
+            await connection.send_message(SerializedDistributedMessage(b'test'))
+
+        assert len(caplog.records) == 0
+        connection._writer.write.assert_called_once_with(b'test')
 
     @pytest.mark.asyncio
     async def test_whenSendMismatches_shouldNotFilterMessage(

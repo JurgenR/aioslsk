@@ -27,7 +27,6 @@ from ..protocol.messages import (
     PeerSearchReply,
     RoomSearch,
     ServerInactivityTimeout,
-    ServerSearchRequest,
     UserSearch,
     WishlistInterval,
     WishlistSearch,
@@ -306,10 +305,12 @@ class SearchManager(BaseManager):
     async def _on_distributed_search_request(
         self,
         message: DistributedSearchRequest.Request,
-        connection: PeerConnection,
+        connection: PeerConnection | ServerConnection,
     ):
-
-        await self._query_shares_and_reply(message.ticket, message.username, message.query)
+        """Received from our parent or, if we are the branch root, embedded in a
+        message from the server
+        """
+        await self._handle_search_request(message)
 
     @on_message(DistributedServerSearchRequest.Request)
     async def _on_distributed_server_search_request(
@@ -322,23 +323,7 @@ class SearchManager(BaseManager):
             logger.warning("no handling for server search request with code %d", message.distributed_code)
             return
 
-        await self._query_shares_and_reply(message.ticket, message.username, message.query)
-
-    @on_message(ServerSearchRequest.Response)
-    async def _on_server_search_request(
-        self,
-        message: ServerSearchRequest.Response,
-        connection: ServerConnection,
-    ):
-
-        if self._session is None:
-            return
-
-        username = self._session.user.name
-        if message.username == username:
-            return
-
-        await self._query_shares_and_reply(message.ticket, message.username, message.query)
+        await self._handle_search_request(message)
 
     @on_message(FileSearch.Response)
     async def _on_file_search(
@@ -347,6 +332,13 @@ class SearchManager(BaseManager):
         connection: ServerConnection,
     ):
         """Received when user performs a user or room search"""
+        await self._handle_search_request(message)
+
+    async def _handle_search_request(
+        self,
+        message: DistributedSearchRequest.Request | DistributedServerSearchRequest.Request | FileSearch.Response,
+    ):
+        """Replies to a search request, except when we made it ourselves"""
         if self._session is None:
             return
 

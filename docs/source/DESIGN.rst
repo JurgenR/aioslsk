@@ -68,7 +68,7 @@ After session has been initialized the following values will be advertised to th
 Branch Root
 -----------
 
-If a :ref:`ServerSearchRequest` is received from the server it is assumed the server chose us to be the branch root. In that case the following values are advertised to the server:
+If an :ref:`EmbeddedDistributedMessage` is received from the server it is assumed the server chose us to be the branch root. In that case the following values are advertised to the server:
 
 * Branch level: 0
 * Branch root: <session username>
@@ -80,7 +80,7 @@ And the following values to the children (if there are any):
 * Branch level: 0
 * Branch root: <session username>
 
-Afterwards the :ref:`ServerSearchRequest` will be passed on to the children
+Afterwards the :ref:`EmbeddedDistributedMessage` will be passed on to the children
 
 
 Parent

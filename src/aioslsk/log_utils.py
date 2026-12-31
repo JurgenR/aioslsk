@@ -20,7 +20,7 @@ def resolve(message_class: str) -> type[MessageDataclass]:
 class MessageFilter(logging.Filter):
     """Logging filter for protocol messages"""
 
-    def __init__(self, message_types: Collection[type[MessageDataclass] | str]):
+    def __init__(self, message_types: Collection[type[MessageDataclass] | type[bytes] | str]):
         super().__init__()
         converted = []
         for message_type in message_types:
@@ -30,7 +30,7 @@ class MessageFilter(logging.Filter):
                 mtype = message_type
             converted.append(mtype)
 
-        self.message_types: Collection[type[MessageDataclass]] = converted
+        self.message_types: Collection[type[MessageDataclass] | type[bytes]] = converted
 
     def filter(self, record: logging.LogRecord) -> bool:
         if message_type := getattr(record, 'message_type', None):
@@ -43,7 +43,8 @@ class DistributedSearchMessageFilter(MessageFilter):
     """Logging filter that filters out any distributed search request messages"""
 
     TYPES = (
-        messages.ServerSearchRequest.Response,
+        messages.EmbeddedDistributedMessage.Response,
+        messages.SerializedDistributedMessage,
         messages.DistributedSearchRequest.Request,
         messages.DistributedServerSearchRequest.Request,
     )

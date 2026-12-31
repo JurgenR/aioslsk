@@ -7,12 +7,7 @@
     },
     "filters": {
         "filter_search": {
-            "()": "aioslsk.log_utils.MessageFilter",
-            "message_types": [
-                "ServerSearchRequest.Response",
-                "DistributedSearchRequest.Request",
-                "DistributedServerSearchRequest.Request"
-            ]
+            "()": "aioslsk.log_utils.DistributedSearchMessageFilter"
         }
     },
     "handlers": {
