@@ -55,3 +55,7 @@ table.names td code {
 /* Narrower parameter tables. Raise or lower this one value to taste */
 :is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list table,
 #data-structures section table { max-width: 34rem; margin-left: 0; margin-right: auto; }
+
+/* The data types, value tables and message header are as wide as their text, aligned left */
+:is(#data-types, #value-tables, #message-structure) table { margin-left: 0; margin-right: auto; }
+:is(#data-types, #value-tables, #message-structure) table :is(th, td) { text-align: left; }
