@@ -58,7 +58,9 @@ both methods in parallel and use whichever connection succeeds first (race metho
 
    With the race method the target peer can still make the indirect connection after the direct
    connection succeeded. SoulSeekQt can send its replies over either connection, closing the second
-   peer connection (``P``) can cause a reply to be lost
+   peer connection (``P``) can cause a reply to be lost. It only keeps one distributed connection
+   (``D``) for each child: it closes the first connection and continues on the second one, starting
+   with the branch level and root
 
 
 Direct Connection

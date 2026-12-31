@@ -185,20 +185,24 @@ class DistributedNetwork(BaseManager):
         self.parent_inactivity_timeout = None
 
     async def _set_parent(self, peer: DistributedPeer):
-        """Sets the given peer to be our parent.
+        """Sets the given peer to be our parent. This can be a newer connection
+        of the current parent, the previous connection will be disconnected
 
         :param peer: Peer that should become our parent
         """
         logger.info("set parent : %s", peer)
+        previous_parent = self.parent
         self.parent = peer
 
         await asyncio.gather(*self._cancel_potential_parent_tasks(), return_exceptions=True)
         # Cancel all tasks related to potential parents and disconnect all other
         # distributed connections except for children and the parent connection
-        # Other distributed connection from the parent that we have should also
-        # be disconnected
+        # Other distributed connections from the parent are kept, the parent
+        # could be about to replace its connection
         distributed_connections = [
-            dpeer.connection for dpeer in self.distributed_peers if dpeer in [self.parent, *self.children]
+            dpeer.connection
+            for dpeer in self.distributed_peers
+            if dpeer in self.children or (dpeer.username == peer.username and dpeer != previous_parent)
         ]
 
         disconnect_tasks = []
@@ -215,10 +219,13 @@ class DistributedNetwork(BaseManager):
         """Called after BranchRoot or BranchLevel, checks if all information is
         complete for this peer/connection to become a parent and makes it a
         parent if we don't have one, otherwise just close the connection.
+
+        When both the direct and indirect connection to the parent succeed the
+        parent can continue on the last connection and close the first one
         """
         # Explicit None checks because we can get 0 as branch level
         if peer.branch_level is not None and peer.branch_root is not None:
-            if not self.parent:
+            if not self.parent or peer.username == self.parent.username:
                 await self._set_parent(peer)
             else:
                 await peer.connection.disconnect(reason=CloseReason.REQUESTED)
