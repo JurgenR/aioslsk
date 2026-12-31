@@ -612,14 +612,8 @@ class TestDistributedNetwork:
         assert distributed_network.parent.connection is connection
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        'message',
-        [
-            DistributedSearchRequest.Request(0x30, 'user0', 1, 'Query'),
-            DistributedServerSearchRequest.Request(0x04, 0x31, 'user0', 1, 'Query'),
-        ],
-    )
-    async def test_firstSearch_unknownCode_shouldNotSetParent(self, distributed_network: DistributedNetwork, message):
+    async def test_firstSearch_unknownCode_shouldNotSetParent(self, distributed_network: DistributedNetwork):
+        message = DistributedServerSearchRequest.Request(0x04, 0x31, 'user0', 1, 'Query')
         connection = await add_potential_parent(distributed_network, 'user2')
 
         await receive(distributed_network, connection, DistributedBranchLevel.Request(0), message)

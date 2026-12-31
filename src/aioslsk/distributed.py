@@ -10,7 +10,6 @@ from .base_manager import BaseManager
 from .constants import (
     DEFAULT_PARENT_MIN_SPEED,
     DEFAULT_PARENT_SPEED_RATIO,
-    DISTRIBUTED_SEARCH_CODE,
     PARENT_SEARCH_CHECK_INTERVAL,
     PARENT_SEARCH_TIMEOUT,
     POTENTIAL_PARENTS_CACHE_SIZE,
@@ -773,10 +772,9 @@ class DistributedNetwork(BaseManager):
         ):
             self._last_search_time = time.monotonic()
 
-        if not self.parent and message.unknown == DISTRIBUTED_SEARCH_CODE:
-            if isinstance(event.connection, PeerConnection):
-                if peer := self.get_distributed_peer(event.connection):
-                    await self._check_if_new_parent(peer)
+        if not self.parent and isinstance(event.connection, PeerConnection):
+            if peer := self.get_distributed_peer(event.connection):
+                await self._check_if_new_parent(peer)
 
         if not self.parent or event.connection != self.parent.connection:
             return
