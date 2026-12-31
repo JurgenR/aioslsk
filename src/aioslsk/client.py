@@ -224,7 +224,7 @@ class _ClientRun:
             clock,
         )
         self.peer_info: PeerInfo = PeerInfo(
-            self.shares.service,
+            self.shares.queries,
             effective.select(lambda c: c.info),
             self._transfer_stats,
             self.pool,
@@ -239,7 +239,7 @@ class _ClientRun:
             self.scope.child('searches'),
         )
         self.search_responder: SearchResponder = SearchResponder(
-            self.shares.service,
+            self.shares.queries,
             self.pool,
             effective.select(lambda c: c.search),
             publish,
@@ -295,7 +295,7 @@ class _ClientRun:
         self.session.participants.extend(
             [
                 self.users,
-                self.shares.service,
+                self.shares,
                 self.distributed,
                 self.interests,
                 self.rooms,
@@ -427,7 +427,7 @@ class _ClientRun:
             self.users,
             self.pool,
             self.requests,
-            UploadPorts(self.shares.service, self._upload_policy, self.connector, self.link, self.tickets),
+            UploadPorts(self.shares.catalog, self._upload_policy, self.connector, self.link, self.tickets),
             storage,
             self._destination_policy,
         )

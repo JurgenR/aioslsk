@@ -10,10 +10,11 @@ import pytest
 import pytest_asyncio
 
 from aioslsk._core.session import SessionInfo
-from aioslsk._core.shares import service
+from aioslsk._core.shares import catalog
+from aioslsk._core.shares.catalog import Catalog, VisibleShares, excluded_files
+from aioslsk._core.shares.component import SharedDirectories
 from aioslsk._core.shares.exclude import Exclusions
 from aioslsk._core.shares.layout import local_path
-from aioslsk._core.shares.service import Shares, VisibleShares, excluded_files
 from aioslsk._model.config import (
     Config,
     Credentials,
@@ -58,18 +59,24 @@ class Harness:
         self.index = SharesIndex(database)
         self.shares = self.make()
 
-    def make(self) -> Shares:
-        return Shares(
+    def make(self) -> Catalog:
+        self.component = SharedDirectories(
             self.index,
             self.link,
             ConfigView(lambda: self.config.shares),
             ConfigView(lambda: self.config.users),
             ConfigView(lambda: self.config.transfers.download),
             ConfigView(lambda: self.config.search),
+            lambda path: None,
+            lambda event: None,
             self.scope,
             self.clock,
             login='me',
         )
+        self.queries = self.component.queries
+        catalog = self.component.catalog
+        catalog.set_rescan_listener(lambda ids: None)
+        return catalog
 
     async def open(self, *directories: SharedDirectoryConfig, **fields) -> None:
         self.config = replace(self.config, shares=SharesConfig(directories, **fields))
@@ -101,6 +108,11 @@ class Harness:
         assert await self.index.store_files(share_id, generation, files) is not None
         await self.shares.refresh_counts(may_wait=may_wait)
 
+    async def mark_scanned(self, share_id: int) -> None:
+        generation = await self.index.next_generation(share_id)
+        assert generation is not None
+        assert await self.index.set_scanned(share_id, generation, 1, self.shares.plan.targets[share_id].fingerprint)
+
     def finds(self, remote_path: str, username: str = STRANGER) -> bool:
         return self.shares.resolve(remote_path, username) is not None
 
@@ -118,11 +130,25 @@ def h(database: Database, scope: TaskScope, clock: ManualClock) -> Harness:
     return Harness(database, scope, clock)
 
 
-def names(shares: Shares) -> list[str]:
-    return [root.name for root in shares.roots]
+def names(shares: Catalog) -> list[str]:
+    return [root.name for root in shares.plan.roots]
 
 
 class TestDirectories:
+    async def test_the_plan_is_stable_until_the_layout_changes(self, h: Harness):
+        await h.open(shared('/Music'), shared('/Video'))
+        plan = h.shares.plan
+        await h.add('/Music', 'song')
+        h.apply(replace(h.config, users=UsersConfig()))
+        assert h.shares.plan is plan
+
+        h.change(shared('/Music', alias='Tunes'), shared('/Video'))
+        assert h.shares.plan is not plan
+        assert plan.remote_root('Music\\song') is not None
+        assert not h.finds('Music\\song')
+        assert h.finds('Tunes\\song')
+        await h.settle()
+
     async def test_a_name_stays_after_a_restart(self, h: Harness):
         await h.open(shared('/b/Music'))
 
@@ -223,7 +249,7 @@ class TestDirectories:
         await h.settle()
 
         assert {Path(share.path) for share in await h.index.shares()} == {absolute('/b'), absolute('/c')}
-        assert len(h.shares.visible(None).open) == 2
+        assert len(h.shares.anonymous_view().open) == 2
 
 
 class TestAccess:
@@ -251,17 +277,20 @@ class TestAccess:
         ids = {await h.id_of(path) for path in expected}
         everything = {await h.id_of(path) for path in ('/all', '/friends', '/listed')}
 
-        assert h.shares.visible(username) == VisibleShares(frozenset(ids))
+        def view() -> VisibleShares:
+            return h.shares.anonymous_view() if username is None else h.shares.view_for(username)
+
+        assert view() == VisibleShares(frozenset(ids))
 
         h.change(*directories, reveal_locked=True)
-        assert h.shares.visible(username) == VisibleShares(frozenset(ids), frozenset(everything - ids))
+        assert view() == VisibleShares(frozenset(ids), frozenset(everything - ids))
 
     async def test_a_blocked_user_sees_nothing(self, h: Harness, directories: list[SharedDirectoryConfig]):
         await h.open(*directories, reveal_locked=True)
         h.apply(replace(h.config, users=UsersConfig(blocked={STRANGER: BlockFlag.SHARES, 'x': BlockFlag.UPLOADS})))
 
-        assert h.shares.visible(STRANGER) == VisibleShares()
-        assert h.shares.visible('x').open
+        assert h.shares.view_for(STRANGER) == VisibleShares()
+        assert h.shares.view_for('x').open
 
     async def test_a_change_of_access_counts_at_once(self, h: Harness, directories: list[SharedDirectoryConfig]):
         await h.open(*directories)
@@ -341,7 +370,7 @@ class TestRescanning:
         await h.open(shared('/a'), shared('/b'), follow_symlinks=False)
         assert h.to_scan == {await h.id_of('/b')}
 
-        await h.index.set_scanned(first, 1, h.shares.scan_targets()[first].fingerprint)
+        await h.mark_scanned(first)
         h.shares = h.make()
         await h.open(shared('/a', alias='x'), shared('/b'), follow_symlinks=False)
         assert h.to_scan == frozenset()
@@ -420,7 +449,7 @@ class TestBeforeTheIndexIsUpToDate:
         return go_on
 
     async def seen(self, h: Harness) -> int:
-        found = await h.shares.search('mp3', h.shares.visible(STRANGER), 10)
+        found = await h.queries.search('mp3', h.shares.view_for(STRANGER), 10)
         return len(found.files) + len(found.locked)
 
     @pytest.mark.parametrize('kind', ['directory', 'names', 'paths', 'incomplete', 'nested'])
@@ -492,7 +521,7 @@ class TestBeforeTheIndexIsUpToDate:
             return count
 
         monkeypatch.setattr(h.index, 'remove_files', slow)
-        rules = h.shares._rules
+        rules = h.shares.rules
         h.change(shared('/a', exclude=('/a/x',)))
         await removed.wait()
         worker = h.shares._worker
@@ -501,7 +530,7 @@ class TestBeforeTheIndexIsUpToDate:
         go_on.set()
         await h.settle()
 
-        assert h.shares._rules == rules + 2
+        assert h.shares.rules == rules + 2
         assert h.shares.counts_of(await h.id_of('/a')).files == 1
 
 
@@ -513,8 +542,7 @@ class TestNewRules:
         await h.open(shared('/a'))
         await h.add('/a', 'song', 'x\\1')
         share_id = await h.id_of('/a')
-        target = h.shares.scan_targets()[share_id]
-        await h.index.set_scanned(share_id, 1.0, target.fingerprint)
+        await h.mark_scanned(share_id)
 
         monkeypatch.setattr(SharesIndex, 'data_directory', absolute('/a/x'))
         h.shares = h.make()
@@ -579,7 +607,7 @@ class TestNewRules:
         await h.open(shared('/a'))
         await h.add('/a', 'song', 'x\\1')
         share_id = await h.id_of('/a')
-        await h.index.set_scanned(share_id, 1, h.shares.scan_targets()[share_id].fingerprint)
+        await h.mark_scanned(share_id)
 
         h.shares = h.make()
         await h.open(shared('/a', exclude=('/a/x',)))
@@ -587,7 +615,7 @@ class TestNewRules:
         assert h.finds('a\\song') and not h.finds('a\\x\\1')
 
     async def test_another_change_meanwhile(self, h: Harness, monkeypatch: pytest.MonkeyPatch):
-        monkeypatch.setattr(service, 'CHECK_FILES', 1)
+        monkeypatch.setattr(catalog, 'CHECK_FILES', 1)
         await h.open(shared('/a'), shared('/b'))
         await h.add('/a', 'song', 'x\\1', 'x\\2')
         read, changed = h.index.files, False
@@ -621,15 +649,15 @@ class TestNewRules:
         monkeypatch.setattr(h.index, 'remove_files', slow)
         h.change(shared('/a', exclude=('/a/x',)))
         await started.wait()
-        browse = await h.shares.shares_reply(STRANGER)
-        found = await h.shares.find_files(SearchQuery.parse('1'), h.shares.visible(STRANGER), 10)
-        assert browse is not None and browse.is_current() and h.shares.is_current(found)
+        browse = await h.queries.shares_reply(STRANGER)
+        found = await h.queries.find_files(SearchQuery.parse('1'), h.shares.view_for(STRANGER), 10)
+        assert browse is not None and browse.is_current() and h.queries.is_current(found)
 
         go_on.set()
         await h.shares.updated()
 
         assert not browse.is_current()
-        assert not h.shares.is_current(found)
+        assert not h.queries.is_current(found)
 
     async def test_nothing_is_checked_for_another_directory(self, h: Harness, monkeypatch: pytest.MonkeyPatch):
         await h.open(shared('/a'))
@@ -655,6 +683,32 @@ class TestNested:
     OUTER = shared('/Music')
     INNER = shared('/Music/Private', access=ShareAccess.FRIENDS)
 
+    async def test_an_aliased_child_owns_its_subtree_even_before_it_has_an_id(self, h: Harness):
+        await h.open(self.OUTER, shared('/Video'))
+        await h.add('/Music', 'Private\\song', 'Privately\\song')
+        video = await h.id_of('/Video')
+        before = await h.queries.shares_reply(STRANGER)
+        assert before is not None and before.is_current()
+
+        h.change(self.OUTER, replace(self.INNER, alias='Secret'), shared('/Video'))
+        path = absolute('/Music/Private/song')
+        plan = h.shares.plan
+        assert path.parent not in plan.ids
+        assert plan.owner(path) is None
+        assert plan.places([path]) == (set(), {})
+        assert not before.is_current()
+        assert h.shares.view_for(STRANGER).open == {video}
+        assert not h.finds('Music\\Private\\song')
+        assert h.finds('Music\\Privately\\song')
+
+        await h.settle()
+        child = await h.id_of('/Music/Private')
+        assert h.shares.plan.places([path]) == (set(), {child: {('song',)}})
+        await h.add('/Music/Private', 'song')
+        assert not h.finds('Secret\\song')
+        assert h.finds('Secret\\song', FRIEND)
+        assert not before.is_current()
+
     async def test_the_outer_one_does_not_give_its_files(self, h: Harness, monkeypatch: pytest.MonkeyPatch):
         await h.open(self.OUTER)
         await h.add('/Music', 'song', 'Private\\secret', 'Private\\x\\secret', 'Privately\\song')
@@ -671,15 +725,15 @@ class TestNested:
         h.change(self.OUTER, self.INNER)
 
         # Not before the files of the inner one are taken out of it
-        assert h.shares.visible(STRANGER).open == set()
+        assert h.shares.view_for(STRANGER).open == set()
         await started.wait()
-        assert h.shares.visible(STRANGER).open == set()
+        assert h.shares.view_for(STRANGER).open == set()
         assert not h.finds('Music\\Private\\secret')
         assert h.finds('Music\\song')
         go_on.set()
         await h.settle()
 
-        assert h.shares.visible(STRANGER).open == {outer}
+        assert h.shares.view_for(STRANGER).open == {outer}
         assert (await h.index.counts())[outer].files == 2
         assert h.shares.counts().files == 2
 
@@ -697,7 +751,7 @@ class TestNested:
         await h.add('/Music', 'Private\\secret')
 
         h.change(self.OUTER, self.INNER)
-        assert h.shares.visible(STRANGER).open == set()
+        assert h.shares.view_for(STRANGER).open == set()
         await h.settle()
 
         assert (await h.index.counts()) == {}
@@ -710,7 +764,7 @@ class TestCounts:
         await h.add('/a', 'x\\1', 'x\\2', 'y\\1')
         await h.add('/b', '1')
 
-        h.shares.session_started(INFO)
+        h.component.session_started(INFO)
         assert h.link.sent == [m.SharedFoldersFiles.Request(2, 3)]
 
         h.change(shared('/a'), hidden, reveal_locked=True)
@@ -725,9 +779,9 @@ class TestCounts:
         await h.add('/a', '1')
         assert h.link.sent == []
 
-        h.shares.session_started(INFO)
-        h.shares.session_ended()
+        h.component.session_started(INFO)
+        h.component.session_ended()
         await h.add('/a', '2')
-        h.shares.session_started(INFO)
+        h.component.session_started(INFO)
 
         assert h.link.sent == [m.SharedFoldersFiles.Request(1, 1), m.SharedFoldersFiles.Request(1, 2)]

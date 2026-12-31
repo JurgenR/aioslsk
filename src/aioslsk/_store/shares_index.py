@@ -326,15 +326,21 @@ class SharesIndex:
 
         return await self._read(read)
 
-    async def set_scanned(self, share_id: int, moment: float, rules: str) -> None:
-        """Remember when a scan got to the end of a share, and with which rules"""
+    async def set_scanned(self, share_id: int, generation: int, moment: float, rules: str) -> bool:
+        """Remember when a scan got to the end of a share, and with which rules
 
-        def store(connection: sqlite3.Connection) -> None:
-            connection.execute(
-                "UPDATE shares SET scanned_at = ?, scanned_with = ? WHERE id = ?", (moment, rules, share_id)
+        :return: whether it did, it does not when the share is another than when
+            the scan began
+        """
+
+        def store(connection: sqlite3.Connection) -> bool:
+            cursor = connection.execute(
+                "UPDATE shares SET scanned_at = ?, scanned_with = ? WHERE id = ? AND generation = ?",
+                (moment, rules, share_id, generation),
             )
+            return cursor.rowcount == 1
 
-        await self._write(store)
+        return await self._write(store)
 
     async def forget_rules(self, share_id: int) -> None:
         """A share was not scanned with any rules yet, its files are known"""

@@ -92,7 +92,7 @@ class Searched:
         self.events: list[object] = []
         self.wire = Wire(clock, h.scope)
         self.responder = SearchResponder(
-            h.shares,
+            h.queries,
             self.peers,  # type: ignore[arg-type]
             ConfigView(lambda: h.config.search),
             self.events.append,
@@ -200,13 +200,13 @@ class TestAnswering:
     async def test_a_search_that_fails_does_not_stop_the_next(self, s: Searched, monkeypatch: pytest.MonkeyPatch):
         await s.h.open(shared('/Music'))
         await s.h.add('/Music', 'song')
-        find = s.h.shares.find_files
+        find = s.h.queries.find_files
 
         async def fail(*args, **kwargs):
-            monkeypatch.setattr(s.h.shares, 'find_files', find)
+            monkeypatch.setattr(s.h.queries, 'find_files', find)
             raise StoreError("broken")
 
-        monkeypatch.setattr(s.h.shares, 'find_files', fail)
+        monkeypatch.setattr(s.h.queries, 'find_files', fail)
         s.search('song', 1)
         s.search('song', 2)
         await s.h.settle()
@@ -411,14 +411,14 @@ class TestChangesBeforeItIsSent:
     async def test_the_end_of_the_session_during_the_search(self, s: Searched, monkeypatch: pytest.MonkeyPatch):
         await s.h.open(shared('/Music'))
         await s.h.add('/Music', 'song')
-        find = s.h.shares.find_files
+        find = s.h.queries.find_files
 
         async def ending(*args, **kwargs):
             found = await find(*args, **kwargs)
             s.responder.session_ended()
             return found
 
-        monkeypatch.setattr(s.h.shares, 'find_files', ending)
+        monkeypatch.setattr(s.h.queries, 'find_files', ending)
         s.search('song')
         await s.h.settle()
 
@@ -442,13 +442,13 @@ class TestTakingIn:
         assert s.count(SearchOutcome.FULL) == 2
 
     async def test_one_that_waited_too_long(self, s: Searched, monkeypatch: pytest.MonkeyPatch):
-        find, gate = s.h.shares.find_files, asyncio.Event()
+        find, gate = s.h.queries.find_files, asyncio.Event()
 
         async def slow(*args, **kwargs):
             await gate.wait()
             return await find(*args, **kwargs)
 
-        monkeypatch.setattr(s.h.shares, 'find_files', slow)
+        monkeypatch.setattr(s.h.queries, 'find_files', slow)
         s.search('song', 1)
         s.search('song', 2)
         await s.clock.advance(responder.MAX_WAIT + 1)
