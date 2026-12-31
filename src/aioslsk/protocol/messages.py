@@ -1518,9 +1518,9 @@ class EmbeddedDistributedMessage(ServerMessage):
     root handles the message itself and passes it on to its children. The only
     message the server is known to send is :ref:`DistributedSearchRequest`
 
-    The ``payload`` contains the distributed message, starting from the message
-    code. The length of the distributed message is not included and should be
-    added before passing it on
+    The ``distrib_message`` contains the distributed message, starting from the
+    message code. The length of the distributed message is not included and
+    should be added before passing it on
 
     :status: USED
     """
@@ -1528,11 +1528,11 @@ class EmbeddedDistributedMessage(ServerMessage):
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x5D)
-        payload: bytes = field(metadata={'type': rawbytes})
+        distrib_message: bytes = field(metadata={'type': rawbytes})
 
         def to_distributed_message(self) -> SerializedDistributedMessage:
             """Returns the message that should be sent to the children"""
-            return SerializedDistributedMessage(uint32(len(self.payload)).serialize() + self.payload)
+            return SerializedDistributedMessage(uint32(len(self.distrib_message)).serialize() + self.distrib_message)
 
 
 class AcceptChildren(ServerMessage):

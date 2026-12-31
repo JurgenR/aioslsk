@@ -465,7 +465,7 @@ class DistributedNetwork(BaseManager):
         we don't know and the searches we made ourselves. Afterwards the message
         is emitted as if it was received by itself
         """
-        if not message.payload:
+        if not message.distrib_message:
             logger.warning("ignoring empty embedded distributed message")
             return
 

@@ -331,7 +331,7 @@ class TestDistributedNetwork:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        'payload',
+        'distrib_message',
         [
             # Text that is not the same after decoding and encoding it again
             bytes.fromhex('03310000000500000075736572300100000002000000fffe'),
@@ -348,18 +348,20 @@ class TestDistributedNetwork:
         ],
     )
     async def test_receiveEmbeddedMessage_shouldPassOnUnchanged(
-        self, distributed_network: DistributedNetwork, payload: bytes
+        self, distributed_network: DistributedNetwork, distrib_message: bytes
     ):
         child = DistributedPeer(username='user2', connection=Mock())
         distributed_network.children = [child]
 
         await distributed_network._event_bus.emit(
             MessageReceivedEvent(
-                message=EmbeddedDistributedMessage.Response(payload), connection=Mock(spec=ServerConnection)
+                message=EmbeddedDistributedMessage.Response(distrib_message), connection=Mock(spec=ServerConnection)
             )
         )
 
-        child.connection.queue_messages.assert_called_once_with(len(payload).to_bytes(4, 'little') + payload)
+        child.connection.queue_messages.assert_called_once_with(
+            len(distrib_message).to_bytes(4, 'little') + distrib_message
+        )
         assert distributed_network.parent is None
 
     @pytest.mark.asyncio
