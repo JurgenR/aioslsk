@@ -63,8 +63,7 @@ from tests.unit.core.transfers.helpers import (
     make_runtime,
     make_ports,
 )
-from tests.unit.transport.helpers import FakeConnection, Streams, socket_pair
-from tests.unit.transport.test_connection import file_connection
+from tests.unit.transport.helpers import FakeConnection, Streams, file_connection, socket_pair
 from tests.waiting import eventually, let_the_loop_run, until_reached
 
 S = TransferState

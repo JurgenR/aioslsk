@@ -22,6 +22,7 @@ from aioslsk._util.tasks import TaskScope
 from aioslsk.protocol import messages as m
 from aioslsk.protocol.codec import Channel
 from tests.unit.core.transfers.helpers import (
+    INFO,
     FakePeers,
     FakeUsers,
     FakePeerConnection,
@@ -30,7 +31,6 @@ from tests.unit.core.transfers.helpers import (
     lost,
     make_runtime,
 )
-from tests.unit.core.transfers.test_scheduling import INFO
 from tests.waiting import eventually, let_the_loop_run
 from aioslsk._core.transfers.service import TransferService
 from aioslsk._model.config import DownloadConfig, TransferConfig

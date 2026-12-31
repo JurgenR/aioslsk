@@ -1,4 +1,4 @@
-"""Fakes for the tests of the transfers"""
+"""Fakes and setups for the tests of the transfers"""
 
 from __future__ import annotations
 
@@ -15,10 +15,17 @@ from aioslsk._core.shares.service import LocatedFile
 from aioslsk._core.transfers.runtime import TransferRuntime
 from aioslsk._core.transfers.uploads.workflow import UploadPorts
 from aioslsk._core.transfers.progress import ProgressReporter
-from aioslsk._core.transfers.record import TransferData, TransferRecord
-from aioslsk._core.transfers.service import TransferService
+from aioslsk._core.transfers.record import TransferData, TransferRecord, snapshot_of
+from aioslsk._core.transfers.service import TransferService, to_stored
 from aioslsk._core.transfers.uploads.rules import DefaultUploadPolicy
-from aioslsk._model.enums import AttemptStep, BlockFlag, TransferDirection, TransferState, UserStatus
+from aioslsk._model.enums import (
+    AttemptStep,
+    BlockFlag,
+    TransferDirection,
+    TransferFailure,
+    TransferState,
+    UserStatus,
+)
 from aioslsk._model.storage import PartialWriter
 from aioslsk._model.transfers import TransferSnapshot
 from aioslsk._model.types import TransferId
@@ -31,6 +38,55 @@ from aioslsk._util.config_view import ConfigView
 from aioslsk._util.tickets import TicketGenerator
 from aioslsk._transport.types import CloseReason
 from aioslsk.protocol import messages as m
+from aioslsk._core.session import SessionInfo
+from aioslsk._core.storage.filesystem import FileSystemDownloadStorage
+from aioslsk._core.transfers.attempts import AttemptOutcome, TransferAttempt
+from aioslsk._core.transfers.component import Transfers
+from aioslsk._core.transfers.downloads.destination import DestinationPlanner
+from aioslsk._model.config import DownloadConfig, RetryPolicy, TransferConfig
+from aioslsk._model.events import Event
+from aioslsk._util.clock import ManualClock
+from aioslsk._util.tasks import TaskScope
+from tests.waiting import let_the_loop_run
+
+S = TransferState
+F = TransferFailure
+INSTALL = 'abc123'
+"""The id of the installation, the names of the partial files start with it"""
+INFO = SessionInfo('me', 'hello', '127.0.0.1')
+FILE = '@@a\\x.flac'
+REMOTE = '@@m\\Artist\\Album\\track.flac'
+DATA = bytes(range(256)) * 8
+"""The content of ``REMOTE``"""
+
+ALLOWED: set[tuple[TransferState, TransferState]] = {
+    (S.QUEUED, S.CONNECTING),
+    (S.QUEUED, S.PAUSED),
+    (S.QUEUED, S.COMPLETE),
+    (S.QUEUED, S.FAILED),
+    (S.QUEUED, S.ABORTED),
+    (S.CONNECTING, S.QUEUED),
+    (S.CONNECTING, S.TRANSFERRING),
+    (S.CONNECTING, S.PAUSED),
+    (S.CONNECTING, S.COMPLETE),
+    (S.CONNECTING, S.FAILED),
+    (S.CONNECTING, S.ABORTED),
+    (S.TRANSFERRING, S.QUEUED),
+    (S.TRANSFERRING, S.PAUSED),
+    (S.TRANSFERRING, S.COMPLETE),
+    (S.TRANSFERRING, S.FAILED),
+    (S.TRANSFERRING, S.ABORTED),
+    (S.PAUSED, S.QUEUED),
+    (S.PAUSED, S.FAILED),
+    (S.PAUSED, S.ABORTED),
+    (S.COMPLETE, S.QUEUED),
+    (S.FAILED, S.QUEUED),
+    (S.FAILED, S.ABORTED),
+    (S.ABORTED, S.QUEUED),
+}
+"""The changes of state that are possible, written out once more so that a
+change of the table is a change here
+"""
 
 
 class MemoryStore:
@@ -450,3 +506,197 @@ def make_runtime(
         rng=NoJitter(),
         **limits,
     )
+
+
+class RuntimeHarness:
+    """The runtime on its own: what is stored and received is kept in memory,
+    and the users and peers are fakes
+    """
+
+    def __init__(self, clock: ManualClock, scope: TaskScope, **limits: int) -> None:
+        self.clock = clock
+        self.scope = scope
+        self.policy = RetryPolicy()
+        self.slots = 2
+        self.users = FakeUsers()
+        self.events: list[Event] = []
+        self.store = MemoryStore()
+        self.service = TransferService(self.store, self.events.append, clock, scope, self.users)  # type: ignore[arg-type]
+        self.peers = FakePeers()
+        self.requests = RequestRegistry(clock, strict=True)
+        self.runtime = make_runtime(
+            self.service,
+            MemoryStorage(),
+            DestinationPlanner(ConfigView.fixed(DownloadConfig())),
+            ConfigView(lambda: TransferConfig(retry=self.policy, upload_slots=self.slots)),
+            scope,
+            clock,
+            users=self.users,
+            peers=self.peers,
+            requests=self.requests,
+            **limits,
+        )
+
+    def online(self, username: str = 'alice', status: UserStatus = UserStatus.ONLINE) -> None:
+        previous = self.users.statuses.get(username)
+        self.users.statuses[username] = status
+        self.runtime.user_status_changed(username, status, previous)
+
+    async def download(self, username: str = 'alice', filename: str = FILE) -> TransferRecord:
+        return await self.runtime.downloads.download(username, filename)
+
+    async def upload(self, state: TransferState = S.QUEUED) -> TransferRecord:
+        """An upload to alice that was stored, as it is after a start"""
+        data = make_record(remote_path=FILE).data
+        row = await self.store.insert(replace(to_stored(data, 0), direction=TransferDirection.UPLOAD, state=state))
+        await self.service.load()
+        record = self.service.get(row.id)
+        assert record is not None
+        return record
+
+    async def settle(self) -> None:
+        await let_the_loop_run()
+
+    def begin_try(self, record: TransferRecord) -> TransferAttempt:
+        attempt = TransferAttempt(record, 1, None, asyncio.get_running_loop().create_future(), 0)
+        self.runtime.workflow(record).move(record, S.CONNECTING, attempt=attempt)
+        return attempt
+
+    async def end_try(self, record: TransferRecord, outcome: AttemptOutcome) -> None:
+        attempt = record.attempt
+        assert isinstance(attempt, TransferAttempt)
+        await self.runtime._attempt_ended(attempt, outcome)
+
+    async def fail_try(self, record: TransferRecord, failure: TransferFailure = F.CONNECTION_FAILED, **kwargs) -> None:
+        """A try that was started and failed"""
+        self.begin_try(record)
+        await self.end_try(record, AttemptOutcome.failed(failure, 'it failed', **kwargs))
+
+    @property
+    def now(self) -> float:
+        return self.clock.time()
+
+
+class FinisherSetup:
+    """The runtime with a storage on the disk, for what happens to the files"""
+
+    def __init__(self, root: Path, clock: ManualClock, scope: TaskScope) -> None:
+        self.root = root
+        self.published: list[object] = []
+        self.store = MemoryStore()
+        self.config = DownloadConfig(directory=root / 'downloads', min_free_space=0)
+        view = ConfigView(lambda: self.config)
+        self.service = TransferService(self.store, self.published.append, clock, scope, FakeUsers())  # type: ignore[arg-type]
+        self.ops = FaultyOps()
+        self.storage = FileSystemDownloadStorage(view, INSTALL, ops=self.ops, platform='linux')
+        self.planner = DestinationPlanner(view)
+        self.runtime = make_runtime(
+            self.service,
+            self.storage,
+            self.planner,
+            ConfigView(lambda: TransferConfig(download=self.config)),
+            scope,
+            clock,
+        )
+        self.finisher = self.runtime.downloads.finisher
+        self.scope = scope
+        self.clock = clock
+
+    def with_storage(self, storage: Any) -> Any:
+        """The same service, with a runtime that has another storage"""
+        return make_runtime(
+            self.service,
+            storage,
+            self.planner,
+            ConfigView(lambda: TransferConfig(download=self.config)),
+            self.scope,
+            self.clock,
+        )
+
+    async def abort(self, record: TransferRecord, stop: Callable[[TransferRecord], Awaitable[None]]) -> None:
+        """What the application does, with the attempt that ``stop`` ends"""
+        self.runtime.attempts.stop = stop  # type: ignore[method-assign]
+        await self.runtime.abort(record)
+
+    async def download(self, state: TransferState = S.TRANSFERRING, data: bytes | None = DATA) -> TransferRecord:
+        """A download that has all its bytes"""
+        record = await self.service.add_download('alice', REMOTE)
+        if state in (S.CONNECTING, S.TRANSFERRING):
+            self.service.move(record, S.CONNECTING)
+        if state is S.TRANSFERRING:
+            self.service.move(record, S.TRANSFERRING)
+        if data is not None:
+            writer = await self.storage.open_partial(snapshot_of(record), len(data), resume=False)
+            await writer.write(data)
+            await writer.close()
+            self.service.set_size(record, len(data))
+            self.service.set_partial(record, writer.incomplete_path, len(data), len(data))
+            await self.service.save_durable(record)
+        return record
+
+    @property
+    def target(self) -> Path:
+        return self.root / 'downloads' / 'track.flac'
+
+
+class TransfersRig:
+    """The transfers as the client builds them, with a storage on the disk"""
+
+    def __init__(
+        self,
+        root: Path,
+        clock: ManualClock,
+        scope: TaskScope,
+        storage: object | None = None,
+        *,
+        store: MemoryStore | None = None,
+        use_links: bool = True,
+    ) -> None:
+        self.root = root
+        self.store = store if store is not None else MemoryStore()
+        self.published: list[Event] = []
+        self.ops = FaultyOps()
+        self.config = TransferConfig(download=DownloadConfig(directory=root / 'downloads', min_free_space=0))
+        view = ConfigView(lambda: self.config)
+        self.storage = (
+            storage
+            if storage is not None
+            else FileSystemDownloadStorage(
+                view.select(lambda c: c.download), INSTALL, ops=self.ops, platform='linux', use_links=use_links
+            )
+        )
+        self.requests = RequestRegistry(strict=True)
+        self.transfers = Transfers(
+            self.store,  # type: ignore[arg-type]
+            self.published.append,
+            clock,
+            scope,
+            view,
+            FakeUsers(),
+            FakePeers(),
+            self.requests,
+            make_ports(),
+            self.storage,  # type: ignore[arg-type]
+        )
+
+    @property
+    def target(self) -> Path:
+        return self.root / 'downloads' / 'track.flac'
+
+    async def download(self, state: TransferState = S.TRANSFERRING, *, data: bytes | None = DATA) -> TransferRecord:
+        """A download that is in ``state`` and, with ``data``, has all of it"""
+        record = await self.transfers.placement.download('alice', REMOTE)
+        service = self.transfers.service
+        if state in (S.CONNECTING, S.TRANSFERRING):
+            self.transfers.runtime.workflow(record).move(record, S.CONNECTING)
+        if state is S.TRANSFERRING:
+            self.transfers.runtime.workflow(record).move(record, S.TRANSFERRING)
+        if data is not None:
+            writer = await self.storage.open_partial(service.snapshot(record), len(data), resume=False)  # type: ignore[attr-defined]
+            await writer.write(data)
+            await writer.close()
+            service.set_size(record, len(data))
+            service.set_partial(record, writer.incomplete_path, len(data), len(data))
+            await service.save_durable(record)
+
+        return record

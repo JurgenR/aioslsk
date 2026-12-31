@@ -36,8 +36,7 @@ from aioslsk._transport.requests import RequestRegistry
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
 from aioslsk._util.tasks import TaskScope
-from tests.unit.core.transfers.helpers import FakeUsers, MemoryStore, make_ports
-from tests.unit.core.transfers.test_component import INSTALL, FakePeers
+from tests.unit.core.transfers.helpers import INSTALL, FakePeers, FakeUsers, MemoryStore, make_ports
 from tests.waiting import let_the_loop_run
 
 S = TransferState

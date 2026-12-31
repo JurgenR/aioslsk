@@ -12,104 +12,37 @@ from typing import Any, ClassVar
 import pytest
 import pytest_asyncio
 
-from aioslsk._core.transfers.component import Transfers
 from aioslsk._core.transfers.downloads.placement import QUEUE_BATCH
 from aioslsk._core.storage.memory import MemoryDownloadStorage
 from aioslsk._core.transfers.record import InvalidTransition, TransferRecord, phase_for
 from aioslsk._core.transfers.service import StaleTransferError
-from aioslsk._core.storage.filesystem import FileSystemDownloadStorage
 from aioslsk._model.config import DownloadConfig, TransferConfig
 from aioslsk._model.enums import TransferFailure, TransferState
 from aioslsk._model.errors import ClientStoppedError, StoreError, UnsafeDownloadPathError
-from aioslsk._model.events import Event, TransferStateChanged
+from aioslsk._model.events import TransferStateChanged
 from aioslsk._model.transfers import FailureInfo, RetryInfo
 from aioslsk._store.db import Database
 from aioslsk._store.transfer_store import TransferStore
-from aioslsk._transport.requests import RequestRegistry
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.config_view import ConfigView
 from aioslsk._util.tasks import TaskScope
 from aioslsk.protocol import messages as m
 from aioslsk.protocol.codec import Channel
-from tests.unit.core.transfers.helpers import Crash, FakeUsers, FaultyOps, MemoryStore, make_ports
+from tests.unit.core.transfers.helpers import (
+    DATA,
+    REMOTE,
+    Crash,
+    TransfersRig,
+)
 from tests.unit.transport.helpers import FakeConnection
 from tests.waiting import let_the_loop_run, until_reached
 
 S = TransferState
-INSTALL = 'abc123'
-REMOTE = '@@m\\Artist\\Album\\track.flac'
-DATA = bytes(range(256)) * 8
-
-
-class FakePeers:
-    async def send(self, username: str, *messages: object) -> None:
-        pass
-
-
-class Rig:
-    def __init__(
-        self,
-        root: Path,
-        clock: ManualClock,
-        scope: TaskScope,
-        storage: object | None = None,
-        *,
-        store: MemoryStore | None = None,
-        use_links: bool = True,
-    ) -> None:
-        self.root = root
-        self.store = store if store is not None else MemoryStore()
-        self.published: list[Event] = []
-        self.ops = FaultyOps()
-        self.config = TransferConfig(download=DownloadConfig(directory=root / 'downloads', min_free_space=0))
-        view = ConfigView(lambda: self.config)
-        self.storage = (
-            storage
-            if storage is not None
-            else FileSystemDownloadStorage(
-                view.select(lambda c: c.download), INSTALL, ops=self.ops, platform='linux', use_links=use_links
-            )
-        )
-        self.requests = RequestRegistry(strict=True)
-        self.transfers = Transfers(
-            self.store,  # type: ignore[arg-type]
-            self.published.append,
-            clock,
-            scope,
-            view,
-            FakeUsers(),
-            FakePeers(),
-            self.requests,
-            make_ports(),
-            self.storage,  # type: ignore[arg-type]
-        )
-
-    @property
-    def target(self) -> Path:
-        return self.root / 'downloads' / 'track.flac'
-
-    async def download(self, state: TransferState = S.TRANSFERRING, *, data: bytes | None = DATA) -> TransferRecord:
-        """A download that is in ``state`` and, with ``data``, has all of it"""
-        record = await self.transfers.placement.download('alice', REMOTE)
-        service = self.transfers.service
-        if state in (S.CONNECTING, S.TRANSFERRING):
-            self.transfers.runtime.workflow(record).move(record, S.CONNECTING)
-        if state is S.TRANSFERRING:
-            self.transfers.runtime.workflow(record).move(record, S.TRANSFERRING)
-        if data is not None:
-            writer = await self.storage.open_partial(service.snapshot(record), len(data), resume=False)  # type: ignore[attr-defined]
-            await writer.write(data)
-            await writer.close()
-            service.set_size(record, len(data))
-            service.set_partial(record, writer.incomplete_path, len(data), len(data))
-            await service.save_durable(record)
-
-        return record
 
 
 @pytest_asyncio.fixture
 async def rig(tmp_path: Path, clock: ManualClock, scope: TaskScope):
-    rig = Rig(tmp_path, clock, scope)
+    rig = TransfersRig(tmp_path, clock, scope)
     yield rig
     await rig.transfers.stop()
     await rig.storage.close()  # type: ignore[attr-defined]
@@ -120,7 +53,7 @@ class TestFolder:
     def paths(count: int) -> list[str]:
         return [f'Music\\Album\\{index}.flac' for index in range(count)]
 
-    async def test_the_files_are_queued_in_order(self, rig: Rig):
+    async def test_the_files_are_queued_in_order(self, rig: TransfersRig):
         queued: list[TransferRecord] = []
         paths = self.paths(2 * QUEUE_BATCH + 1)
 
@@ -131,7 +64,7 @@ class TestFolder:
         destination = rig.transfers.service.snapshot(queued[0]).destination
         assert destination == rig.root / 'downloads' / 'new' / 'Album' / '0.flac'
 
-    async def test_a_folder_that_was_downloaded_before_keeps_its_name(self, rig: Rig):
+    async def test_a_folder_that_was_downloaded_before_keeps_its_name(self, rig: TransfersRig):
         """The next time there is another folder that would like to have it"""
         await rig.transfers.placement.download_files('alice', ['Music\\Album\\Disc:1\\a.flac'], 1, lambda records: None)
         await rig.transfers.placement.download_files('bob', ['Music\\Album\\Disc?1\\a.flac'], 1, lambda records: None)
@@ -148,7 +81,7 @@ class TestFolder:
         album = rig.root / 'downloads' / 'Album'
         assert places == [album / 'Disc_1' / 'a.flac', album / 'Disc_1' / 'b.flac', album / 'Disc_1 (1)' / 'a.flac']
 
-    async def test_two_at_the_same_time_do_not_share_a_folder(self, rig: Rig):
+    async def test_two_at_the_same_time_do_not_share_a_folder(self, rig: TransfersRig):
         first: list[TransferRecord] = []
         second: list[TransferRecord] = []
 
@@ -163,7 +96,7 @@ class TestFolder:
         assert len(rig.transfers.placement._folders) == 0
 
     async def test_who_leaves_makes_place_for_the_next(
-        self, rig: Rig, scope: TaskScope, monkeypatch: pytest.MonkeyPatch
+        self, rig: TransfersRig, scope: TaskScope, monkeypatch: pytest.MonkeyPatch
     ):
         """Another user does not wait at all"""
         insert = rig.store.insert
@@ -199,7 +132,7 @@ class TestFolder:
         names = [record.remote_path.rpartition('\\')[2] for record in queued]
         assert names == ['other.flac', 'first.flac', 'third.flac']
 
-    async def test_a_download_that_exists_stays_as_it_is(self, rig: Rig):
+    async def test_a_download_that_exists_stays_as_it_is(self, rig: TransfersRig):
         existing = await rig.transfers.placement.download('alice', self.paths(1)[0], filename='mine')
         queued: list[TransferRecord] = []
 
@@ -208,7 +141,7 @@ class TestFolder:
         assert queued[0] is existing and existing.data.filename_override == 'mine'
         assert len(queued) == len(rig.transfers.service) == 2
 
-    async def test_a_failure_half_way(self, rig: Rig, monkeypatch: pytest.MonkeyPatch):
+    async def test_a_failure_half_way(self, rig: TransfersRig, monkeypatch: pytest.MonkeyPatch):
         insert = rig.store.insert
         fails_at = QUEUE_BATCH + 3
 
@@ -229,7 +162,7 @@ class TestFolder:
         assert set(queued) == set(rig.transfers.service)
 
     async def test_who_leaves_knows_everything_that_is_queued(
-        self, rig: Rig, scope: TaskScope, monkeypatch: pytest.MonkeyPatch
+        self, rig: TransfersRig, scope: TaskScope, monkeypatch: pytest.MonkeyPatch
     ):
         insert = rig.store.insert
         reached, release = asyncio.Event(), asyncio.Event()
@@ -244,7 +177,8 @@ class TestFolder:
         monkeypatch.setattr(rig.store, 'insert', waiting)
         queued: list[TransferRecord] = []
         task = scope.spawn(
-            rig.transfers.placement.download_files('alice', self.paths(3 * QUEUE_BATCH), 1, queued.extend), name='folder'
+            rig.transfers.placement.download_files('alice', self.paths(3 * QUEUE_BATCH), 1, queued.extend),
+            name='folder',
         )
         await reached.wait()
         task.cancel()
@@ -274,11 +208,12 @@ class TestFolder:
             return await insert(transfer)
 
         monkeypatch.setattr(store, 'insert', noticing)
-        rig = Rig(tmp_path, clock, scope, store=store)  # type: ignore[arg-type]
+        rig = TransfersRig(tmp_path, clock, scope, store=store)  # type: ignore[arg-type]
         queued: list[TransferRecord] = []
         try:
             task = scope.spawn(
-                rig.transfers.placement.download_files('alice', self.paths(3 * QUEUE_BATCH), 1, queued.extend), name='folder'
+                rig.transfers.placement.download_files('alice', self.paths(3 * QUEUE_BATCH), 1, queued.extend),
+                name='folder',
             )
             await reached.wait()
             task.cancel()
@@ -293,7 +228,9 @@ class TestFolder:
             await rig.storage.close()  # type: ignore[attr-defined]
             await database.close()
 
-    async def test_the_client_stops_half_way(self, rig: Rig, scope: TaskScope, monkeypatch: pytest.MonkeyPatch):
+    async def test_the_client_stops_half_way(
+        self, rig: TransfersRig, scope: TaskScope, monkeypatch: pytest.MonkeyPatch
+    ):
         insert = rig.store.insert
         reached, release = asyncio.Event(), asyncio.Event()
 
@@ -324,11 +261,11 @@ class TestFolder:
         assert set(queued) == set(rig.transfers.service)
 
     @pytest.mark.parametrize('directory', ['../up', '/a\0b'])
-    async def test_a_directory_that_cannot_be_used(self, rig: Rig, directory: str):
+    async def test_a_directory_that_cannot_be_used(self, rig: TransfersRig, directory: str):
         with pytest.raises(UnsafeDownloadPathError):
             rig.transfers.placement.check_directory(directory)
 
-    async def test_without_a_download_directory(self, rig: Rig, tmp_path: Path):
+    async def test_without_a_download_directory(self, rig: TransfersRig, tmp_path: Path):
         rig.config = replace(rig.config, download=DownloadConfig())
         with pytest.raises(ValueError, match='download directory'):
             rig.transfers.placement.check_directory(None)
@@ -337,14 +274,14 @@ class TestFolder:
 
 
 class TestDownload:
-    async def test_a_download_is_queued_with_where_it_goes(self, rig: Rig):
+    async def test_a_download_is_queued_with_where_it_goes(self, rig: TransfersRig):
         record = await rig.transfers.placement.download('alice', REMOTE, directory='albums', filename='x.flac')
 
         assert record.state is S.QUEUED
         assert (record.data.directory_override, record.data.filename_override) == ('albums', 'x.flac')
         assert rig.transfers.service.snapshot(record).destination == rig.root / 'downloads' / 'albums' / 'x.flac'
 
-    async def test_the_destination_follows_the_settings_of_the_moment(self, rig: Rig, tmp_path: Path):
+    async def test_the_destination_follows_the_settings_of_the_moment(self, rig: TransfersRig, tmp_path: Path):
         record = await rig.transfers.placement.download('alice', REMOTE)
         assert rig.transfers.service.snapshot(record).destination == rig.target
 
@@ -352,25 +289,25 @@ class TestDownload:
 
         assert rig.transfers.service.snapshot(record).destination == tmp_path / 'other' / 'track.flac'
 
-    async def test_an_existing_download_is_returned_as_it_is(self, rig: Rig):
+    async def test_an_existing_download_is_returned_as_it_is(self, rig: TransfersRig):
         first = await rig.transfers.placement.download('alice', REMOTE)
         second = await rig.transfers.placement.download('alice', REMOTE, directory='elsewhere', paused=True)
 
         assert second is first
         assert (first.state, first.data.directory_override) == (S.QUEUED, None)
 
-    async def test_a_paused_download_starts_paused(self, rig: Rig):
+    async def test_a_paused_download_starts_paused(self, rig: TransfersRig):
         record = await rig.transfers.placement.download('alice', REMOTE, paused=True)
 
         assert record.state is S.PAUSED
 
-    async def test_a_directory_that_leaves_the_download_directory_is_refused(self, rig: Rig):
+    async def test_a_directory_that_leaves_the_download_directory_is_refused(self, rig: TransfersRig):
         with pytest.raises(UnsafeDownloadPathError):
             await rig.transfers.placement.download('alice', REMOTE, directory='../x')
 
         assert len(rig.transfers.service) == 0
 
-    async def test_without_a_download_directory_it_is_a_mistake(self, rig: Rig):
+    async def test_without_a_download_directory_it_is_a_mistake(self, rig: TransfersRig):
         rig.config = TransferConfig()
 
         with pytest.raises(ValueError, match='download directory'):
@@ -382,7 +319,7 @@ class TestDownload:
     async def test_a_storage_without_files_needs_no_directory(
         self, tmp_path: Path, clock: ManualClock, scope: TaskScope
     ):
-        rig = Rig(tmp_path, clock, scope, storage=MemoryDownloadStorage())
+        rig = TransfersRig(tmp_path, clock, scope, storage=MemoryDownloadStorage())
         rig.config = TransferConfig()
 
         record = await rig.transfers.placement.download('alice', REMOTE)
@@ -392,7 +329,7 @@ class TestDownload:
 
 
 class TestPlaceInQueue:
-    async def test_a_newer_position_is_not_overwritten_by_the_older_reply(self, rig: Rig):
+    async def test_a_newer_position_is_not_overwritten_by_the_older_reply(self, rig: TransfersRig):
         record = await rig.download(S.QUEUED, data=None)
         task = asyncio.ensure_future(rig.transfers.runtime.downloads.request_place_in_queue(record))
         await let_the_loop_run()
@@ -410,7 +347,7 @@ class TestPlaceInQueue:
 
 
 class TestPauseAndResume:
-    async def test_a_queued_download_is_paused_and_resumed(self, rig: Rig):
+    async def test_a_queued_download_is_paused_and_resumed(self, rig: TransfersRig):
         record = await rig.download(S.QUEUED, data=None)
 
         await rig.transfers.runtime.pause(record)
@@ -419,7 +356,7 @@ class TestPauseAndResume:
 
         assert record.state is S.QUEUED
 
-    async def test_a_pause_cancels_the_delay_of_a_retry_in_the_event_and_the_row(self, rig: Rig):
+    async def test_a_pause_cancels_the_delay_of_a_retry_in_the_event_and_the_row(self, rig: TransfersRig):
         record = await rig.download(S.QUEUED, data=None)
         rig.transfers.service.set_retry(record, RetryInfo(2, datetime(2030, 1, 1, tzinfo=timezone.utc)))
         rig.published.clear()
@@ -432,7 +369,7 @@ class TestPauseAndResume:
         assert event.snapshot.retry.next_attempt_at is None
         assert rig.store.rows[record.id].retry_next_at is None
 
-    async def test_pausing_twice_is_one_pause(self, rig: Rig):
+    async def test_pausing_twice_is_one_pause(self, rig: TransfersRig):
         record = await rig.download(S.QUEUED, data=None)
 
         await rig.transfers.runtime.pause(record)
@@ -440,14 +377,14 @@ class TestPauseAndResume:
 
         assert record.state is S.PAUSED
 
-    async def test_resuming_what_runs_does_nothing(self, rig: Rig):
+    async def test_resuming_what_runs_does_nothing(self, rig: TransfersRig):
         record = await rig.download(S.TRANSFERRING, data=None)
 
         await rig.transfers.runtime.downloads.resume(record)
 
         assert record.state is S.TRANSFERRING
 
-    async def test_a_failed_download_is_resumed(self, rig: Rig):
+    async def test_a_failed_download_is_resumed(self, rig: TransfersRig):
         record = await rig.download(S.QUEUED, data=None)
         from aioslsk._model.enums import TransferFailure
         from aioslsk._model.transfers import FailureInfo
@@ -460,7 +397,7 @@ class TestPauseAndResume:
         assert (record.state, record.data.failure) == (S.QUEUED, None)
 
     @pytest.mark.parametrize('state', [S.COMPLETE, S.ABORTED])
-    async def test_a_download_that_is_over_is_not_resumed(self, rig: Rig, state: TransferState):
+    async def test_a_download_that_is_over_is_not_resumed(self, rig: TransfersRig, state: TransferState):
         record = await rig.download(S.QUEUED, data=None)
         rig.transfers.runtime.workflow(record).move(record, S.ABORTED)
         if state is S.COMPLETE:
@@ -469,7 +406,7 @@ class TestPauseAndResume:
         with pytest.raises(InvalidTransition):
             await rig.transfers.runtime.downloads.resume(record)
 
-    async def test_a_download_that_is_over_is_not_paused(self, rig: Rig):
+    async def test_a_download_that_is_over_is_not_paused(self, rig: TransfersRig):
         record = await rig.download(S.QUEUED, data=None)
         rig.transfers.runtime.workflow(record).move(record, S.ABORTED)
 
@@ -478,7 +415,7 @@ class TestPauseAndResume:
 
 
 class TestAbortAndRemove:
-    async def test_abort_deletes_what_was_received(self, rig: Rig):
+    async def test_abort_deletes_what_was_received(self, rig: TransfersRig):
         record = await rig.download()
         partial = record.data.incomplete_path
         assert partial is not None and partial.exists()
@@ -488,7 +425,7 @@ class TestAbortAndRemove:
         assert record.state is S.ABORTED
         assert not partial.exists()
 
-    async def test_aborting_twice_is_one_abort(self, rig: Rig):
+    async def test_aborting_twice_is_one_abort(self, rig: TransfersRig):
         record = await rig.download()
 
         await rig.transfers.runtime.abort(record)
@@ -496,7 +433,7 @@ class TestAbortAndRemove:
 
         assert record.state is S.ABORTED
 
-    async def test_a_complete_download_cannot_be_aborted_and_keeps_its_file(self, rig: Rig):
+    async def test_a_complete_download_cannot_be_aborted_and_keeps_its_file(self, rig: TransfersRig):
         record = await rig.download()
         await rig.transfers.runtime.downloads.finalise(record)
 
@@ -505,7 +442,7 @@ class TestAbortAndRemove:
 
         assert rig.target.read_bytes() == DATA
 
-    async def test_remove_aborts_and_forgets(self, rig: Rig):
+    async def test_remove_aborts_and_forgets(self, rig: TransfersRig):
         record = await rig.download()
         partial = record.data.incomplete_path
         assert partial is not None
@@ -515,7 +452,7 @@ class TestAbortAndRemove:
         assert record.removed and not partial.exists()
         assert rig.transfers.service.get(record.id) is None
 
-    async def test_remove_keeps_a_completed_file(self, rig: Rig):
+    async def test_remove_keeps_a_completed_file(self, rig: TransfersRig):
         record = await rig.download()
         await rig.transfers.runtime.downloads.finalise(record)
 
@@ -526,7 +463,7 @@ class TestAbortAndRemove:
 
 
 class TestWait:
-    async def test_it_returns_when_the_transfer_is_over(self, rig: Rig):
+    async def test_it_returns_when_the_transfer_is_over(self, rig: TransfersRig):
         record = await rig.download()
         waiting = asyncio.ensure_future(rig.transfers.runtime.wait(record))
         await let_the_loop_run()
@@ -537,13 +474,13 @@ class TestWait:
 
         assert record.state is S.COMPLETE
 
-    async def test_it_returns_at_once_for_a_transfer_that_is_over(self, rig: Rig):
+    async def test_it_returns_at_once_for_a_transfer_that_is_over(self, rig: TransfersRig):
         record = await rig.download()
         await rig.transfers.runtime.downloads.finalise(record)
 
         await rig.transfers.runtime.wait(record)
 
-    async def test_a_removal_ends_it(self, rig: Rig):
+    async def test_a_removal_ends_it(self, rig: TransfersRig):
         record = await rig.download(S.QUEUED, data=None)
         waiting = asyncio.ensure_future(rig.transfers.runtime.wait(record))
         await let_the_loop_run()
@@ -553,7 +490,7 @@ class TestWait:
         with pytest.raises(StaleTransferError):
             await waiting
 
-    async def test_stopping_ends_it(self, rig: Rig):
+    async def test_stopping_ends_it(self, rig: TransfersRig):
         record = await rig.download(S.QUEUED, data=None)
         waiting = asyncio.ensure_future(rig.transfers.runtime.wait(record))
         await let_the_loop_run()
@@ -563,7 +500,7 @@ class TestWait:
         with pytest.raises(ClientStoppedError):
             await waiting
 
-    async def test_a_cancelled_wait_leaves_nothing_behind(self, rig: Rig):
+    async def test_a_cancelled_wait_leaves_nothing_behind(self, rig: TransfersRig):
         record = await rig.download(S.QUEUED, data=None)
         waiting = asyncio.ensure_future(rig.transfers.runtime.wait(record))
         await let_the_loop_run()
@@ -575,7 +512,7 @@ class TestWait:
 
 
 class TestStop:
-    async def test_what_runs_is_queued_again(self, rig: Rig):
+    async def test_what_runs_is_queued_again(self, rig: TransfersRig):
         running = await rig.download(S.TRANSFERRING)
         connecting = await rig.transfers.placement.download('bob', REMOTE)
         rig.transfers.runtime.workflow(connecting).move(connecting, S.CONNECTING)
@@ -586,7 +523,7 @@ class TestStop:
         assert (running.state, connecting.state, paused.state) == (S.QUEUED, S.QUEUED, S.PAUSED)
         assert running.data.partial_size == len(DATA)  # what was received is kept
 
-    async def test_nothing_is_asked_of_the_peers_for_them(self, rig: Rig):
+    async def test_nothing_is_asked_of_the_peers_for_them(self, rig: TransfersRig):
         record = await rig.download(S.TRANSFERRING)
         runtime = rig.transfers.runtime
         runtime.session_started(None)  # type: ignore[arg-type]
@@ -596,7 +533,7 @@ class TestStop:
         assert runtime.in_flight() == 0
         assert all(r.attempt is None for r in runtime.service)
 
-    async def test_operations_after_it_are_refused(self, rig: Rig):
+    async def test_operations_after_it_are_refused(self, rig: TransfersRig):
         record = await rig.download(S.QUEUED, data=None)
 
         await rig.transfers.stop()
@@ -612,12 +549,12 @@ class TestStop:
         with pytest.raises(ClientStoppedError):
             await rig.transfers.placement.download('alice', 'other')
 
-    async def test_no_try_starts_after_it(self, rig: Rig):
+    async def test_no_try_starts_after_it(self, rig: TransfersRig):
         await rig.transfers.stop()
 
         assert rig.transfers.runtime.attempts._closed
 
-    async def test_a_finalisation_that_is_under_way_is_waited_for(self, rig: Rig):
+    async def test_a_finalisation_that_is_under_way_is_waited_for(self, rig: TransfersRig):
         record = await rig.download()
         reached, release = asyncio.Event(), asyncio.Event()
 
@@ -642,7 +579,7 @@ class TestStop:
 
 
 class TestStart:
-    async def test_the_stored_transfers_are_settled_before_the_progress_starts(self, rig: Rig):
+    async def test_the_stored_transfers_are_settled_before_the_progress_starts(self, rig: TransfersRig):
         order: list[str] = []
         transfers = rig.transfers
 
@@ -665,7 +602,7 @@ class TestStart:
         assert order == ['load', 'recover', 'cleanup', 'progress']
 
     async def test_a_download_that_was_interrupted_before_the_commit_is_finished(
-        self, rig: Rig, tmp_path: Path, clock: ManualClock, scope: TaskScope
+        self, rig: TransfersRig, tmp_path: Path, clock: ManualClock, scope: TaskScope
     ):
         record = await rig.download()
         rig.ops.crash_at = 'before_commit'
@@ -675,7 +612,7 @@ class TestStart:
         assert record.state is not S.COMPLETE
 
         # The next run reads what the store has
-        again = Rig(tmp_path, clock, scope, store=rig.store)
+        again = TransfersRig(tmp_path, clock, scope, store=rig.store)
         await again.transfers.start()
 
         restarted = again.transfers.service.get(record.id)
@@ -700,7 +637,7 @@ class TestFinalisationRacesWithTheHandle:
     ):
         # A link does not need to say that it was made, and the partial file is on another device, so that
         # the copy has its phases too
-        rig = Rig(tmp_path, clock, scope, use_links=phase != 'MOVED')
+        rig = TransfersRig(tmp_path, clock, scope, use_links=phase != 'MOVED')
         try:
             await self.check(rig, phase, operation)
 
@@ -708,7 +645,7 @@ class TestFinalisationRacesWithTheHandle:
             await rig.transfers.stop()
             await rig.storage.close()  # type: ignore[attr-defined]
 
-    async def check(self, rig: Rig, phase: str, operation: str) -> None:
+    async def check(self, rig: TransfersRig, phase: str, operation: str) -> None:
         rig.ops.device = lambda path: 1 if '.incomplete' in str(path) else 2  # type: ignore[method-assign]
         record = await rig.download()
         reached, release = asyncio.Event(), asyncio.Event()
@@ -739,7 +676,7 @@ class TestFinalisationRacesWithTheHandle:
         assert sorted(path.name for path in rig.target.parent.iterdir()) == ['.incomplete', 'track.flac']
         assert list((rig.target.parent / '.incomplete').iterdir()) == []
 
-    async def test_a_pause_that_came_first_leaves_the_data_for_the_resume(self, rig: Rig):
+    async def test_a_pause_that_came_first_leaves_the_data_for_the_resume(self, rig: TransfersRig):
         record = await rig.download()
 
         await rig.transfers.runtime.pause(record)
@@ -755,7 +692,7 @@ class TestFinalisationRacesWithTheHandle:
 class Gate:
     """Holds the discard of the storage until it is let go"""
 
-    def __init__(self, rig: Rig, *, fail: OSError | None = None) -> None:
+    def __init__(self, rig: TransfersRig, *, fail: OSError | None = None) -> None:
         self.reached = asyncio.Event()
         self.release = asyncio.Event()
         self.calls = 0
@@ -780,7 +717,7 @@ class Gate:
 class TestOperationsOfTheApplication:
     """What the application asked for belongs to the client until it is done"""
 
-    async def test_stop_waits_for_an_abort_that_is_under_way(self, rig: Rig):
+    async def test_stop_waits_for_an_abort_that_is_under_way(self, rig: TransfersRig):
         record = await rig.download()
         gate = Gate(rig)
         aborting = asyncio.ensure_future(rig.transfers.runtime.abort(record))
@@ -797,7 +734,7 @@ class TestOperationsOfTheApplication:
         assert record.data.incomplete_path is None
         assert gate.closed_during == [False]
 
-    async def test_stop_waits_for_a_remove_that_is_under_way(self, rig: Rig):
+    async def test_stop_waits_for_a_remove_that_is_under_way(self, rig: TransfersRig):
         record = await rig.download()
         gate = Gate(rig)
         removing = asyncio.ensure_future(rig.transfers.runtime.remove(record))
@@ -812,7 +749,7 @@ class TestOperationsOfTheApplication:
 
         assert record.removed
 
-    async def test_stop_waits_for_an_operation_that_waits_for_the_lock(self, rig: Rig):
+    async def test_stop_waits_for_an_operation_that_waits_for_the_lock(self, rig: TransfersRig):
         record = await rig.download(S.QUEUED, data=None)
         async with rig.transfers.service.lock(record):
             pausing = asyncio.ensure_future(rig.transfers.runtime.pause(record))
@@ -826,7 +763,7 @@ class TestOperationsOfTheApplication:
 
         assert record.state is S.PAUSED
 
-    async def test_an_operation_that_comes_after_stop_is_refused_before_it_starts(self, rig: Rig):
+    async def test_an_operation_that_comes_after_stop_is_refused_before_it_starts(self, rig: TransfersRig):
         record = await rig.download(S.QUEUED, data=None)
         await rig.transfers.stop()
 
@@ -836,7 +773,7 @@ class TestOperationsOfTheApplication:
 
         assert record.state is S.QUEUED
 
-    async def test_a_scope_that_closes_under_an_operation_is_a_stop(self, rig: Rig, scope: TaskScope):
+    async def test_a_scope_that_closes_under_an_operation_is_a_stop(self, rig: TransfersRig, scope: TaskScope):
         record = await rig.download()
         gate = Gate(rig)
         aborting = asyncio.ensure_future(rig.transfers.runtime.abort(record))
@@ -847,7 +784,7 @@ class TestOperationsOfTheApplication:
         with pytest.raises(ClientStoppedError):
             await aborting
 
-    async def test_an_error_of_the_operation_is_the_error_of_the_caller(self, rig: Rig):
+    async def test_an_error_of_the_operation_is_the_error_of_the_caller(self, rig: TransfersRig):
         record = await rig.download()
         await rig.transfers.runtime.downloads.finalise(record)
 
@@ -856,7 +793,7 @@ class TestOperationsOfTheApplication:
 
 
 class TestAbortThatIsCutShort:
-    async def test_a_caller_that_is_cancelled_does_not_leave_the_data(self, rig: Rig):
+    async def test_a_caller_that_is_cancelled_does_not_leave_the_data(self, rig: TransfersRig):
         record = await rig.download()
         partial = record.data.incomplete_path
         gate = Gate(rig)
@@ -872,7 +809,7 @@ class TestAbortThatIsCutShort:
         assert partial is not None and not partial.exists()
         assert record.data.incomplete_path is None
 
-    async def test_a_discard_that_failed_is_done_by_the_next_abort(self, rig: Rig):
+    async def test_a_discard_that_failed_is_done_by_the_next_abort(self, rig: TransfersRig):
         record = await rig.download()
         partial = record.data.incomplete_path
         gate = Gate(rig, fail=OSError(5, 'disk'))
@@ -889,7 +826,7 @@ class TestAbortThatIsCutShort:
         assert not partial.exists()
         assert (record.data.incomplete_path, record.data.partial_size) == (None, None)
 
-    async def test_remove_does_not_forget_an_aborted_transfer_whose_data_is_there(self, rig: Rig):
+    async def test_remove_does_not_forget_an_aborted_transfer_whose_data_is_there(self, rig: TransfersRig):
         record = await rig.download()
         partial = record.data.incomplete_path
         gate = Gate(rig, fail=OSError(5, 'disk'))
@@ -903,7 +840,7 @@ class TestAbortThatIsCutShort:
         assert record.removed
         assert partial is not None and not partial.exists()
 
-    async def test_a_remove_that_fails_keeps_the_transfer(self, rig: Rig):
+    async def test_a_remove_that_fails_keeps_the_transfer(self, rig: TransfersRig):
         record = await rig.download()
         gate = Gate(rig, fail=OSError(5, 'disk'))
         gate.release.set()
@@ -915,7 +852,7 @@ class TestAbortThatIsCutShort:
         assert rig.transfers.service.get(record.id) is record
         assert record.data.incomplete_path is not None and record.data.incomplete_path.exists()
 
-    async def test_abort_and_remove_together_leave_nothing(self, rig: Rig):
+    async def test_abort_and_remove_together_leave_nothing(self, rig: TransfersRig):
         record = await rig.download()
         partial = record.data.incomplete_path
 
@@ -924,7 +861,7 @@ class TestAbortThatIsCutShort:
         assert record.removed
         assert partial is not None and not partial.exists()
 
-    async def test_aborting_again_finds_nothing_to_do(self, rig: Rig):
+    async def test_aborting_again_finds_nothing_to_do(self, rig: TransfersRig):
         record = await rig.download()
         await rig.transfers.runtime.abort(record)
         gate = Gate(rig)
@@ -937,7 +874,7 @@ class TestAbortThatIsCutShort:
     async def test_the_next_run_deletes_what_an_abort_left_in_another_folder(
         self, tmp_path: Path, clock: ManualClock, scope: TaskScope
     ):
-        rig = Rig(tmp_path, clock, scope)
+        rig = TransfersRig(tmp_path, clock, scope)
         other = tmp_path / 'elsewhere'
         rig.config = TransferConfig(
             download=DownloadConfig(directory=tmp_path / 'downloads', incomplete_directory=other, min_free_space=0)
@@ -951,7 +888,7 @@ class TestAbortThatIsCutShort:
             await rig.transfers.runtime.abort(record)
         rig.config = TransferConfig(download=DownloadConfig(directory=tmp_path / 'downloads', min_free_space=0))
 
-        again = Rig(tmp_path, clock, scope, store=rig.store)
+        again = TransfersRig(tmp_path, clock, scope, store=rig.store)
         again.config = rig.config
         await again.transfers.start()
 
@@ -967,8 +904,8 @@ class TestResumeAfterAFinalisationThatWasCutShort:
 
     async def make(
         self, tmp_path: Path, clock: ManualClock, scope: TaskScope, error_at: str
-    ) -> tuple[Rig, TransferRecord]:
-        rig = Rig(tmp_path, clock, scope, use_links=False)
+    ) -> tuple[TransfersRig, TransferRecord]:
+        rig = TransfersRig(tmp_path, clock, scope, use_links=False)
         record = await rig.download()
         rig.ops.fail(error_at, OSError(5, 'sync'))
         with pytest.raises(OSError, match='sync'):
@@ -1001,7 +938,7 @@ class TestResumeAfterAFinalisationThatWasCutShort:
     async def test_a_finalisation_that_stopped_before_the_move_is_finished_by_the_resume(
         self, tmp_path: Path, clock: ManualClock, scope: TaskScope
     ):
-        rig = Rig(tmp_path, clock, scope, use_links=False)
+        rig = TransfersRig(tmp_path, clock, scope, use_links=False)
         try:
             record = await rig.download()
             rig.ops.crash_at = 'after_intent'
@@ -1058,7 +995,7 @@ class TestResumeAfterAFinalisationThatWasCutShort:
     async def test_a_paused_transfer_with_work_left_waits_for_the_resume(
         self, tmp_path: Path, clock: ManualClock, scope: TaskScope
     ):
-        rig = Rig(tmp_path, clock, scope, use_links=False)
+        rig = TransfersRig(tmp_path, clock, scope, use_links=False)
         try:
             record = await rig.download()
             rig.ops.crash_at = 'after_intent'
@@ -1078,7 +1015,7 @@ class TestResumeAfterAFinalisationThatWasCutShort:
 
 
 class TestWaitSettles:
-    async def test_a_failure_that_is_resumed_at_once_still_settles_the_waiter(self, rig: Rig):
+    async def test_a_failure_that_is_resumed_at_once_still_settles_the_waiter(self, rig: TransfersRig):
         record = await rig.download(S.QUEUED, data=None)
         service = rig.transfers.service
         waiting = asyncio.ensure_future(rig.transfers.runtime.wait(record))
@@ -1094,7 +1031,7 @@ class TestWaitSettles:
         assert snapshot.failure is not None and snapshot.failure.remote_reason == 'no'
         assert record.state is S.QUEUED
 
-    async def test_the_waiters_get_the_same_snapshot(self, rig: Rig):
+    async def test_the_waiters_get_the_same_snapshot(self, rig: TransfersRig):
         record = await rig.download(S.QUEUED, data=None)
         waiting = [asyncio.ensure_future(rig.transfers.runtime.wait(record)) for _ in range(3)]
         await let_the_loop_run()
@@ -1105,7 +1042,7 @@ class TestWaitSettles:
         assert results[0] is results[1] is results[2]
         assert results[0].state is S.ABORTED
 
-    async def test_one_waiter_that_is_cancelled_does_not_touch_the_others(self, rig: Rig):
+    async def test_one_waiter_that_is_cancelled_does_not_touch_the_others(self, rig: TransfersRig):
         record = await rig.download(S.QUEUED, data=None)
         first = asyncio.ensure_future(rig.transfers.runtime.wait(record))
         second = asyncio.ensure_future(rig.transfers.runtime.wait(record))
@@ -1118,7 +1055,7 @@ class TestWaitSettles:
         assert (await second).state is S.ABORTED
         assert rig.transfers.runtime._waiting == {}
 
-    async def test_a_removal_beats_the_abort_on_its_way(self, rig: Rig):
+    async def test_a_removal_beats_the_abort_on_its_way(self, rig: TransfersRig):
         record = await rig.download()
         gate = Gate(rig)
         waiting = asyncio.ensure_future(rig.transfers.runtime.wait(record))
@@ -1134,7 +1071,7 @@ class TestWaitSettles:
         with pytest.raises(StaleTransferError):
             await waiting
 
-    async def test_a_wait_that_starts_during_a_removal_waits_for_it(self, rig: Rig):
+    async def test_a_wait_that_starts_during_a_removal_waits_for_it(self, rig: TransfersRig):
         record = await rig.download()
         gate = Gate(rig)
         removing = asyncio.ensure_future(rig.transfers.runtime.remove(record))
@@ -1151,7 +1088,7 @@ class TestWaitSettles:
         with pytest.raises(StaleTransferError):
             await waiting
 
-    async def test_waiters_of_a_removal_that_fails_get_the_transfer_as_it_is(self, rig: Rig):
+    async def test_waiters_of_a_removal_that_fails_get_the_transfer_as_it_is(self, rig: TransfersRig):
         record = await rig.download()
         gate = Gate(rig, fail=OSError(5, 'disk'))
         before = asyncio.ensure_future(rig.transfers.runtime.wait(record))
@@ -1170,7 +1107,7 @@ class TestWaitSettles:
         assert (await after).state is S.ABORTED
         assert not record.removed
 
-    async def test_removals_at_the_same_time_leave_nothing_behind(self, rig: Rig):
+    async def test_removals_at_the_same_time_leave_nothing_behind(self, rig: TransfersRig):
         record = await rig.download()
         gate = Gate(rig)
         removals = [asyncio.ensure_future(rig.transfers.runtime.remove(record)) for _ in range(2)]
@@ -1186,7 +1123,7 @@ class TestWaitSettles:
         assert not rig.transfers.runtime._removing
         assert rig.transfers.runtime._waiting == {}
 
-    async def test_a_terminal_state_that_came_first_beats_a_stop(self, rig: Rig):
+    async def test_a_terminal_state_that_came_first_beats_a_stop(self, rig: TransfersRig):
         record = await rig.download(S.QUEUED, data=None)
         waiting = asyncio.ensure_future(rig.transfers.runtime.wait(record))
         await let_the_loop_run()
@@ -1201,7 +1138,7 @@ class TestAbsoluteDestinationWithoutADownloadDirectory:
     async def test_the_file_is_received_next_to_where_it_goes_and_put_there(
         self, tmp_path: Path, clock: ManualClock, scope: TaskScope
     ):
-        rig = Rig(tmp_path, clock, scope)
+        rig = TransfersRig(tmp_path, clock, scope)
         rig.config = TransferConfig()
         destination = tmp_path / 'music'
         try:
@@ -1233,7 +1170,7 @@ class TestAbsoluteDestinationWithoutADownloadDirectory:
     async def test_an_explicit_incomplete_directory_is_used_first(
         self, tmp_path: Path, clock: ManualClock, scope: TaskScope
     ):
-        rig = Rig(tmp_path, clock, scope)
+        rig = TransfersRig(tmp_path, clock, scope)
         rig.config = TransferConfig(
             download=DownloadConfig(incomplete_directory=tmp_path / 'partial', min_free_space=0)
         )
@@ -1252,7 +1189,7 @@ class TestAbsoluteDestinationWithoutADownloadDirectory:
     async def test_a_relative_directory_still_needs_the_download_directory(
         self, tmp_path: Path, clock: ManualClock, scope: TaskScope
     ):
-        rig = Rig(tmp_path, clock, scope)
+        rig = TransfersRig(tmp_path, clock, scope)
         rig.config = TransferConfig()
         try:
             with pytest.raises(ValueError, match='download directory'):
@@ -1264,7 +1201,7 @@ class TestAbsoluteDestinationWithoutADownloadDirectory:
     async def test_what_an_abort_leaves_there_is_found_by_the_next_start(
         self, tmp_path: Path, clock: ManualClock, scope: TaskScope
     ):
-        rig = Rig(tmp_path, clock, scope)
+        rig = TransfersRig(tmp_path, clock, scope)
         rig.config = TransferConfig()
         destination = tmp_path / 'music'
         record = await rig.transfers.placement.download('alice', REMOTE, directory=destination)
@@ -1278,7 +1215,7 @@ class TestAbsoluteDestinationWithoutADownloadDirectory:
         partial = writer.incomplete_path
         assert partial is not None and partial.exists()
 
-        again = Rig(tmp_path, clock, scope, store=rig.store)
+        again = TransfersRig(tmp_path, clock, scope, store=rig.store)
         again.config = rig.config
         await again.transfers.start()
 
@@ -1294,7 +1231,7 @@ def failure(reason: TransferFailure = TransferFailure.LOCAL_IO_ERROR) -> Failure
 
 
 class TestRestart:
-    async def test_a_complete_download_starts_over_and_keeps_its_file(self, rig: Rig):
+    async def test_a_complete_download_starts_over_and_keeps_its_file(self, rig: TransfersRig):
         record = await rig.download()
         await rig.transfers.runtime.downloads.finalise(record)
 
@@ -1304,7 +1241,7 @@ class TestRestart:
         assert (record.data.size, record.data.local_path, record.activity.bytes_transferred) == (None, None, 0)
         assert rig.target.read_bytes() == DATA
 
-    async def test_a_failed_download_loses_what_it_received(self, rig: Rig):
+    async def test_a_failed_download_loses_what_it_received(self, rig: TransfersRig):
         record = await rig.download()
         partial = record.data.incomplete_path
         assert partial is not None and partial.exists()
@@ -1318,7 +1255,7 @@ class TestRestart:
         row = rig.store.rows[record.id]
         assert (row.state, row.partial_size, row.incomplete_path, row.failure) == (S.QUEUED, None, None, None)
 
-    async def test_an_aborted_download_starts_over(self, rig: Rig):
+    async def test_an_aborted_download_starts_over(self, rig: TransfersRig):
         record = await rig.download()
         await rig.transfers.runtime.abort(record)
 
@@ -1326,7 +1263,7 @@ class TestRestart:
 
         assert record.state is S.QUEUED
 
-    async def test_the_destination_that_was_chosen_stays(self, rig: Rig):
+    async def test_the_destination_that_was_chosen_stays(self, rig: TransfersRig):
         record = await rig.transfers.placement.download('alice', REMOTE, directory='albums', filename='x.flac')
         await rig.transfers.runtime.abort(record)
 
@@ -1335,7 +1272,7 @@ class TestRestart:
         assert (record.data.directory_override, record.data.filename_override) == ('albums', 'x.flac')
 
     @pytest.mark.parametrize('state', [S.QUEUED, S.CONNECTING, S.TRANSFERRING, S.PAUSED])
-    async def test_what_is_not_over_is_refused(self, rig: Rig, state: TransferState):
+    async def test_what_is_not_over_is_refused(self, rig: TransfersRig, state: TransferState):
         record = await rig.download(S.QUEUED if state is S.PAUSED else state)
         if state is S.PAUSED:
             await rig.transfers.runtime.pause(record)
@@ -1347,7 +1284,7 @@ class TestRestart:
         assert record.state is state
         assert partial is not None and partial.exists()
 
-    async def test_data_that_cannot_be_deleted_leaves_the_download_as_it_is(self, rig: Rig):
+    async def test_data_that_cannot_be_deleted_leaves_the_download_as_it_is(self, rig: TransfersRig):
         record = await rig.download()
         rig.transfers.runtime.workflow(record).move(record, S.FAILED, failure())
         rig.ops.fail('unlink', PermissionError(13, 'denied'))
@@ -1361,7 +1298,7 @@ class TestRestart:
 
         assert record.state is S.QUEUED
 
-    async def test_a_restart_and_a_remove_together(self, rig: Rig):
+    async def test_a_restart_and_a_remove_together(self, rig: TransfersRig):
         record = await rig.download()
         await rig.transfers.runtime.abort(record)
 
@@ -1380,7 +1317,7 @@ class TestResumeAfterTheMove:
 
     @pytest.mark.parametrize('across', [False, True])
     async def test_nothing_is_left_behind(self, tmp_path: Path, clock: ManualClock, scope: TaskScope, across: bool):
-        rig = Rig(tmp_path, clock, scope, use_links=False)
+        rig = TransfersRig(tmp_path, clock, scope, use_links=False)
         if across:
             rig.ops.device = lambda path: 1 if '.incomplete' in str(path) else 2  # type: ignore[method-assign]
 
@@ -1403,7 +1340,7 @@ class TestResumeAfterTheMove:
             await rig.storage.close()  # type: ignore[attr-defined]
 
     async def test_a_clean_up_that_fails_does_not_stop_it(self, tmp_path: Path, clock: ManualClock, scope: TaskScope):
-        rig = Rig(tmp_path, clock, scope, use_links=False)
+        rig = TransfersRig(tmp_path, clock, scope, use_links=False)
         try:
             record = await rig.download()
             rig.ops.fail('fsync_dir', OSError(errno.EIO, 'sync'))
@@ -1424,7 +1361,7 @@ class TestResumeAfterTheMove:
 
 class TestSetDestination:
     @pytest.mark.parametrize('state', [S.QUEUED, S.CONNECTING, S.TRANSFERRING])
-    async def test_the_file_goes_to_the_new_place(self, rig: Rig, state: TransferState):
+    async def test_the_file_goes_to_the_new_place(self, rig: TransfersRig, state: TransferState):
         record = await rig.download(state)
 
         await rig.transfers.placement.set_destination(record, directory='albums', filename='x.flac')
@@ -1434,7 +1371,7 @@ class TestSetDestination:
         assert record.data.local_path == expected
         assert expected.read_bytes() == DATA
 
-    async def test_it_is_stored_and_what_is_left_out_stays(self, rig: Rig):
+    async def test_it_is_stored_and_what_is_left_out_stays(self, rig: TransfersRig):
         record = await rig.transfers.placement.download('alice', REMOTE, directory='albums', filename='x.flac')
 
         await rig.transfers.placement.set_destination(record, directory='other')
@@ -1445,7 +1382,7 @@ class TestSetDestination:
         row = rig.store.rows[record.id]
         assert (row.directory_override, row.filename_override) == ('other', 'y.flac')
 
-    async def test_a_complete_download_is_refused(self, rig: Rig):
+    async def test_a_complete_download_is_refused(self, rig: TransfersRig):
         record = await rig.download()
         await rig.transfers.runtime.downloads.finalise(record)
 
@@ -1454,7 +1391,7 @@ class TestSetDestination:
 
         assert record.data.directory_override is None
 
-    async def test_a_directory_that_leaves_the_download_directory_is_refused(self, rig: Rig):
+    async def test_a_directory_that_leaves_the_download_directory_is_refused(self, rig: TransfersRig):
         record = await rig.download(S.QUEUED, data=None)
 
         with pytest.raises(UnsafeDownloadPathError):
@@ -1462,7 +1399,7 @@ class TestSetDestination:
 
         assert record.data.directory_override is None
 
-    async def test_a_relative_directory_needs_a_download_directory(self, rig: Rig):
+    async def test_a_relative_directory_needs_a_download_directory(self, rig: TransfersRig):
         record = await rig.download(S.QUEUED, data=None)
         rig.config = TransferConfig()
 
@@ -1477,7 +1414,7 @@ class TestSetDestination:
         self, tmp_path: Path, clock: ManualClock, scope: TaskScope, use_links: bool
     ):
         """What it is for: the file did not fit where it had to go"""
-        rig = Rig(tmp_path, clock, scope, use_links=use_links)
+        rig = TransfersRig(tmp_path, clock, scope, use_links=use_links)
         try:
             record = await rig.download()
             rig.ops.fail('link' if use_links else 'replace', OSError(5, 'no'))
@@ -1502,7 +1439,7 @@ class TestSetDestination:
     async def test_a_file_that_got_there_after_all_completes_the_download(
         self, tmp_path: Path, clock: ManualClock, scope: TaskScope, use_links: bool, across: bool
     ):
-        rig = Rig(tmp_path, clock, scope, use_links=use_links)
+        rig = TransfersRig(tmp_path, clock, scope, use_links=use_links)
         if across:
             rig.ops.device = lambda path: 1 if '.incomplete' in str(path) else 2  # type: ignore[method-assign]
         try:
@@ -1524,7 +1461,7 @@ class TestSetDestination:
             await rig.transfers.stop()
             await rig.storage.close()  # type: ignore[attr-defined]
 
-    async def failed(self, rig: Rig, operation: str) -> TransferRecord:
+    async def failed(self, rig: TransfersRig, operation: str) -> TransferRecord:
         """A download whose finalisation failed at one operation of the disk"""
         record = await rig.download()
         rig.ops.fail(operation, OSError(5, 'the disk'))
@@ -1533,7 +1470,7 @@ class TestSetDestination:
         rig.transfers.runtime.workflow(record).move(record, S.FAILED, failure())
         return record
 
-    async def test_the_only_copy_of_the_data_is_not_removed(self, rig: Rig):
+    async def test_the_only_copy_of_the_data_is_not_removed(self, rig: TransfersRig):
         rig.ops.device = lambda path: 1 if '.incomplete' in str(path) else 2  # type: ignore[method-assign]
         record = await self.failed(rig, 'link')
         assert record.data.incomplete_path is not None
@@ -1547,7 +1484,7 @@ class TestSetDestination:
         assert (record.state, record.data.local_path) == (S.COMPLETE, rig.target)
         assert rig.target.read_bytes() == DATA
 
-    async def test_the_place_that_it_has_already_leaves_a_finalisation_alone(self, rig: Rig):
+    async def test_the_place_that_it_has_already_leaves_a_finalisation_alone(self, rig: TransfersRig):
         record = await self.failed(rig, 'fsync_dir')
 
         await rig.transfers.placement.set_destination(record)
@@ -1557,7 +1494,7 @@ class TestSetDestination:
         assert (record.state, record.data.local_path) == (S.COMPLETE, rig.target)
 
     @pytest.mark.parametrize('operation', ['abort', 'restart', 'remove'])
-    async def test_a_file_that_nobody_was_told_of_goes_with_the_rest(self, rig: Rig, operation: str):
+    async def test_a_file_that_nobody_was_told_of_goes_with_the_rest(self, rig: TransfersRig, operation: str):
         record = await self.failed(rig, 'fsync_dir')
         assert rig.target.exists()
 
@@ -1567,7 +1504,7 @@ class TestSetDestination:
 
         assert not rig.target.exists()
 
-    async def test_a_name_that_somebody_else_took_meanwhile_stays_theirs(self, rig: Rig):
+    async def test_a_name_that_somebody_else_took_meanwhile_stays_theirs(self, rig: TransfersRig):
         record = await self.failed(rig, 'fsync_dir')
         rig.target.unlink()
         rig.target.write_bytes(DATA)

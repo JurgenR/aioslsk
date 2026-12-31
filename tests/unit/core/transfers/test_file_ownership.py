@@ -13,8 +13,7 @@ import pytest
 
 from aioslsk._core.transfers.record import TransferRecord
 from aioslsk._model.enums import TransferState
-from tests.unit.core.transfers.test_disk_faults import VARIANTS
-from tests.unit.core.transfers.test_lifecycle_machine import CONTENT, DownloadMachine
+from tests.unit.core.transfers.download_machine import CONTENT, VARIANTS, DownloadMachine
 
 S = TransferState
 FIRST = '@@a\\one\\track.flac'

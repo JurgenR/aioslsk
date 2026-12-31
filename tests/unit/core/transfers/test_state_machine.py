@@ -21,8 +21,7 @@ from aioslsk._model.transfers import FailureInfo
 from aioslsk._store.transfer_store import MAX_INTEGER
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.tasks import TaskScope
-from tests.unit.core.transfers.helpers import FakeUsers, MemoryStore
-from tests.unit.core.transfers.test_record import ALLOWED
+from tests.unit.core.transfers.helpers import ALLOWED, FakeUsers, MemoryStore
 
 S = TransferState
 USERS = ('alice', 'bob')
