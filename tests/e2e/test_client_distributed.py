@@ -106,6 +106,21 @@ class TestDistributed:
         expected = [SearchRequestReceived('searcher', 'bogus', 0)]
         assert received == {'alice': expected, 'bob': expected, 'carol': expected}
 
+    async def test_a_search_is_not_changed_on_the_way(self, world: World, mock_server):
+        """The username and query are not UTF-8"""
+        server, _ = mock_server
+        clients = await start(world, server, 'alice', 'bob', 'carol')
+        _, bob, carol = clients
+        await join(server, bob, 'bob', 'alice', Position('alice', 1))
+        await join(server, carol, 'carol', 'bob', Position('alice', 2))
+        search = bytes.fromhex('0331000000040000007573e9720100000001000000e9')
+        parents = [network(client)._parent for client in (bob, carol)]
+
+        await server.find_peer_by_name('alice').send_message(m.EmbeddedDistributedMessage.Response(search))
+
+        expected = len(search).to_bytes(4, 'little') + search
+        await eventually(lambda: [parent.frame for parent in parents] == [expected, expected])
+
     async def test_the_default_way_to_connect(self, world: World, mock_server, monkeypatch: pytest.MonkeyPatch):
         """A request to connect that is late does not cost the connection"""
         server, _ = mock_server

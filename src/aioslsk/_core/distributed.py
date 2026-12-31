@@ -31,6 +31,7 @@ from .._util.clock import Clock, TimerHandle
 from .._util.log import FieldLogger
 from .._util.tasks import ScopeClosedError, TaskScope
 from ..protocol import messages as m
+from ..protocol.errors import ProtocolError
 from ..protocol.primitives import MessageDataclass
 from .ask import ServerSender, send_if_connected
 from .search.responder import IncomingSearch, SearchSource
@@ -64,8 +65,9 @@ has two until it closes the one that it does not use, and only the child knows
 which one that is
 """
 SEARCH_CODE: int = 0x03
-"""The only message that is packed in one of the server"""
-SEARCH_UNKNOWN: int = 0x31
+"""The only message that is known to be embedded in one of the server"""
+CODE_OFFSET: int = 4
+"""Where the code of a message is, after the length"""
 
 
 class _Role(enum.Enum):
@@ -87,6 +89,8 @@ class _Peer:
     depth: int | None = None
     """How deep it goes below a child, ``None`` when it did not say"""
     timer: TimerHandle | None = None
+    frame: bytes = b''
+    """The message that is being handled, as it was received"""
 
 
 class DistributedConnector(Protocol):
@@ -208,7 +212,7 @@ class Distributed:
         router.register(m.DistributedAliveInterval.Response, self._on_alive_interval, owner=owner)
         router.register(m.PotentialParents.Response, self._on_potential_parents, owner=owner)
         router.register(m.ResetDistributed.Response, self._on_reset, owner=owner)
-        router.register(m.ServerSearchRequest.Response, self._on_server_search, owner=owner)
+        router.register(m.EmbeddedDistributedMessage.Response, self._on_embedded_message, owner=owner)
         router.register(m.DistributedBranchLevel.Request, self._on_branch_level, owner=owner)
         router.register(m.DistributedBranchRoot.Request, self._on_branch_root, owner=owner)
         router.register(m.DistributedChildDepth.Request, self._on_child_depth, owner=owner)
@@ -581,55 +585,82 @@ class Distributed:
 
     # The searches
 
-    def _on_server_search(self, message: m.ServerSearchRequest.Response, connection: MessageConnection) -> None:
-        self._unpack(message.distributed_code, message.username, message.ticket, message.query, SearchSource.SERVER)
-
-    def _on_packed_search(
-        self, message: m.DistributedServerSearchRequest.Request, connection: MessageConnection
+    def _on_embedded_message(
+        self, message: m.EmbeddedDistributedMessage.Response, connection: MessageConnection
     ) -> None:
-        if self._is_parent(connection):
-            self._unpack(
-                message.distributed_code, message.username, message.ticket, message.query, SearchSource.DISTRIBUTED
-            )
+        """The children get everything, also what we do not know"""
+        if not message.distrib_message:
+            logger.debug("ignored embedded message without contents")
+            return
 
-    def _on_search(self, message: m.DistributedSearchRequest.Request, connection: MessageConnection) -> None:
-        if self._is_parent(connection):
-            self._pass_on(message, SearchSource.DISTRIBUTED)
+        frame = message.to_distributed_message()
+        self._pass_on(frame)
 
-    def _is_parent(self, connection: MessageConnection) -> bool:
-        return self._parent is not None and self._parent.connection is connection
-
-    def _unpack(self, code: int, username: str, ticket: int, query: str, source: SearchSource) -> None:
+        code = frame[CODE_OFFSET]
         if code != SEARCH_CODE:
             logger.debug("ignored embedded message with unsupported code %d", code)
             return
 
-        self._pass_on(m.DistributedSearchRequest.Request(SEARCH_UNKNOWN, username, ticket, query), source)
+        try:
+            search = m.DistributedSearchRequest.Request.deserialize(0, frame)
 
-    def _pass_on(self, message: m.DistributedSearchRequest.Request, source: SearchSource) -> None:
-        # The children first, what we do ourselves does not hold them up
-        if self._children:
-            size = len(message.serialize())
-            if size <= MAX_SEARCH_SIZE:
-                self._send_to_children(message)
+        except ProtocolError as exc:
+            logger.debug("failed to decode embedded search : %s", exc)
+            return
 
-            else:
-                logger.debug(
-                    "search from %s not forwarded : message too large (%d bytes)",
-                    message.username,
-                    size,
-                    extra={'username': message.username},
-                )
+        self._answer(search, SearchSource.SERVER)
 
+    def _on_packed_search(
+        self, message: m.DistributedServerSearchRequest.Request, connection: MessageConnection
+    ) -> None:
+        """Older clients pass on the whole message of the server"""
+        parent = self._parent
+        if parent is None or parent.connection is not connection:
+            return
+
+        if message.distributed_code != SEARCH_CODE:
+            logger.debug("ignored embedded message with unsupported code %d", message.distributed_code)
+            return
+
+        # Same contents as the message of the server
+        embedded = m.EmbeddedDistributedMessage.Response.deserialize(0, parent.frame)
+        self._pass_on(embedded.to_distributed_message())
+        self._answer(message, SearchSource.DISTRIBUTED)
+
+    def _on_search(self, message: m.DistributedSearchRequest.Request, connection: MessageConnection) -> None:
+        parent = self._parent
+        if parent is not None and parent.connection is connection:
+            self._pass_on(parent.frame)
+            self._answer(message, SearchSource.DISTRIBUTED)
+
+    def _pass_on(self, frame: bytes) -> None:
+        """Give a message to the children as it was received. The text in it is
+        not always UTF-8, so it can be different after decoding and encoding it
+        """
+        if not self._children:
+            return
+
+        if len(frame) > MAX_SEARCH_SIZE:
+            logger.debug("distributed message not forwarded : too large (%d bytes)", len(frame))
+            return
+
+        self._send_to_children(frame)
+
+    def _answer(
+        self,
+        message: m.DistributedSearchRequest.Request | m.DistributedServerSearchRequest.Request,
+        source: SearchSource,
+    ) -> None:
+        # After the children, what we do ourselves does not hold them up
         self._responder.handle(IncomingSearch(message.username, message.ticket, message.query, source))
 
     # The connections
 
-    def _send_to_children(self, *messages: MessageDataclass) -> None:
+    def _send_to_children(self, *messages: MessageDataclass | bytes) -> None:
         for peer in list(self._children.values()):
             self._send(peer, *messages)
 
-    def _send(self, peer: _Peer, *messages: MessageDataclass) -> None:
+    def _send(self, peer: _Peer, *messages: MessageDataclass | bytes) -> None:
         """Send without waiting. Who does not read is dropped, and finds
         another parent
         """
@@ -651,7 +682,8 @@ class Distributed:
     async def _read(self, peer: _Peer) -> None:
         connection = peer.connection
         try:
-            async for message in connection.messages():
+            async for message, frame in connection.frames():
+                peer.frame = frame
                 await self._router.dispatch(message, connection)
 
         except ConnectionLost as exc:

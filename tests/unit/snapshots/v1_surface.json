@@ -571,7 +571,8 @@
   ],
   "events.MessageReceivedEvent": [
    "connection",
-   "message"
+   "message",
+   "raw_message"
   ],
   "events.PeerInitializedEvent": [
    "connection",

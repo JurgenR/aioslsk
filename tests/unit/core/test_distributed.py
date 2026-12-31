@@ -21,8 +21,8 @@ from aioslsk._transport.types import CloseReason, Endpoint, PeerKind
 from aioslsk._util.clock import ManualClock
 from aioslsk._util.tasks import TaskScope
 from aioslsk.protocol import messages as m
-from aioslsk.protocol.codec import Channel
-from aioslsk.protocol.primitives import PotentialParent
+from aioslsk.protocol.codec import Channel, decode_distributed
+from aioslsk.protocol.primitives import MessageDataclass, PotentialParent
 from tests.unit.core.users.helpers import INFO
 from tests.unit.core.wire import Wire
 from tests.unit.transport.helpers import socket_pair
@@ -38,6 +38,14 @@ FAST = 100 * 1024 * 5
 """The speed for 100 children, with the default ratio"""
 
 
+def embedded(message: MessageDataclass) -> m.EmbeddedDistributedMessage.Response:
+    return m.EmbeddedDistributedMessage.Response(message.serialize()[4:])
+
+
+def framed(contents: bytes) -> bytes:
+    return len(contents).to_bytes(4, 'little') + contents
+
+
 class Peer(MessageConnection):
     """A connection to a user: gives what the test says, records what is sent"""
 
@@ -49,12 +57,13 @@ class Peer(MessageConnection):
         self.closed = asyncio.get_running_loop().create_future()
         self.incoming: asyncio.Queue[object] = asyncio.Queue()
         self.sent: list[object] = []
+        self.frames_sent: list[bytes] = []
         self.overloaded = False
 
     def __repr__(self) -> str:
         return f'<Peer {self.username}>'
 
-    async def messages(self):
+    async def frames(self):
         while True:
             message = await self.incoming.get()
             if message is None:
@@ -63,7 +72,11 @@ class Peer(MessageConnection):
             if isinstance(message, Exception):
                 raise message
 
-            yield message
+            if isinstance(message, bytes):
+                yield decode_distributed(message), message
+
+            else:
+                yield message, message.serialize()
 
     def send_nowait(self, *messages) -> None:
         if self.closed.done():
@@ -72,7 +85,9 @@ class Peer(MessageConnection):
         if self.overloaded:
             raise ConnectionOverloaded(1, 1)
 
-        self.sent.extend(messages)
+        # What is passed on is serialized already
+        self.sent.extend(decode_distributed(item) if isinstance(item, bytes) else item for item in messages)
+        self.frames_sent.extend(item for item in messages if isinstance(item, bytes))
 
     def abort(self, reason: CloseReason = CloseReason.REQUESTED) -> None:
         if not self.closed.done():
@@ -361,7 +376,7 @@ class TestChildren:
         assert h.distributed.children == ('child',)
         assert not both[0].closed.done()
         both[0].take()
-        await h.wire.receive(m.ServerSearchRequest.Response(3, 0x31, 'searcher', 7, 'some song'))
+        await h.wire.receive(embedded(SEARCH))
         assert both[0].sent == [SEARCH]
 
     async def test_the_connections_of_a_child_are_limited(self, h: Harness):
@@ -635,15 +650,15 @@ class TestSearches:
         child.take()
         monkeypatch.setattr(child, 'send_nowait', h.log.append)
 
-        await h.wire.receive(m.ServerSearchRequest.Response(3, 0x31, 'searcher', 7, 'some song'))
+        await h.wire.receive(embedded(SEARCH))
 
-        assert h.log == [SEARCH, IncomingSearch('searcher', 7, 'some song', SearchSource.SERVER)]
+        assert h.log == [SEARCH.serialize(), IncomingSearch('searcher', 7, 'some song', SearchSource.SERVER)]
 
     async def test_our_own_search_is_passed_on(self, h: Harness):
         child = await h.child()
         child.take()
 
-        await h.wire.receive(m.ServerSearchRequest.Response(3, 0x31, ME, 7, 'some song'))
+        await h.wire.receive(embedded(m.DistributedSearchRequest.Request(0x31, ME, 7, 'some song')))
 
         assert child.sent == [m.DistributedSearchRequest.Request(0x31, ME, 7, 'some song')]
 
@@ -661,11 +676,67 @@ class TestSearches:
         assert [child.sent for child in children] == [[SEARCH], [SEARCH]]
         assert h.log == [IncomingSearch('searcher', 7, 'some song', SearchSource.DISTRIBUTED)]
 
-    async def test_something_else_that_is_packed_is_ignored(self, h: Harness):
+    @pytest.mark.parametrize(
+        'contents',
+        [
+            SEARCH.serialize()[4:],
+            pytest.param(bytes.fromhex('0331000000040000007573e9720100000001000000e9'), id='not UTF-8'),
+            pytest.param(SEARCH.serialize()[4:] + b'\xff\xff', id='more than expected'),
+        ],
+    )
+    @pytest.mark.parametrize('source', ['server', 'parent', 'older parent'])
+    async def test_a_search_is_passed_on_as_it_was_received(self, h: Harness, contents: bytes, source: str):
+        parent = await h.parent()
+        child = await h.child()
+
+        if source == 'server':
+            await h.wire.receive(m.EmbeddedDistributedMessage.Response(contents))
+
+        elif source == 'parent':
+            await h.say(parent, framed(contents))
+
+        else:
+            await h.say(parent, framed(b'\x5d\0\0\0' + contents))
+
+        assert child.frames_sent == [framed(contents)]
+        assert len(h.log) == 1
+
+    @pytest.mark.parametrize(
+        'contents',
+        [
+            pytest.param(b'\xfe\x01\x02', id='unknown'),
+            pytest.param(b'\x03\x31', id='incomplete'),
+            pytest.param(LEVEL(3).serialize()[4:], id='not a search'),
+        ],
+    )
+    async def test_something_else_of_the_server_is_only_passed_on(
+        self, h: Harness, contents: bytes, monkeypatch: pytest.MonkeyPatch
+    ):
+        """It is for the children, not for us"""
+        child = await h.child()
+        sent: list[object] = []
+        monkeypatch.setattr(child, 'send_nowait', sent.append)
+
+        await h.wire.receive(m.EmbeddedDistributedMessage.Response(contents))
+
+        assert sent == [framed(contents)]
+        assert h.log == []
+        assert h.distributed.position == Position(ME, 0)
+
+    async def test_an_embedded_message_without_contents_is_ignored(self, h: Harness):
         child = await h.child()
         child.take()
 
-        await h.wire.receive(m.ServerSearchRequest.Response(4, 0x31, 'searcher', 7, 'some song'))
+        await h.wire.receive(m.EmbeddedDistributedMessage.Response(b''))
+
+        assert child.sent == []
+        assert h.log == []
+
+    async def test_something_else_of_an_older_parent_is_ignored(self, h: Harness):
+        parent, child = await h.parent(), await h.child()
+        child.take()
+
+        await h.say(parent, m.DistributedServerSearchRequest.Request(4, 0x31, 'searcher', 7, 'some song'))
 
         assert child.sent == []
         assert h.log == []
@@ -688,7 +759,7 @@ class TestSearches:
         child.take()
 
         # Two bytes per character
-        await h.wire.receive(m.ServerSearchRequest.Response(3, 0x31, 'searcher', 7, '\xe9' * (size // 2)))
+        await h.wire.receive(embedded(m.DistributedSearchRequest.Request(0x31, 'searcher', 7, '\xe9' * (size // 2))))
 
         assert child.sent == []
         assert not child.closed.done()
@@ -699,7 +770,7 @@ class TestSearches:
         slow.overloaded = True
         other.take()
 
-        await h.wire.receive(m.ServerSearchRequest.Response(3, 0x31, 'searcher', 7, 'some song'))
+        await h.wire.receive(embedded(SEARCH))
 
         assert slow.closed.result() is CloseReason.OVERLOADED
         assert other.sent == [SEARCH]
@@ -722,7 +793,7 @@ class TestSearches:
             )
             h.distributed.accept(IncomingPeer('slow', PeerKind.DISTRIBUTED, connection, 1, indirect=False))
             await let_the_loop_run()
-            search = m.ServerSearchRequest.Response(3, 0x31, 'searcher', 7, 'x' * 4000)
+            search = embedded(m.DistributedSearchRequest.Request(0x31, 'searcher', 7, 'x' * 4000))
             waited = 0
             for _ in range(10_000):
                 await h.wire.receive(search)

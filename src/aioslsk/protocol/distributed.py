@@ -165,7 +165,7 @@ class DistributedChildDepth(DistributedMessage):
 
 class DistributedServerSearchRequest(DistributedMessage):
     """Deprecated message that was used to circumvent a bug in the SoulSeek
-    client: the branch root used to pass the ServerSearchRequest as-is to
+    client: the branch root used to pass the EmbeddedDistributedMessage as-is to
     all its children instead of unpacking it first; meaning we used to get this
     message if we were at level 1. If we get this message we should translate it
     to a proper DistributedSearchRequest message
