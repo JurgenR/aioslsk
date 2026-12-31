@@ -7,6 +7,7 @@ import struct
 import wave
 
 import mutagen
+from mutagen.flac import FLAC, Picture
 from mutagen.id3 import APIC, ID3
 import pytest
 
@@ -77,6 +78,42 @@ class TestMp3:
     def test_a_file_that_is_gone(self, tmp_path: Path):
         with pytest.raises(mutagen.MutagenError):
             mutagen_extractor(tmp_path / 'a.mp3')
+
+
+class TestFlac:
+    @pytest.fixture
+    def flac(self, tmp_path: Path) -> Path:
+        path = tmp_path / 'a.FLAC'
+        shutil.copy(SHARED / 'Kevin_MacLeod-Galway.flac', path)
+        return path
+
+    def test_the_tags_are_not_read(self, flac: Path, monkeypatch: pytest.MonkeyPatch):
+        picture = Picture()
+        picture.data = bytes(2_000_000)
+        audio = FLAC(flac)
+        audio.add_picture(picture)
+        audio.save()
+        monkeypatch.setattr(mutagen, 'File', None)
+
+        assert mutagen_extractor(flac) == AudioAttributes(duration=15, sample_rate=44100, bit_depth=16)
+
+    def test_the_tags_of_an_mp3_are_in_front(self, flac: Path):
+        """Some programs put them there, it is still a FLAC"""
+        ID3().save(flac)
+        assert flac.read_bytes().startswith(b'ID3')
+
+        assert mutagen_extractor(flac) == AudioAttributes(duration=15, sample_rate=44100, bit_depth=16)
+
+    @pytest.mark.parametrize('size', [0, 4, 8, 20, 41])
+    def test_a_file_that_is_cut_short(self, flac: Path, size: int):
+        flac.write_bytes(flac.read_bytes()[:size])
+
+        with pytest.raises(mutagen.MutagenError):
+            mutagen_extractor(flac)
+
+    def test_a_file_that_is_gone(self, tmp_path: Path):
+        with pytest.raises(mutagen.MutagenError):
+            mutagen_extractor(tmp_path / 'a.flac')
 
 
 def test_a_wave_file_without_tags(tmp_path: Path):
