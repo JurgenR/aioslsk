@@ -169,13 +169,14 @@ class TestNetworkManager:
         assert network._expected_connection_futures == {}
         assert network._expected_response_futures == []
 
+    @pytest.mark.parametrize('typ', [PeerConnectionType.PEER, PeerConnectionType.DISTRIBUTED])
     @pytest.mark.asyncio
-    async def test_race_lateIndirectConnection_shouldKeepPeerConnection(self):
+    async def test_race_lateIndirectConnection_shouldKeepConnection(self, typ: str):
         network = self._create_network()
         listener = AsyncMock()
         network._event_bus.register(PeerInitializedEvent, listener)
 
-        ticket = await self._race_direct_first(network, PeerConnectionType.PEER)
+        ticket = await self._race_direct_first(network, typ)
         assert len(network._create_peer_connection_tasks) == 1
 
         connection = self._create_pierce_connection(ticket)
@@ -185,15 +186,14 @@ class TestNetworkManager:
         connection.disconnect.assert_not_awaited()
         connection.set_connection_state.assert_called_once_with(PeerConnectionState.ESTABLISHED)
         assert connection.username == 'user1'
-        assert connection.connection_type == PeerConnectionType.PEER
+        assert connection.connection_type == typ
         listener.assert_awaited_once()
 
-    @pytest.mark.parametrize('typ', [PeerConnectionType.FILE, PeerConnectionType.DISTRIBUTED])
     @pytest.mark.asyncio
-    async def test_race_lateIndirectConnection_otherTypes_shouldDisconnect(self, typ: str):
+    async def test_race_lateIndirectConnection_file_shouldDisconnect(self):
         network = self._create_network()
 
-        ticket = await self._race_direct_first(network, typ)
+        ticket = await self._race_direct_first(network, PeerConnectionType.FILE)
         assert network._create_peer_connection_tasks == []
 
         connection = self._create_pierce_connection(ticket)
@@ -326,7 +326,7 @@ class TestNetworkManager:
         [
             (PeerConnectionType.PEER, False),
             (PeerConnectionType.FILE, True),
-            (PeerConnectionType.DISTRIBUTED, True),
+            (PeerConnectionType.DISTRIBUTED, False),
         ],
     )
     @pytest.mark.asyncio

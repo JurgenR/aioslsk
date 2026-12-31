@@ -516,6 +516,48 @@ class TestDistributedNetwork:
         )
 
     @pytest.mark.asyncio
+    async def test_newConnectionFromParent_shouldReplaceParentConnection(self, distributed_network: DistributedNetwork):
+        """The peer makes a second connection and continues on that connection,
+        other peers can't replace the parent
+        """
+        network = distributed_network._network
+        connections = []
+        for username in ['parent', 'parent', 'user2']:
+            connection = PeerConnection(
+                hostname='1.2.3.4', port=1234, network=AsyncMock(), username=username, connection_type='D'
+            )
+            connection.disconnect = AsyncMock()
+            connections.append(connection)
+            await distributed_network._event_bus.emit(PeerInitializedEvent(connection, requested=True))
+
+        network.peer_connections = connections
+        first, second, other = connections
+
+        async def receive_level(connection: PeerConnection, level: int):
+            await distributed_network._event_bus.emit(
+                MessageReceivedEvent(message=DistributedBranchLevel.Request(level), connection=connection)
+            )
+
+        await receive_level(first, 0)
+        assert distributed_network.parent.connection is first
+        first.disconnect.assert_not_awaited()
+        second.disconnect.assert_not_awaited()
+        other.disconnect.assert_awaited_once_with(reason=CloseReason.REQUESTED)
+
+        await receive_level(second, 0)
+        assert distributed_network.parent.connection is second
+        first.disconnect.assert_awaited_once_with(reason=CloseReason.REQUESTED)
+        second.disconnect.assert_not_awaited()
+
+        await distributed_network._event_bus.emit(
+            ConnectionStateChangedEvent(connection=first, state=ConnectionState.CLOSED)
+        )
+        assert distributed_network.parent.connection is second
+
+        await receive_level(other, 0)
+        assert distributed_network.parent.connection is second
+
+    @pytest.mark.asyncio
     async def test_childDisconnected_shouldUnsetChild(
         self,
         distributed_network: DistributedNetwork,

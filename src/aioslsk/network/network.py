@@ -599,8 +599,10 @@ class Network:
 
         The request for the indirect connection cannot be taken back: the peer
         can still connect to us and send its messages over that connection. For
-        peer (P) connections the attempt continues in the background and the
-        additional connection is kept open to not lose those messages
+        peer (P) and distributed (D) connections the attempt continues in the
+        background and the additional connection is kept open to not lose those
+        messages. SoulSeekQt closes the first distributed connection when it
+        makes the second one
         """
         direct_task = asyncio.create_task(
             self._make_direct_connection(ticket, username, typ, ip=ip, port=port, obfuscate=obfuscate),
@@ -641,7 +643,7 @@ class Network:
                     pass
 
             if connections:
-                if typ == PeerConnectionType.PEER and indirect_task in pending:
+                if typ != PeerConnectionType.FILE and indirect_task in pending:
                     pending.remove(indirect_task)
                     self._continue_indirect_connection(indirect_task)
 
@@ -652,7 +654,7 @@ class Network:
 
                     await asyncio.gather(*pending, return_exceptions=True)
 
-                if len(connections) > 1 and typ != PeerConnectionType.PEER:
+                if len(connections) > 1 and typ == PeerConnectionType.FILE:
                     await connections[1].disconnect(CloseReason.REQUESTED)
 
                 return connections[0]

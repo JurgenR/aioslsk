@@ -1,5 +1,6 @@
 from aioslsk.client import SoulSeekClient
 from aioslsk.events import MessageReceivedEvent
+from aioslsk.network.network import PeerConnectMode
 from aioslsk.protocol.messages import DistributedSearchRequest, EmbeddedDistributedMessage
 from .mock.server import MockServer
 from .fixtures import mock_server, clients
@@ -202,6 +203,65 @@ class TestE2EDistributed:
         await wait_for_search_request(client3)
 
         assert received == [len(search).to_bytes(4, 'little') + search] * 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("clients", [2], indirect=True)
+    @pytest.mark.parametrize("close_first", [False, True])
+    async def test_parent_replaces_connection(
+        self,
+        mock_server: MockServer,
+        clients: list[SoulSeekClient],
+        close_first: bool,
+    ):
+        """The direct and indirect connection both succeed, the parent closes
+        the first connection and continues on the second one. This is what
+        SoulSeekQt does
+        """
+        await set_upload_speed_for_clients(mock_server, clients)
+        await wait_until_clients_initialized(mock_server, amount=len(clients))
+
+        client1, client2 = clients
+        client1_user = client1.settings.credentials.username
+        client2_user = client2.settings.credentials.username
+        client2.settings.network.peer.connect_mode = PeerConnectMode.RACE
+
+        replaced = asyncio.Event()
+        connect_to_peer = client1.network._handle_connect_to_peer
+
+        async def wait_until_parent_connection_incoming():
+            async with asyncio.timeout(3):
+                while not (parent := client2.distributed_network.parent) or not parent.connection.incoming:
+                    await asyncio.sleep(0.01)
+
+        async def replace_connection(message):
+            await wait_until_client_has_parent(client2)
+            first_connection = client1.distributed_network.children[0].connection
+            if close_first:
+                await first_connection.disconnect()
+
+            # Otherwise the second connection is closed instead of the first
+            client1.distributed_network.children.clear()
+            await connect_to_peer(message)
+            if not close_first:
+                await wait_until_parent_connection_incoming()
+                await first_connection.disconnect()
+
+            replaced.set()
+
+        client1.network._handle_connect_to_peer = replace_connection
+
+        await mock_server.send_potential_parents(client2_user, [client1_user])
+        async with asyncio.timeout(5):
+            await replaced.wait()
+
+        await wait_until_parent_connection_incoming()
+        await mock_server.send_search_request(username=client1_user, sender='user004', query='bogus', ticket=1)
+        await wait_for_search_request(client2)
+
+        parent = client2.distributed_network.parent
+        assert parent.username == client1_user
+        assert parent.connection.incoming
+        assert len(client2.network.get_active_peer_connections(client1_user, 'D')) == 1
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("clients", [2], indirect=True)
