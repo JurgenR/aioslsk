@@ -74,7 +74,8 @@ A program that does not fit in one block uses :meth:`.Client.start` and :meth:`.
 When the start fails, everything that it did is undone before it raises. A client that was stopped
 can be started again
 
-The examples that follow use a ``client`` that is started, inside a coroutine
+The examples that follow use a ``client`` that is started, inside a coroutine. :doc:`./EXAMPLES` has
+complete programs
 
 
 The state of the client

@@ -15,6 +15,7 @@ Coming from version 1? :doc:`./MIGRATING` has what changed and what to do about 
    :caption: Contents:
 
    ./USAGE
+   ./EXAMPLES
    ./SETTINGS
    ./MIGRATING
    ./CHANGES

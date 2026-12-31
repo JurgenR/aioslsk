@@ -56,6 +56,9 @@ Everything that happens is published as an event, see ``client.events``. A
 ``Transfer`` is a handle: it stays valid when the client is restarted and
 ``snapshot()`` tells what the transfer is now
 
+The ``examples`` directory has complete programs: searching and downloading, playing a file while
+it is downloaded, a chat bot and sharing a directory
+
 
 Development
 ===========
@@ -111,8 +114,8 @@ Linting and type checking
 
 .. code-block:: shell
 
-    uv run ruff check src/aioslsk/
-    uv run ty check src/aioslsk/
+    uv run ruff check src/aioslsk/ examples/
+    uv run ty check src/aioslsk/ examples/
 
 
 Building the documentation
