@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 import struct
+from typing import BinaryIO
 
 import mutagen
 from mutagen.aiff import AIFF
 from mutagen.asf import ASF
-from mutagen.flac import FLAC
+from mutagen.flac import FLAC, StreamInfo
 from mutagen.monkeysaudio import MonkeysAudio
 from mutagen.mp3 import MP3, BitrateMode, MPEGInfo
 from mutagen.mp4 import MP4
@@ -39,8 +40,13 @@ MP3_STARTS: tuple[bytes, ...] = (b'ID3', b'\xff\xf2', b'\xff\xf3', b'\xff\xfa', 
 """The first bytes of a file with the name of an MP3 for which mutagen is sure
 that it is one: tags or a frame
 """
+FLAC_STARTS: tuple[bytes, ...] = (b'fLaC\x00\x00\x00\x22', b'fLaC\x80\x00\x00\x22')
+"""The first bytes of a FLAC: its first block has what there is to know, and can
+be the last one before the audio
+"""
+FLAC_INFO_SIZE: int = 34
 READ_SIZE: int = 4096
-"""Bytes to read at a time from an MP3. The default of Python can be a lot more,
+"""Bytes to read at a time from the start of a file. The default of Python can be a lot more,
 on a network drive for example
 """
 
@@ -51,8 +57,9 @@ _ATTRIBUTE = struct.Struct('<II')
 class _MutagenExtractor:
     """Reads the attributes with mutagen
 
-    Of an MP3 only the first frames are read. Mutagen reads all the tags as well,
-    with the pictures, and that takes most of the time of a scan
+    Of an MP3 only the first frames are read, and of a FLAC only the first block.
+    Mutagen reads all the tags as well, with the pictures, and that takes most of
+    the time of a scan
 
     :raise mutagen.MutagenError: the file cannot be read
     """
@@ -60,8 +67,9 @@ class _MutagenExtractor:
     version: str = EXTRACTOR_VERSION
 
     def __call__(self, path: Path) -> AudioAttributes | None:
-        if path.suffix.lower() == '.mp3' and (mpeg := _read_mp3(path)) is not None:
-            return _lossy(mpeg)
+        attributes = _read_start(path)
+        if attributes is not None:
+            return attributes
 
         audio = mutagen.File(path)
         # Not whether it is true: a file without tags is empty, and so false
@@ -70,11 +78,7 @@ class _MutagenExtractor:
 
         info = audio.info
         if isinstance(audio, LOSSLESS) or getattr(info, 'codec', None) == 'alac':
-            return AudioAttributes(
-                duration=_number(info, 'length'),
-                sample_rate=_number(info, 'sample_rate'),
-                bit_depth=_number(info, 'bits_per_sample'),
-            )
+            return _lossless(info)
 
         if isinstance(audio, LOSSY):
             return _lossy(info)
@@ -112,18 +116,33 @@ def decode_attributes(data: bytes | None) -> AudioAttributes:
     return audio_attributes(dict(_ATTRIBUTE.iter_unpack(data[_COUNT.size :])))
 
 
-def _read_mp3(path: Path) -> MPEGInfo | None:
-    """What the frames of an MP3 tell, without reading its tags
+def _read_start(path: Path) -> AudioAttributes | None:
+    """The attributes of an MP3 or a FLAC, without reading its tags
 
     :return: ``None`` when it takes all of mutagen to read the file, or to tell
         what is wrong with it
     """
+    suffix = path.suffix.lower()
+    if suffix not in ('.mp3', '.flac'):
+        return None
+
     try:
         with open(path, 'rb', buffering=READ_SIZE) as file:
-            return MPEGInfo(file) if file.read(3).startswith(MP3_STARTS) else None
+            return _read_mp3(file) if suffix == '.mp3' else _read_flac(file)
 
     except (OSError, mutagen.MutagenError):
         return None
+
+
+def _read_mp3(file: BinaryIO) -> AudioAttributes | None:
+    return _lossy(MPEGInfo(file)) if file.read(3).startswith(MP3_STARTS) else None
+
+
+def _read_flac(file: BinaryIO) -> AudioAttributes | None:
+    if file.read(len(FLAC_STARTS[0])) not in FLAC_STARTS:
+        return None
+
+    return _lossless(StreamInfo(file.read(FLAC_INFO_SIZE)))
 
 
 def _lossy(info: object) -> AudioAttributes:
@@ -131,6 +150,14 @@ def _lossy(info: object) -> AudioAttributes:
         bitrate=_number(info, 'bitrate', divisor=1000),
         duration=_number(info, 'length'),
         vbr=_is_variable(info),
+    )
+
+
+def _lossless(info: object) -> AudioAttributes:
+    return AudioAttributes(
+        duration=_number(info, 'length'),
+        sample_rate=_number(info, 'sample_rate'),
+        bit_depth=_number(info, 'bits_per_sample'),
     )
 
 
