@@ -2,7 +2,7 @@
 
 This is the one source for the tables of the migration guide, the ``scan``
 command and the conversion of the settings. A test compares the names on the
-left with what version 1.7.5 has, and looks up the ones on the right in this
+left with what version 1.7.6 has, and looks up the ones on the right in this
 version
 """
 
@@ -425,6 +425,7 @@ EVENT_NAMES: list[Replacement] = [
         raw=False,
         message='RawMessage.message',
         connection='RawMessage.channel|RawMessage.username',
+        raw_message="the received bytes are not available",
     ),
     *_event('PeerInitialized', note=INTERNAL, raw=False, connection=INTERNAL, requested=INTERNAL),
     *_event('AdminMessage', 'events.AdminMessageReceived', message='events.AdminMessageReceived.message'),

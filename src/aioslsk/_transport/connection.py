@@ -269,11 +269,28 @@ class MessageConnection:
                 return
             yield message
 
+    async def frames(self) -> AsyncIterator[tuple[MessageDataclass, bytes]]:
+        """As :meth:`messages`, with the bytes that each message came in. These
+        include the length and are not obfuscated
+
+        Only for small messages: the memory of the frame is not reserved
+        anymore once its message is decoded
+        """
+        while True:
+            received = await self._receive()
+            if received is None:
+                return
+            yield received
+
     async def receive(self) -> MessageDataclass | None:
         """Read one message, ``None`` if the stream has ended
 
         :raise ConnectionLost: as for :meth:`messages`
         """
+        received = await self._receive()
+        return None if received is None else received[0]
+
+    async def _receive(self) -> tuple[MessageDataclass, bytes] | None:
         while True:
             try:
                 frame = await self._read_frame()
@@ -282,9 +299,10 @@ class MessageConnection:
 
                 self._touch()
                 try:
-                    return await self._decoder.decode(
+                    message = await self._decoder.decode(
                         self.kind, frame, from_server=True, release=self._hand_over_frame()
                     )
+                    return message, frame
                 except (ElementCountError, LimitExceededError) as exc:
                     self._abort(CloseReason.PROTOCOL_ERROR)
                     raise ConnectionLost(CloseReason.PROTOCOL_ERROR, str(exc)) from exc
@@ -293,9 +311,10 @@ class MessageConnection:
             finally:
                 self._release_frame()
 
-    def send_nowait(self, *messages: MessageDataclass) -> None:
+    def send_nowait(self, *messages: MessageDataclass | bytes) -> None:
         """Write into the buffer of the transport, in order
 
+        :param messages: bytes are a message that is serialized already
         :raise ConnectionLost: the connection is closed
         :raise ConnectionOverloaded: the peer is not reading what we send
         """
@@ -425,12 +444,13 @@ class MessageConnection:
         """
         self._abort(reason)
 
-    def _encode(self, messages: tuple[MessageDataclass, ...]) -> bytes:
+    def _encode(self, messages: tuple[MessageDataclass | bytes, ...]) -> bytes:
+        serialized = (message if isinstance(message, bytes) else message.serialize() for message in messages)
         # Every frame has a key of its own, so a batch is obfuscated per message
         if self.obfuscated:
-            return b''.join(obfuscation.encode(message.serialize()) for message in messages)
+            return b''.join(map(obfuscation.encode, serialized))
 
-        return b''.join(message.serialize() for message in messages)
+        return b''.join(serialized)
 
     def _require_open(self) -> None:
         if self.closed.done():
