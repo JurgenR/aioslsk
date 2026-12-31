@@ -520,7 +520,9 @@ class TransferStore:
         try:
             self.delete(outcome)
         except RuntimeError:
-            logger.warning("transfer %d was stored after its request was cancelled", outcome)
+            logger.warning(
+                "transfer %d was stored after its request was cancelled", outcome, extra={'transfer_id': outcome}
+            )
 
 
 class _NewRows:
