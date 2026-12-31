@@ -27,8 +27,8 @@ from ...._util.tasks import run_to_completion, run_uninterruptible
 from ....protocol import messages as m
 from ...ask import PeerSender
 from ...shares.source import NotSharedError
-from ..attempts import REASON_QUEUED, REASON_READ_ERROR, AttemptOutcome, AttemptRunner, TransferAttempt
-from ..retry import failure_for_reason
+from ..attempts import AttemptOutcome, AttemptRunner, TransferAttempt
+from ..reasons import REASON_QUEUED, REASON_READ_ERROR, failure_for_reason
 from ..service import TransferService
 from .rules import UploadRules
 

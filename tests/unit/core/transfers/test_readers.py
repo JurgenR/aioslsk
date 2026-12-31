@@ -106,7 +106,7 @@ async def files(tmp_path: Path, clock: ManualClock, scope: TaskScope):
 
 @pytest_asyncio.fixture
 async def download(rig: Rig) -> Download:
-    return Download(rig, await rig.transfers.download('alice', REMOTE))
+    return Download(rig, await rig.transfers.placement.download('alice', REMOTE))
 
 
 @pytest.fixture
@@ -405,7 +405,7 @@ class TestEndings:
 
     async def test_a_removal_is_not_told_as_an_abort(self, files: Rig, start: Any, monkeypatch: Any):
         """The transfer is aborted first, and is there until its data is gone"""
-        download = Download(files, await files.transfers.download('alice', REMOTE))
+        download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
         await download.receive(DATA[:10])
         await download.end(S.PAUSED)
@@ -561,7 +561,7 @@ class TestStartedOver:
         """What was received of the other one is not a part of it"""
         config = replace(files.config.download, skip_existing=True)
         files.config = replace(files.config, download=config)
-        download = Download(files, await files.transfers.download('alice', REMOTE))
+        download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
         await download.receive(DATA[:1000])
         await download.end(S.QUEUED)
@@ -604,7 +604,7 @@ class TestFinished:
         assert (reader.size, reader.available) == (SIZE, SIZE)
 
     async def test_a_finished_file_that_is_gone(self, files: Rig):
-        download = Download(files, await files.transfers.download('alice', REMOTE))
+        download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
         await download.receive(DATA)
         await download.finish()
@@ -614,7 +614,7 @@ class TestFinished:
             await download.reader().read()
 
     async def test_a_finished_file_that_became_shorter(self, files: Rig):
-        download = Download(files, await files.transfers.download('alice', REMOTE))
+        download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
         await download.receive(DATA)
         await download.finish()
@@ -627,7 +627,7 @@ class TestFinished:
                 await each.read()
 
     async def test_a_partial_file_that_is_gone_is_waited_for(self, files: Rig, start: Any):
-        download = Download(files, await files.transfers.download('alice', REMOTE))
+        download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
         await download.receive(DATA)
         await download.end(S.PAUSED)
@@ -644,7 +644,7 @@ class TestFinished:
     async def test_the_file_is_not_moved_while_it_is_read(self, files: Rig, start: Any, monkeypatch: Any):
         """Windows refuses that. The read is held in its thread"""
         files.storage._finaliser._platform = 'win32'  # type: ignore[attr-defined]
-        download = Download(files, await files.transfers.download('alice', REMOTE))
+        download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
         await download.receive(DATA)
         reading, release = threading.Event(), threading.Event()
@@ -686,7 +686,7 @@ class TestFinished:
         """It was asked for the partial file, which is gone once it is its
         turn, and is asked again for the finished one
         """
-        download = Download(files, await files.transfers.download('alice', REMOTE))
+        download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
         await download.receive(DATA)
         reached, release = asyncio.Event(), asyncio.Event()
@@ -712,7 +712,7 @@ class TestFinished:
         """The file has its name and the transfer is not complete: a reader
         waits for the next try, which finds the file where it is
         """
-        download = Download(files, await files.transfers.download('alice', REMOTE))
+        download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         files.storage._finaliser._platform = 'win32'  # type: ignore[attr-defined]
         await download.begin()
         await download.receive(DATA)
@@ -738,7 +738,7 @@ class TestFinished:
 class TestAfterAStart:
     async def test_what_is_on_disk_can_be_read(self, files: Rig, clock: ManualClock, scope: TaskScope):
         """Nothing is known of it before the storage was asked"""
-        first = Download(files, await files.transfers.download('alice', REMOTE))
+        first = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await first.begin()
         await first.receive(DATA[:1000])
         await first.end(S.PAUSED)
@@ -754,7 +754,7 @@ class TestAfterAStart:
         assert await before.read() == DATA[:1000]
 
     async def test_a_resume_after_it_is_not_a_new_beginning(self, files: Rig):
-        download = Download(files, await files.transfers.download('alice', REMOTE))
+        download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
         await download.receive(DATA[:1000])
         await download.end(S.PAUSED)
@@ -832,7 +832,7 @@ class TestAfterAStart:
         """A download with 1000 bytes on disk that nobody knows of, and a
         storage that has looked and does not answer before ``release``
         """
-        download = Download(files, await files.transfers.download('alice', REMOTE))
+        download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
         await download.receive(DATA[:1000])
         await download.end(state, FailureInfo(TransferFailure.FILE_NOT_SHARED) if state is S.FAILED else None)
@@ -857,7 +857,7 @@ class TestAnotherFile:
 
     @staticmethod
     async def finished(rig: Rig, username: str, data: bytes) -> Download:
-        download = Download(rig, await rig.transfers.download(username, REMOTE))
+        download = Download(rig, await rig.transfers.placement.download(username, REMOTE))
         await download.begin()
         await download.receive(data)
         await download.finish()
@@ -883,7 +883,7 @@ class TestAnotherFile:
         """The reader was given bytes of the partial file only"""
         config = replace(files.config.download, on_exists=OnExists.OVERWRITE)
         files.config = replace(files.config, download=config)
-        alice = Download(files, await files.transfers.download('alice', REMOTE))
+        alice = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await alice.begin()
         await alice.receive(DATA)
         reader = alice.reader()
@@ -897,7 +897,7 @@ class TestAnotherFile:
 
     async def test_it_is_overwritten_before_it_is_complete(self, files: Rig, monkeypatch: pytest.MonkeyPatch):
         """After it got the name and before that was looked at again"""
-        alice = Download(files, await files.transfers.download('alice', REMOTE))
+        alice = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await alice.begin()
         await alice.receive(DATA)
         reader = alice.reader()
@@ -920,7 +920,7 @@ class TestAnotherFile:
         self, files: Rig, platform: str, monkeypatch: pytest.MonkeyPatch
     ):
         files.storage._finaliser._platform = platform  # type: ignore[attr-defined]
-        alice = Download(files, await files.transfers.download('alice', REMOTE))
+        alice = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await alice.begin()
         await alice.receive(DATA)
         reader = alice.reader()
@@ -943,7 +943,7 @@ class TestAnotherFile:
 
     async def test_it_is_overwritten_right_after_the_move(self, files: Rig, monkeypatch: pytest.MonkeyPatch):
         files.storage._finaliser._platform = 'win32'  # type: ignore[attr-defined]
-        alice = Download(files, await files.transfers.download('alice', REMOTE))
+        alice = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await alice.begin()
         await alice.receive(DATA)
         reader = alice.reader()
@@ -972,7 +972,7 @@ class TestAnotherFile:
         """
         config = replace(files.config.download, on_exists=OnExists.OVERWRITE)
         files.storage._finaliser._platform = platform  # type: ignore[attr-defined]
-        alice = Download(files, await files.transfers.download('alice', REMOTE))
+        alice = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await alice.begin()
         await alice.receive(DATA)
         reader = alice.reader()
@@ -1001,7 +1001,7 @@ class TestAnotherFile:
         files.config = replace(files.config, download=config)
         files.target.parent.mkdir(parents=True, exist_ok=True)
         files.target.write_bytes(DATA)
-        download = Download(files, await files.transfers.download('alice', REMOTE))
+        download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         download.move(S.CONNECTING)
         async with download.service.lock(download.record):
             assert await files.transfers.runtime.downloads.finisher.adopt_existing_locked(download.record, SIZE)
@@ -1018,7 +1018,7 @@ class TestAnotherFile:
         alice = await self.finished(files, 'alice', DATA)
         reader = alice.reader()
         await reader.read(1000)
-        bob = Download(files, await files.transfers.download('bob', REMOTE))
+        bob = Download(files, await files.transfers.placement.download('bob', REMOTE))
         await bob.begin(len(data))
         await bob.receive(data)
         await bob.finish()
@@ -1102,7 +1102,7 @@ class TestAnotherFile:
 
         files.ops.rename = lambda source, target: replaced(os.rename, source, target)  # type: ignore[method-assign]
         files.ops.replace = lambda source, target: replaced(os.replace, source, target)  # type: ignore[method-assign]
-        download = Download(files, await files.transfers.download('alice', REMOTE))
+        download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
         await download.receive(DATA)
         reader = download.reader()
@@ -1125,7 +1125,7 @@ class TestAnotherFile:
                 files.config, download=replace(files.config.download, on_exists=OnExists.OVERWRITE)
             )
 
-        download = Download(files, await files.transfers.download('alice', REMOTE))
+        download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
         await download.receive(DATA)
         reader = download.reader()
@@ -1165,7 +1165,7 @@ class TestAnotherFile:
         monkeypatch.setattr(files.ops, 'stamp', lambda path: other(stamp(path), path))
         monkeypatch.setattr(files.ops, 'stamp_open', lambda fd: other(stamp_open(fd), files.target))
         monkeypatch.setattr(files.ops, 'read_at', read)
-        download = Download(files, await files.transfers.download('alice', REMOTE))
+        download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
         await download.receive(DATA)
         reader = download.reader()
@@ -1195,7 +1195,7 @@ class TestAnotherFile:
         if across:
             files.ops.device = lambda path: 1 if '.incomplete' in str(path) else 2  # type: ignore[method-assign]
 
-        download = Download(files, await files.transfers.download('alice', REMOTE))
+        download = Download(files, await files.transfers.placement.download('alice', REMOTE))
         await download.begin()
         await download.receive(DATA)
         reader = download.reader()

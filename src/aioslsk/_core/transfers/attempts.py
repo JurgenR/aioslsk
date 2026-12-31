@@ -45,11 +45,6 @@ logger = logging.getLogger(__name__)
 
 TICKET_TIMEOUT: float = 5.0
 """Seconds that a peer has to send the ticket on a connection it opened"""
-REASON_CANCELLED: str = 'Cancelled'
-REASON_COMPLETE: str = 'Complete'
-REASON_QUEUED: str = 'Queued'
-REASON_READ_ERROR: str = 'File read error.'
-
 AttemptKey = tuple[str, int]
 
 

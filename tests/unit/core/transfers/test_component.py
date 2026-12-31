@@ -12,7 +12,8 @@ from typing import Any, ClassVar
 import pytest
 import pytest_asyncio
 
-from aioslsk._core.transfers.component import QUEUE_BATCH, Transfers
+from aioslsk._core.transfers.component import Transfers
+from aioslsk._core.transfers.downloads.placement import QUEUE_BATCH
 from aioslsk._core.storage.memory import MemoryDownloadStorage
 from aioslsk._core.transfers.record import InvalidTransition, TransferRecord, phase_for
 from aioslsk._core.transfers.service import StaleTransferError
@@ -89,7 +90,7 @@ class Rig:
 
     async def download(self, state: TransferState = S.TRANSFERRING, *, data: bytes | None = DATA) -> TransferRecord:
         """A download that is in ``state`` and, with ``data``, has all of it"""
-        record = await self.transfers.download('alice', REMOTE)
+        record = await self.transfers.placement.download('alice', REMOTE)
         service = self.transfers.service
         if state in (S.CONNECTING, S.TRANSFERRING):
             self.transfers.runtime.workflow(record).move(record, S.CONNECTING)
@@ -123,7 +124,7 @@ class TestFolder:
         queued: list[TransferRecord] = []
         paths = self.paths(2 * QUEUE_BATCH + 1)
 
-        await rig.transfers.download_files('alice', paths, 1, queued.extend, directory='new')
+        await rig.transfers.placement.download_files('alice', paths, 1, queued.extend, directory='new')
 
         assert [record.remote_path for record in queued] == paths
         assert [record.id for record in queued] == sorted(record.id for record in queued)
@@ -132,11 +133,11 @@ class TestFolder:
 
     async def test_a_folder_that_was_downloaded_before_keeps_its_name(self, rig: Rig):
         """The next time there is another folder that would like to have it"""
-        await rig.transfers.download_files('alice', ['Music\\Album\\Disc:1\\a.flac'], 1, lambda records: None)
-        await rig.transfers.download_files('bob', ['Music\\Album\\Disc?1\\a.flac'], 1, lambda records: None)
+        await rig.transfers.placement.download_files('alice', ['Music\\Album\\Disc:1\\a.flac'], 1, lambda records: None)
+        await rig.transfers.placement.download_files('bob', ['Music\\Album\\Disc?1\\a.flac'], 1, lambda records: None)
         queued: list[TransferRecord] = []
 
-        await rig.transfers.download_files(
+        await rig.transfers.placement.download_files(
             'alice',
             [f'Music\\Album\\{path}.flac' for path in ('Disc:1\\a', 'Disc:1\\b', 'Disc_1\\a')],
             1,
@@ -152,14 +153,14 @@ class TestFolder:
         second: list[TransferRecord] = []
 
         await asyncio.gather(
-            rig.transfers.download_files('alice', ['Music\\Album\\Disc:1\\a.flac'], 1, first.extend),
-            rig.transfers.download_files('alice', ['Music\\Album\\Disc_1\\b.flac'], 1, second.extend),
+            rig.transfers.placement.download_files('alice', ['Music\\Album\\Disc:1\\a.flac'], 1, first.extend),
+            rig.transfers.placement.download_files('alice', ['Music\\Album\\Disc_1\\b.flac'], 1, second.extend),
         )
 
         places = [rig.transfers.service.snapshot(record).destination for record in (*first, *second)]
         album = rig.root / 'downloads' / 'Album'
         assert places == [album / 'Disc_1' / 'a.flac', album / 'Disc_1 (1)' / 'b.flac']
-        assert len(rig.transfers._folders) == 0
+        assert len(rig.transfers.placement._folders) == 0
 
     async def test_who_leaves_makes_place_for_the_next(
         self, rig: Rig, scope: TaskScope, monkeypatch: pytest.MonkeyPatch
@@ -180,7 +181,7 @@ class TestFolder:
 
         def download(username: str, name: str) -> asyncio.Task[None]:
             paths = [f'Music\\Album\\{name}.flac']
-            return scope.spawn(rig.transfers.download_files(username, paths, 1, queued.extend), name=name)
+            return scope.spawn(rig.transfers.placement.download_files(username, paths, 1, queued.extend), name=name)
 
         first = download('alice', 'first')
         await until_reached(reached, first)
@@ -199,10 +200,10 @@ class TestFolder:
         assert names == ['other.flac', 'first.flac', 'third.flac']
 
     async def test_a_download_that_exists_stays_as_it_is(self, rig: Rig):
-        existing = await rig.transfers.download('alice', self.paths(1)[0], filename='mine')
+        existing = await rig.transfers.placement.download('alice', self.paths(1)[0], filename='mine')
         queued: list[TransferRecord] = []
 
-        await rig.transfers.download_files('alice', self.paths(2), 1, queued.extend)
+        await rig.transfers.placement.download_files('alice', self.paths(2), 1, queued.extend)
 
         assert queued[0] is existing and existing.data.filename_override == 'mine'
         assert len(queued) == len(rig.transfers.service) == 2
@@ -221,7 +222,7 @@ class TestFolder:
         queued: list[TransferRecord] = []
 
         with pytest.raises(StoreError, match='disk full'):
-            await rig.transfers.download_files('alice', self.paths(3 * QUEUE_BATCH), 1, queued.extend)
+            await rig.transfers.placement.download_files('alice', self.paths(3 * QUEUE_BATCH), 1, queued.extend)
 
         # The others of the same batch are there, and nothing after it
         assert len(queued) == 2 * QUEUE_BATCH - 1
@@ -243,7 +244,7 @@ class TestFolder:
         monkeypatch.setattr(rig.store, 'insert', waiting)
         queued: list[TransferRecord] = []
         task = scope.spawn(
-            rig.transfers.download_files('alice', self.paths(3 * QUEUE_BATCH), 1, queued.extend), name='folder'
+            rig.transfers.placement.download_files('alice', self.paths(3 * QUEUE_BATCH), 1, queued.extend), name='folder'
         )
         await reached.wait()
         task.cancel()
@@ -277,7 +278,7 @@ class TestFolder:
         queued: list[TransferRecord] = []
         try:
             task = scope.spawn(
-                rig.transfers.download_files('alice', self.paths(3 * QUEUE_BATCH), 1, queued.extend), name='folder'
+                rig.transfers.placement.download_files('alice', self.paths(3 * QUEUE_BATCH), 1, queued.extend), name='folder'
             )
             await reached.wait()
             task.cancel()
@@ -309,7 +310,7 @@ class TestFolder:
 
         async def download() -> None:
             with pytest.raises(ClientStoppedError):
-                await rig.transfers.download_files('alice', paths, 1, queued.extend)
+                await rig.transfers.placement.download_files('alice', paths, 1, queued.extend)
 
         task = scope.spawn(download(), name='folder')
         await reached.wait()
@@ -325,26 +326,26 @@ class TestFolder:
     @pytest.mark.parametrize('directory', ['../up', '/a\0b'])
     async def test_a_directory_that_cannot_be_used(self, rig: Rig, directory: str):
         with pytest.raises(UnsafeDownloadPathError):
-            rig.transfers.check_directory(directory)
+            rig.transfers.placement.check_directory(directory)
 
     async def test_without_a_download_directory(self, rig: Rig, tmp_path: Path):
         rig.config = replace(rig.config, download=DownloadConfig())
         with pytest.raises(ValueError, match='download directory'):
-            rig.transfers.check_directory(None)
+            rig.transfers.placement.check_directory(None)
 
-        rig.transfers.check_directory(tmp_path)
+        rig.transfers.placement.check_directory(tmp_path)
 
 
 class TestDownload:
     async def test_a_download_is_queued_with_where_it_goes(self, rig: Rig):
-        record = await rig.transfers.download('alice', REMOTE, directory='albums', filename='x.flac')
+        record = await rig.transfers.placement.download('alice', REMOTE, directory='albums', filename='x.flac')
 
         assert record.state is S.QUEUED
         assert (record.data.directory_override, record.data.filename_override) == ('albums', 'x.flac')
         assert rig.transfers.service.snapshot(record).destination == rig.root / 'downloads' / 'albums' / 'x.flac'
 
     async def test_the_destination_follows_the_settings_of_the_moment(self, rig: Rig, tmp_path: Path):
-        record = await rig.transfers.download('alice', REMOTE)
+        record = await rig.transfers.placement.download('alice', REMOTE)
         assert rig.transfers.service.snapshot(record).destination == rig.target
 
         rig.config = replace(rig.config, download=replace(rig.config.download, directory=tmp_path / 'other'))
@@ -352,20 +353,20 @@ class TestDownload:
         assert rig.transfers.service.snapshot(record).destination == tmp_path / 'other' / 'track.flac'
 
     async def test_an_existing_download_is_returned_as_it_is(self, rig: Rig):
-        first = await rig.transfers.download('alice', REMOTE)
-        second = await rig.transfers.download('alice', REMOTE, directory='elsewhere', paused=True)
+        first = await rig.transfers.placement.download('alice', REMOTE)
+        second = await rig.transfers.placement.download('alice', REMOTE, directory='elsewhere', paused=True)
 
         assert second is first
         assert (first.state, first.data.directory_override) == (S.QUEUED, None)
 
     async def test_a_paused_download_starts_paused(self, rig: Rig):
-        record = await rig.transfers.download('alice', REMOTE, paused=True)
+        record = await rig.transfers.placement.download('alice', REMOTE, paused=True)
 
         assert record.state is S.PAUSED
 
     async def test_a_directory_that_leaves_the_download_directory_is_refused(self, rig: Rig):
         with pytest.raises(UnsafeDownloadPathError):
-            await rig.transfers.download('alice', REMOTE, directory='../x')
+            await rig.transfers.placement.download('alice', REMOTE, directory='../x')
 
         assert len(rig.transfers.service) == 0
 
@@ -373,8 +374,8 @@ class TestDownload:
         rig.config = TransferConfig()
 
         with pytest.raises(ValueError, match='download directory'):
-            await rig.transfers.download('alice', REMOTE)
-        record = await rig.transfers.download('alice', REMOTE, directory=rig.root / 'absolute')
+            await rig.transfers.placement.download('alice', REMOTE)
+        record = await rig.transfers.placement.download('alice', REMOTE, directory=rig.root / 'absolute')
 
         assert record.data.directory_override == str(rig.root / 'absolute')
 
@@ -384,7 +385,7 @@ class TestDownload:
         rig = Rig(tmp_path, clock, scope, storage=MemoryDownloadStorage())
         rig.config = TransferConfig()
 
-        record = await rig.transfers.download('alice', REMOTE)
+        record = await rig.transfers.placement.download('alice', REMOTE)
 
         assert record.state is S.QUEUED
         await rig.transfers.stop()
@@ -576,9 +577,9 @@ class TestWait:
 class TestStop:
     async def test_what_runs_is_queued_again(self, rig: Rig):
         running = await rig.download(S.TRANSFERRING)
-        connecting = await rig.transfers.download('bob', REMOTE)
+        connecting = await rig.transfers.placement.download('bob', REMOTE)
         rig.transfers.runtime.workflow(connecting).move(connecting, S.CONNECTING)
-        paused = await rig.transfers.download('carol', REMOTE, paused=True)
+        paused = await rig.transfers.placement.download('carol', REMOTE, paused=True)
 
         await rig.transfers.stop()
 
@@ -609,7 +610,7 @@ class TestStop:
             with pytest.raises(ClientStoppedError):
                 await operation(record)
         with pytest.raises(ClientStoppedError):
-            await rig.transfers.download('alice', 'other')
+            await rig.transfers.placement.download('alice', 'other')
 
     async def test_no_try_starts_after_it(self, rig: Rig):
         await rig.transfers.stop()
@@ -1204,7 +1205,7 @@ class TestAbsoluteDestinationWithoutADownloadDirectory:
         rig.config = TransferConfig()
         destination = tmp_path / 'music'
         try:
-            record = await rig.transfers.download('alice', REMOTE, directory=destination)
+            record = await rig.transfers.placement.download('alice', REMOTE, directory=destination)
             snapshot = rig.transfers.service.snapshot(record)
             assert snapshot.destination == destination / 'track.flac'
 
@@ -1237,7 +1238,7 @@ class TestAbsoluteDestinationWithoutADownloadDirectory:
             download=DownloadConfig(incomplete_directory=tmp_path / 'partial', min_free_space=0)
         )
         try:
-            record = await rig.transfers.download('alice', REMOTE, directory=tmp_path / 'music')
+            record = await rig.transfers.placement.download('alice', REMOTE, directory=tmp_path / 'music')
             writer = await rig.storage.open_partial(  # type: ignore[attr-defined]
                 rig.transfers.service.snapshot(record), len(DATA), resume=False
             )
@@ -1255,7 +1256,7 @@ class TestAbsoluteDestinationWithoutADownloadDirectory:
         rig.config = TransferConfig()
         try:
             with pytest.raises(ValueError, match='download directory'):
-                await rig.transfers.download('alice', REMOTE, directory='albums')
+                await rig.transfers.placement.download('alice', REMOTE, directory='albums')
         finally:
             await rig.transfers.stop()
             await rig.storage.close()  # type: ignore[attr-defined]
@@ -1266,7 +1267,7 @@ class TestAbsoluteDestinationWithoutADownloadDirectory:
         rig = Rig(tmp_path, clock, scope)
         rig.config = TransferConfig()
         destination = tmp_path / 'music'
-        record = await rig.transfers.download('alice', REMOTE, directory=destination)
+        record = await rig.transfers.placement.download('alice', REMOTE, directory=destination)
         snapshot = rig.transfers.service.snapshot(record)
         writer = await rig.storage.open_partial(snapshot, len(DATA), resume=False)  # type: ignore[attr-defined]
         await writer.write(DATA)
@@ -1326,7 +1327,7 @@ class TestRestart:
         assert record.state is S.QUEUED
 
     async def test_the_destination_that_was_chosen_stays(self, rig: Rig):
-        record = await rig.transfers.download('alice', REMOTE, directory='albums', filename='x.flac')
+        record = await rig.transfers.placement.download('alice', REMOTE, directory='albums', filename='x.flac')
         await rig.transfers.runtime.abort(record)
 
         await rig.transfers.runtime.downloads.restart(record)
@@ -1426,7 +1427,7 @@ class TestSetDestination:
     async def test_the_file_goes_to_the_new_place(self, rig: Rig, state: TransferState):
         record = await rig.download(state)
 
-        await rig.transfers.set_destination(record, directory='albums', filename='x.flac')
+        await rig.transfers.placement.set_destination(record, directory='albums', filename='x.flac')
         await rig.transfers.runtime.downloads.finalise(record)
 
         expected = rig.root / 'downloads' / 'albums' / 'x.flac'
@@ -1434,11 +1435,11 @@ class TestSetDestination:
         assert expected.read_bytes() == DATA
 
     async def test_it_is_stored_and_what_is_left_out_stays(self, rig: Rig):
-        record = await rig.transfers.download('alice', REMOTE, directory='albums', filename='x.flac')
+        record = await rig.transfers.placement.download('alice', REMOTE, directory='albums', filename='x.flac')
 
-        await rig.transfers.set_destination(record, directory='other')
+        await rig.transfers.placement.set_destination(record, directory='other')
         assert rig.transfers.service.snapshot(record).destination == rig.root / 'downloads' / 'other' / 'x.flac'
-        await rig.transfers.set_destination(record, filename='y.flac')
+        await rig.transfers.placement.set_destination(record, filename='y.flac')
 
         assert rig.transfers.service.snapshot(record).destination == rig.root / 'downloads' / 'other' / 'y.flac'
         row = rig.store.rows[record.id]
@@ -1449,7 +1450,7 @@ class TestSetDestination:
         await rig.transfers.runtime.downloads.finalise(record)
 
         with pytest.raises(InvalidTransition, match='in its place'):
-            await rig.transfers.set_destination(record, directory='albums')
+            await rig.transfers.placement.set_destination(record, directory='albums')
 
         assert record.data.directory_override is None
 
@@ -1457,7 +1458,7 @@ class TestSetDestination:
         record = await rig.download(S.QUEUED, data=None)
 
         with pytest.raises(UnsafeDownloadPathError):
-            await rig.transfers.set_destination(record, directory='../x')
+            await rig.transfers.placement.set_destination(record, directory='../x')
 
         assert record.data.directory_override is None
 
@@ -1466,9 +1467,9 @@ class TestSetDestination:
         rig.config = TransferConfig()
 
         with pytest.raises(ValueError, match='download directory'):
-            await rig.transfers.set_destination(record, directory='albums')
+            await rig.transfers.placement.set_destination(record, directory='albums')
 
-        await rig.transfers.set_destination(record, directory=rig.root / 'absolute')
+        await rig.transfers.placement.set_destination(record, directory=rig.root / 'absolute')
         assert record.data.directory_override == str(rig.root / 'absolute')
 
     @pytest.mark.parametrize('use_links', [True, False])
@@ -1484,7 +1485,7 @@ class TestSetDestination:
                 await rig.transfers.runtime.downloads.finalise(record)
             rig.transfers.runtime.workflow(record).move(record, S.FAILED, failure())
 
-            await rig.transfers.set_destination(record, directory='albums')
+            await rig.transfers.placement.set_destination(record, directory='albums')
             await rig.transfers.runtime.downloads.finisher.complete_locked(record, resuming=True, recovering=True)
 
             expected = rig.root / 'downloads' / 'albums' / 'track.flac'
@@ -1512,7 +1513,7 @@ class TestSetDestination:
             rig.transfers.runtime.workflow(record).move(record, S.FAILED, failure())
 
             with pytest.raises(InvalidTransition):
-                await rig.transfers.set_destination(record, directory='albums')
+                await rig.transfers.placement.set_destination(record, directory='albums')
 
             assert (record.state, record.data.local_path) == (S.COMPLETE, rig.target)
             assert rig.target.read_bytes() == DATA
@@ -1539,7 +1540,7 @@ class TestSetDestination:
         record.data.incomplete_path.unlink()
 
         with pytest.raises(OSError, match='all there is'):
-            await rig.transfers.set_destination(record, directory='albums')
+            await rig.transfers.placement.set_destination(record, directory='albums')
 
         assert record.data.directory_override is None
         await rig.transfers.runtime.downloads.resume(record)
@@ -1549,7 +1550,7 @@ class TestSetDestination:
     async def test_the_place_that_it_has_already_leaves_a_finalisation_alone(self, rig: Rig):
         record = await self.failed(rig, 'fsync_dir')
 
-        await rig.transfers.set_destination(record)
+        await rig.transfers.placement.set_destination(record)
         assert record.state is S.FAILED and record.data.finalisation is not None
 
         await rig.transfers.runtime.downloads.resume(record)
@@ -1571,7 +1572,7 @@ class TestSetDestination:
         rig.target.unlink()
         rig.target.write_bytes(DATA)
 
-        await rig.transfers.set_destination(record, directory='albums')
+        await rig.transfers.placement.set_destination(record, directory='albums')
         await rig.transfers.runtime.abort(record)
 
         assert rig.target.read_bytes() == DATA

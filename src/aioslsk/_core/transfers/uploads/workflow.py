@@ -28,7 +28,8 @@ from ...._util.tickets import TicketGenerator
 from ....protocol import messages as m
 from ...ask import PeerSender, ServerSender, send_if_connected
 from ...shares.source import NotSharedError
-from ..attempts import REASON_READ_ERROR, AttemptOutcome, OutcomeKind, TransferAttempt
+from ..attempts import AttemptOutcome, OutcomeKind, TransferAttempt
+from ..reasons import REASON_READ_ERROR
 from ..record import ACTIVE, Phase, TransferRecord
 from ..retry import GivingUp, decide_failure, sample_jitter
 from ..schedule import Next
@@ -557,6 +558,10 @@ class Uploads(Workflow):
 
         self._speeds.append(speed)
         send_if_connected(self._server, m.SendUploadSpeed.Request(min(int(speed), MAX_UINT32)), what="upload speed")
+
+    def forget(self, record: TransferRecord) -> None:
+        self.cancel_timer(record.phase)
+        self.queue.forget(record)
 
     def _changed(self, record: TransferRecord, old: Phase, previous: TransferState | None) -> None:
         self.cancel_timer(old)
