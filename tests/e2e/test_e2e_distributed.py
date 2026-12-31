@@ -5,6 +5,8 @@ from aioslsk.protocol.messages import DistributedSearchRequest, EmbeddedDistribu
 from .mock.server import MockServer
 from .fixtures import mock_server, clients
 from .utils import (
+    add_to_branch,
+    wait_for_potential_parent,
     wait_until_clients_initialized,
     wait_until_client_has_parent,
     wait_until_client_has_no_parent,
@@ -52,10 +54,7 @@ class TestE2EDistributed:
         client1_user = client1.settings.credentials.username
         client2_user = client2.settings.credentials.username
 
-        await mock_server.send_potential_parents(client2_user, [client1_user])
-
-        await wait_until_client_has_parent(client2)
-        await wait_until_peer_has_parent(mock_server, client2_user, 1, client1_user)
+        await add_to_branch(mock_server, [client1, client2])
 
         # Verify CLIENT 1
         assert client1.distributed_network.parent is None
@@ -87,17 +86,11 @@ class TestE2EDistributed:
 
         ### Make CLIENT 1 parent of CLIENT 2
 
-        await mock_server.send_potential_parents(client2_user, [client1_user])
-
-        await wait_until_client_has_parent(client2)
-        await wait_until_peer_has_parent(mock_server, client2_user, 1, client1_user)
+        await add_to_branch(mock_server, [client1, client2])
 
         ### Make CLIENT 2 parent of CLIENT 3
 
-        await mock_server.send_potential_parents(client3_user, [client2_user])
-
-        await wait_until_client_has_parent(client3)
-        await wait_until_peer_has_parent(mock_server, client3_user, 2, client1_user)
+        await add_to_branch(mock_server, [client1, client2, client3])
 
         # Verify CLIENT 1
         assert client1.distributed_network.parent is None
@@ -143,14 +136,10 @@ class TestE2EDistributed:
         searching_user = 'user004'
 
         ### Make CLIENT 1 parent of CLIENT 2
-        await mock_server.send_potential_parents(client2_user, [client1_user])
-        await wait_until_client_has_parent(client2)
-        await wait_until_peer_has_parent(mock_server, client2_user, 1, client1_user)
+        await add_to_branch(mock_server, [client1, client2])
 
         ### Make CLIENT 2 parent of CLIENT 3
-        await mock_server.send_potential_parents(client3_user, [client2_user])
-        await wait_until_client_has_parent(client3)
-        await wait_until_peer_has_parent(mock_server, client3_user, 2, client1_user)
+        await add_to_branch(mock_server, [client1, client2, client3])
 
         # Perform search
         await mock_server.send_search_request(username=client1_user, sender=searching_user, query='bogus', ticket=1)
@@ -180,13 +169,9 @@ class TestE2EDistributed:
         client1, client2, client3 = clients
         users = [client.settings.credentials.username for client in clients]
 
-        await mock_server.send_potential_parents(users[1], [users[0]])
-        await wait_until_client_has_parent(client2)
-        await wait_until_peer_has_parent(mock_server, users[1], 1, users[0])
+        await add_to_branch(mock_server, [client1, client2])
 
-        await mock_server.send_potential_parents(users[2], [users[1]])
-        await wait_until_client_has_parent(client3)
-        await wait_until_peer_has_parent(mock_server, users[2], 2, users[0])
+        await add_to_branch(mock_server, [client1, client2, client3])
 
         received: list[bytes | None] = []
 
@@ -203,6 +188,40 @@ class TestE2EDistributed:
         await wait_for_search_request(client3)
 
         assert received == [len(search).to_bytes(4, 'little') + search] * 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("clients", [3], indirect=True)
+    async def test_select_parent_on_search(
+        self,
+        mock_server: MockServer,
+        clients: list[SoulSeekClient],
+    ):
+        """The first potential parent that sends a search becomes the parent"""
+        await set_upload_speed_for_clients(mock_server, clients)
+        await wait_until_clients_initialized(mock_server, amount=len(clients))
+
+        client1, client2, client3 = clients
+        user1, user2, user3 = [client.settings.credentials.username for client in clients]
+
+        # Repeated by the server as long as there is no parent
+        for _ in range(2):
+            await mock_server.send_potential_parents(user3, [user1, user2])
+            await wait_for_potential_parent(client3, user1)
+            await wait_for_potential_parent(client3, user2)
+
+        assert client3.distributed_network.parent is None
+        assert len(client1.distributed_network.children) == 1
+        assert len(client2.distributed_network.children) == 1
+        assert mock_server.find_peer_by_name(user3).user.enable_parent_search
+
+        await mock_server.send_search_request(username=user2, sender='user004', query='bogus', ticket=1)
+        await wait_for_search_request(client3)
+
+        assert client3.distributed_network.parent.username == user2
+        await wait_until_peer_has_parent(mock_server, user3, 1, user2)
+        async with asyncio.timeout(3):
+            while client1.distributed_network.children:
+                await asyncio.sleep(0.01)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("clients", [2], indirect=True)
@@ -225,6 +244,7 @@ class TestE2EDistributed:
         client2_user = client2.settings.credentials.username
         client2.settings.network.peer.connect_mode = PeerConnectMode.RACE
 
+        parent_added = asyncio.Event()
         replaced = asyncio.Event()
         connect_to_peer = client1.network._handle_connect_to_peer
 
@@ -234,7 +254,7 @@ class TestE2EDistributed:
                     await asyncio.sleep(0.01)
 
         async def replace_connection(message):
-            await wait_until_client_has_parent(client2)
+            await parent_added.wait()
             first_connection = client1.distributed_network.children[0].connection
             if close_first:
                 await first_connection.disconnect()
@@ -250,18 +270,72 @@ class TestE2EDistributed:
 
         client1.network._handle_connect_to_peer = replace_connection
 
-        await mock_server.send_potential_parents(client2_user, [client1_user])
+        await add_to_branch(mock_server, [client1, client2])
+        parent_added.set()
         async with asyncio.timeout(5):
             await replaced.wait()
 
-        await wait_until_parent_connection_incoming()
+        # If the first connection was closed before the second connection was
+        # made then the parent is selected again
+        await wait_for_potential_parent(client2, client1_user)
         await mock_server.send_search_request(username=client1_user, sender='user004', query='bogus', ticket=1)
         await wait_for_search_request(client2)
+        await wait_until_parent_connection_incoming()
 
         parent = client2.distributed_network.parent
         assert parent.username == client1_user
         assert parent.connection.incoming
         assert len(client2.network.get_active_peer_connections(client1_user, 'D')) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("clients", [3], indirect=True)
+    async def test_parent_changes_branch_values(
+        self,
+        mock_server: MockServer,
+        clients: list[SoulSeekClient],
+    ):
+        """The branch root gets a parent itself, its child should report the new
+        level and root to the server
+        """
+        await set_upload_speed_for_clients(mock_server, clients)
+        await wait_until_clients_initialized(mock_server, amount=len(clients))
+
+        client1, client2, client3 = clients
+        await add_to_branch(mock_server, [client2, client3])
+        await add_to_branch(mock_server, [client1, client2])
+
+        root = client1.settings.credentials.username
+        await wait_until_peer_has_parent(mock_server, client3.settings.credentials.username, 2, root)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("clients", [2], indirect=True)
+    async def test_parent_search_timeout(
+        self,
+        mock_server: MockServer,
+        clients: list[SoulSeekClient],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """The parent is still connected but stopped sending searches"""
+        monkeypatch.setattr('aioslsk.distributed.PARENT_SEARCH_TIMEOUT', 0.3)
+        await set_upload_speed_for_clients(mock_server, clients)
+        await wait_until_clients_initialized(mock_server, amount=len(clients))
+
+        client1, client2 = clients
+        await add_to_branch(mock_server, [client1, client2])
+
+        timeout_task = client2.distributed_network._parent_timeout_task
+        assert timeout_task.is_running()
+
+        # Use a shorter interval
+        await asyncio.gather(timeout_task.cancel(), return_exceptions=True)
+        timeout_task.interval = 0.05
+        timeout_task.start()
+
+        await wait_until_client_has_no_parent(client2)
+        user = mock_server.find_user_by_name(client2.settings.credentials.username)
+        async with asyncio.timeout(3):
+            while client1.distributed_network.children or not user.enable_parent_search:
+                await asyncio.sleep(0.01)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("clients", [2], indirect=True)
@@ -279,9 +353,7 @@ class TestE2EDistributed:
         client2_user = client2.settings.credentials.username
 
         ### Make CLIENT 1 parent of CLIENT 2
-        await mock_server.send_potential_parents(client2_user, [client1_user])
-        await wait_until_client_has_parent(client2)
-        await wait_until_peer_has_parent(mock_server, client2_user, 1, client1_user)
+        await add_to_branch(mock_server, [client1, client2])
 
         # Disconnect the parent
         await client1.stop()
@@ -310,9 +382,7 @@ class TestE2EDistributed:
         client2_user = client2.settings.credentials.username
 
         ### Make CLIENT 1 parent of CLIENT 2
-        await mock_server.send_potential_parents(client2_user, [client1_user])
-        await wait_until_client_has_parent(client2)
-        await wait_until_peer_has_parent(mock_server, client2_user, 1, client1_user)
+        await add_to_branch(mock_server, [client1, client2])
 
         # Disconnect the child
         await client2.stop()

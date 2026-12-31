@@ -60,6 +60,10 @@ UPNP_DEFAULT_SEARCH_TIMEOUT: int = 10
 UPNP_MAPPING_SERVICES: list[str] = ["WANIPC", "WANPPP"]
 POTENTIAL_PARENTS_CACHE_SIZE: int = 20
 """Maximum amount of potential parents stored"""
+PARENT_SEARCH_TIMEOUT: float = 60
+"""Timeout waiting for a search request from the distributed parent"""
+PARENT_SEARCH_CHECK_INTERVAL: float = 30
+"""Interval at which to check if the distributed parent has timed out"""
 DEFAULT_COMMAND_TIMEOUT: float = 10
 MIN_TRANSFER_MGMT_INTERVAL: float = 0.05
 MAX_TRANSFER_MGMT_INTERVAL: float = 0.25

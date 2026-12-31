@@ -86,7 +86,7 @@ Afterwards the :ref:`EmbeddedDistributedMessage` will be passed on to the childr
 Parent
 ------
 
-If :ref:`ToggleParentSearch` was enabled on the server the server will periodically send a list of :ref:`PotentialParents`. After getting a list of :ref:`PotentialParents` an attempt should be made to make a distributed connection to all peers in the list. If the connection is successful those peers will send the branch root and branch level. The module will select the first distributed connection that sent both values (except when branch level sent is 0) as the parent.
+If :ref:`ToggleParentSearch` was enabled on the server the server will periodically send a list of :ref:`PotentialParents`. After getting a list of :ref:`PotentialParents` an attempt should be made to make a distributed connection to all peers in the list. Peers in the list to which we are already connected or connecting are skipped, and the list is ignored if we have a parent. If the connection is successful those peers will send the branch root and branch level (the branch root can be missing if the branch level is 0). These values are stored until one of the peers sends a search request, the first one to do so is selected as the parent if both values are known.
 
 Setting the parent consists of cancelling all pending distributed connections and disconnecting all other distributed connections except the current children and other connections from the parent.
 
@@ -108,9 +108,9 @@ To the children:
 * Branch level: 2
 * Branch root: ``the root user``
 
-If a branch level or branch root is received on any connection other than the parent connection the connection should be disconnected. The exception is another connection from the parent itself, that connection replaces the parent connection. When a branch level or branch root is received from our parent after the initial values then our new branch level/root needs to advertised to the server and our children.
+If we have a parent and a branch level and branch root are received on any connection other than the parent connection the connection should be disconnected. The exception is another connection from the parent itself, that connection replaces the parent connection. When a branch level or branch root is received from our parent after the initial values then our new branch level/root needs to advertised to the server and our children.
 
-We lose the parent when the connection is lost. If no message is received from the parent after a timeout the parent connection should also be disconnected. When losing the parent the branch values should be adjusted again to the initial values after session initialization.
+We lose the parent when the connection is lost. If no search request is received from the parent or the server for 60 seconds the parent connection is also disconnected, this is checked every 30 seconds. Other messages from the parent do not count. When losing the parent the branch values should be adjusted again to the initial values after session initialization.
 
 
 Children

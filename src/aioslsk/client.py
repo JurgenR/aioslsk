@@ -90,6 +90,7 @@ class SoulSeekClient:
             self.peers,
             self.searches,
             self.server_manager,
+            self.distributed_network,
         ]
 
         self._MESSAGE_MAP = build_message_map(self)
