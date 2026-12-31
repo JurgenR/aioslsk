@@ -1,14 +1,67 @@
-.wy-table-responsive table td {
-    white-space: normal;
-}
+/* The theme centers tables and their headers */
+article table.align-default { margin-left: 0; margin-right: auto; }
+article table.align-default :is(th, td) { text-align: left; }
 
 /* Long names of code may break anywhere */
-.wy-table-responsive table.names {
+table.names {
     table-layout: fixed;
     width: 100%;
 }
 
-.wy-table-responsive table.names td code {
+table.names td,
+table.names td code {
     overflow-wrap: anywhere;
     white-space: normal;
+}
+
+/* Message pages: label beside value, compact tables aligned left */
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 0.25rem 1rem;
+}
+
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list > :is(dt, dd) {
+    margin: 0;
+}
+
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list .table-wrapper {
+    margin: 0;
+}
+
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list table {
+    margin: 0;
+    font-size: var(--font-size--small);
+}
+
+/* Every parameter table has the same columns, in the same places */
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list { grid-template-columns: 6rem minmax(0, 1fr); }
+
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list table { width: 100%; table-layout: fixed; }
+
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list :is(th, td) { text-align: left; overflow-wrap: anywhere; }
+
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(1) { width: 6%; }
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(2) { width: 22%; }
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(3) { width: 29%; }
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(4) { width: 15%; }
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(5) { width: 28%; }
+
+/* The data structures have the same five columns */
+#data-structures section table { width: 100%; table-layout: fixed; font-size: var(--font-size--small); }
+#data-structures section table :is(th, td) { text-align: left; overflow-wrap: anywhere; }
+#data-structures section table th:nth-child(1) { width: 6%; }
+#data-structures section table th:nth-child(2) { width: 22%; }
+#data-structures section table th:nth-child(3) { width: 29%; }
+#data-structures section table th:nth-child(4) { width: 15%; }
+#data-structures section table th:nth-child(5) { width: 28%; }
+
+/* Narrower parameter tables. The width for narrow screens, below, is the same value */
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list table,
+#data-structures section table { max-width: 34rem; margin-left: 0; margin-right: auto; }
+
+/* On a narrow screen the parameter tables keep their width and scroll sideways */
+@media (max-width: 46rem) {
+    :is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list table,
+    #data-structures section table { width: 34rem; max-width: none; }
 }

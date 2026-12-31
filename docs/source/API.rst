@@ -6,10 +6,6 @@ What is on this page is the public API. Everything in a module whose name starts
 and what is not listed here, can change at any moment. ``aioslsk.protocol``,
 :mod:`aioslsk.storage` and :attr:`.Client.raw` are provisional: they can change in a minor version
 
-.. contents::
-   :local:
-
-
 The client
 ==========
 
