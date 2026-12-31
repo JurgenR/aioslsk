@@ -358,6 +358,12 @@ def writes_fields(world: World) -> bool:
     return {'message': 'a line', 'username': 'alice', 'port': 2234}.items() <= line.items()
 
 
+def only_shows_alice(world: World) -> bool:
+    handler = world.names['handler']
+    records = [logging.makeLogRecord(fields) for fields in ({'username': 'alice'}, {'username': 'bob'}, {})]
+    return [bool(handler.filter(record)) for record in records] == [True, False, False]
+
+
 def client_of(world: World) -> Client:
     return world.names['client']
 
@@ -407,6 +413,7 @@ DONE: Mapping[str, Done] = {
     'raw': Done(('my_friend Hi!', 'UserStats')),
     'errors': Done(('the user cannot be reached',)),
     'logging': Done(check=lambda w: logging.getLogger('aioslsk').level == logging.INFO),
+    'logging-filter': Done(check=only_shows_alice),
     'logging-fields': Done(check=writes_fields),
     'settings': Done(check=lambda w: w.names['config'].transfers.upload_slots == 4),
     'version-2': Done(check=lambda w: downloaded(w) and w.heard == ['Done']),

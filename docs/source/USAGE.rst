@@ -912,7 +912,28 @@ Fields
 ------
 
 A line about a connection, a transfer or a user also has its data as fields of the
-:class:`logging.LogRecord`. This is what can be used to find all lines about one user or one transfer:
+:class:`logging.LogRecord`. With those you can find all lines about one user or one transfer. This only
+shows the lines about ``alice``:
+
+.. code-block:: python
+   :name: logging-filter
+
+   import logging
+
+   def about_alice(record: logging.LogRecord) -> bool:
+       return getattr(record, 'username', None) == 'alice'
+
+   handler = logging.StreamHandler()
+   handler.addFilter(about_alice)
+   logger = logging.getLogger('aioslsk')
+   logger.addHandler(handler)
+   logger.setLevel(logging.DEBUG)
+
+
+Add the filter to the handler. A filter on the ``aioslsk`` logger does not see the lines of the loggers
+below it
+
+These are the fields:
 
 =================== ================================================================================
 Field               What it is
@@ -928,8 +949,24 @@ Field               What it is
 ``reason``          Why a connection ended, or why a transfer was tried again, failed or was refused
 =================== ================================================================================
 
-A line only has the fields that are known for it. What ``reason`` can be depends on the line, a later
-version can have more of them:
+Which of them a line has depends on what it is about:
+
+=============================== ====================================================================
+Line about                      Fields
+=============================== ====================================================================
+A transfer                      ``transfer_id``, ``direction``, ``username``, ``remote_path`` and
+                                ``state``
+A connection with a user        ``host``, ``port``, ``connection_type`` and ``username``
+The connection with the server  ``host``, ``port`` and ``connection_type``
+A file that we refuse to a user The ones of the connection, ``remote_path`` and ``reason``
+Something else about a user     ``username``
+=============================== ====================================================================
+
+Some lines have one more, such as ``remote_path`` when an upload could not be queued. Lines about the
+client itself, such as those of a scan, have none
+
+``reason`` is there when something ended, failed or was refused. What it can be depends on the line, a
+later version can have more of them:
 
 ======================================= ============================================================
 Line about                              ``reason``
@@ -939,8 +976,7 @@ A connection that ended                 ``requested``, ``eof``, ``read_error``, 
                                         ``connect_failed`` or ``unknown``
 A transfer that is tried again or fails The value of a :class:`.TransferFailure`, such as
                                         ``connection_failed``
-A download that the user refuses for    ``temporarily_refused``
-now
+A download that is refused for now      ``temporarily_refused``
 An upload that we refuse                The name of a :class:`.RejectReason` in lower case, such as
                                         ``too_many_files``
 ======================================= ============================================================

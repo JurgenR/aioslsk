@@ -35,6 +35,8 @@ What is new
 * **A scan only reads what changed**, and can exclude files and directories. Millions of files can be
   shared without holding up the client
 * **Limits** on what others can ask for, and speeds that can be changed at any time
+* **Log lines have their data as fields**, so you can find all lines about one user or one transfer. See
+  the part about logging in :doc:`./USAGE`
 
 
 Before you use it
