@@ -390,10 +390,17 @@ already received:
    number of failures and the time of the next try
 
    The library waits about 10 seconds before it tries again. That time doubles with every failure,
-   up to 10 minutes, and starts over when the download makes progress. The file is requested sooner
-   when the user goes offline and comes back. :class:`~aioslsk.config.RetryPolicy` has these times.
-   It can also set a maximum number of failures, after which the download is ``FAILED``. There is
-   none by default
+   up to 10 minutes, and starts over when the download makes progress.
+   :class:`~aioslsk.config.RetryPolicy` has these times. It can also set a maximum number of failures,
+   after which the download is ``FAILED``. There is none by default
+
+   The file is requested sooner when:
+
+   * The user goes offline and comes back
+   * The client logs in again and the user is online
+   * It was not possible to connect to the user, and then another download from this user shows that
+     it is possible again
+   * You pause the download and resume it
 
 **TEMPORARILY_REFUSED**
    The other user is online but did not add the file to the upload queue. The user can accept it later.
