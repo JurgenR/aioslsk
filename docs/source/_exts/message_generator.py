@@ -254,7 +254,7 @@ def _create_type_nodes(type_cls: type, subtype_cls: Optional[type] = None) -> li
 
 
 def _create_description(state: RSTState, type_cls: type) -> Optional[nodes.paragraph]:
-    description = type_cls.__doc__
+    description = _get_docstring(type_cls)
     if not description:
         return None
 
@@ -266,8 +266,20 @@ def _create_description(state: RSTState, type_cls: type) -> Optional[nodes.parag
     return description_node
 
 
-def _generate_doctree(env: BuildEnvironment, type_cls: type):
+def _get_docstring(type_cls: type) -> Optional[str]:
+    """Returns the docstring that was written for the class. A dataclass without
+    one gets its definition as docstring, for example ``Name(field: 'int')``,
+    this is not returned
+    """
     docstring = type_cls.__doc__
+    if docstring and docstring.startswith(f'{type_cls.__name__}('):
+        return None
+
+    return docstring
+
+
+def _generate_doctree(env: BuildEnvironment, type_cls: type):
+    docstring = _get_docstring(type_cls)
     if not docstring:
         return None
 
