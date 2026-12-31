@@ -288,6 +288,26 @@ class TestE2EDistributed:
         assert len(client2.network.get_active_peer_connections(client1_user, 'D')) == 1
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("clients", [3], indirect=True)
+    async def test_parent_changes_branch_values(
+        self,
+        mock_server: MockServer,
+        clients: list[SoulSeekClient],
+    ):
+        """The branch root gets a parent itself, its child should report the new
+        level and root to the server
+        """
+        await set_upload_speed_for_clients(mock_server, clients)
+        await wait_until_clients_initialized(mock_server, amount=len(clients))
+
+        client1, client2, client3 = clients
+        await add_to_branch(mock_server, [client2, client3])
+        await add_to_branch(mock_server, [client1, client2])
+
+        root = client1.settings.credentials.username
+        await wait_until_peer_has_parent(mock_server, client3.settings.credentials.username, 2, root)
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("clients", [2], indirect=True)
     async def test_parent_search_timeout(
         self,

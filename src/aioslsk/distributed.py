@@ -329,6 +329,31 @@ class DistributedNetwork(BaseManager):
         root, level = self._get_advertised_branch_values()
         await self.send_messages_to_children(DistributedBranchLevel.Request(level), DistributedBranchRoot.Request(root))
 
+    async def _notify_of_changed_branch_values(self, previous_values: Optional[tuple[str, int]]):
+        """Notifies the server and children after our parent advertised new
+        values. Nothing is sent if this didn't change our own values
+
+        :param previous_values: root and level we advertised before the change,
+            `None` if there was no session
+        """
+        if not self._session or previous_values is None:
+            logger.debug("skipping notifying of branch values, not connected to server")
+            return
+
+        root, level = self._get_advertised_branch_values()
+        previous_root, previous_level = previous_values
+
+        messages: list[MessageDataclass] = []
+        if level != previous_level:
+            messages.append(BranchLevel.Request(level))
+
+        if root != previous_root:
+            messages.append(BranchRoot.Request(root))
+
+        if messages:
+            await self._network.send_server_messages(*messages)
+            await self._notify_children_of_branch_values()
+
     def _get_advertised_child_depth(self) -> int:
         """Returns the depth of the tree below us: one more than the highest depth
         advertised by our children or 0 if none of them advertised a depth
@@ -575,6 +600,7 @@ class DistributedNetwork(BaseManager):
             logger.warning("distributed peer object not found for connection: %s : %s", connection, message)
             return
 
+        previous_values = self._get_advertised_branch_values() if self._session else None
         peer.branch_level = message.level
 
         # Branch root is not always sent in case the peer advertises branch
@@ -586,7 +612,7 @@ class DistributedNetwork(BaseManager):
             await self._check_if_parent_connection(peer)
         else:
             logger.info("parent advertised new branch level : %d", message.level)
-            await self._notify_children_of_branch_values()
+            await self._notify_of_changed_branch_values(previous_values)
 
     @on_message(DistributedBranchRoot.Request)
     async def _on_distributed_branch_root(
@@ -608,12 +634,13 @@ class DistributedNetwork(BaseManager):
         if peer.branch_root == message.username:
             return
 
+        previous_values = self._get_advertised_branch_values() if self._session else None
         peer.branch_root = message.username
         if peer != self.parent:
             await self._check_if_parent_connection(peer)
         else:
             logger.info("parent advertised new branch root : %s", message.username)
-            await self._notify_children_of_branch_values()
+            await self._notify_of_changed_branch_values(previous_values)
 
     @on_message(DistributedChildDepth.Request)
     async def _on_distributed_child_depth(

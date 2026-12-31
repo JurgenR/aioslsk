@@ -627,6 +627,55 @@ class TestDistributedNetwork:
         assert distributed_network.parent is None
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'message,server_messages,values',
+        [
+            (DistributedBranchLevel.Request(3), [BranchLevel.Request(4)], (4, 'root')),
+            (DistributedBranchRoot.Request('root2'), [BranchRoot.Request('root2')], (2, 'root2')),
+            # The parent became the branch root
+            (DistributedBranchLevel.Request(0), [BranchLevel.Request(1), BranchRoot.Request('parent')], (1, 'parent')),
+            # Not changed
+            (DistributedBranchLevel.Request(1), [], None),
+            (DistributedBranchRoot.Request('root'), [], None),
+        ],
+    )
+    async def test_parentChangesBranchValues_shouldNotifyServerAndChildren(
+        self, distributed_network: DistributedNetwork, message, server_messages: list, values: Optional[tuple]
+    ):
+        connection = await add_potential_parent(distributed_network, 'parent')
+        parent = distributed_network.get_distributed_peer(connection)
+        parent.branch_level, parent.branch_root = 1, 'root'
+        distributed_network.parent = parent
+        child = DistributedPeer(username='child', connection=Mock())
+        distributed_network.children = [child]
+
+        await receive(distributed_network, connection, message)
+
+        assert distributed_network._network.send_server_messages.await_args_list == (
+            [call(*server_messages)] if server_messages else []
+        )
+        assert child.connection.queue_messages.call_args_list == (
+            [call(DistributedBranchLevel.Request(values[0]), DistributedBranchRoot.Request(values[1]))]
+            if values
+            else []
+        )
+
+    @pytest.mark.asyncio
+    async def test_parentChangesBranchValues_noSession_shouldStore(self, distributed_network: DistributedNetwork):
+        connection = await add_potential_parent(distributed_network, 'parent')
+        parent = distributed_network.get_distributed_peer(connection)
+        parent.branch_level, parent.branch_root = 1, 'root'
+        distributed_network.parent = parent
+        distributed_network._session = None
+
+        await receive(
+            distributed_network, connection, DistributedBranchLevel.Request(3), DistributedBranchRoot.Request('root2')
+        )
+
+        assert (parent.branch_level, parent.branch_root) == (3, 'root2')
+        distributed_network._network.send_server_messages.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_searchFromChild_shouldNotSetParent(self, distributed_network: DistributedNetwork):
         connection = await add_potential_parent(distributed_network, 'child')
         distributed_network.children = [distributed_network.get_distributed_peer(connection)]
