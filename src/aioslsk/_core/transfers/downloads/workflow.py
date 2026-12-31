@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
-import logging
 from pathlib import Path
 
 from ...._model.enums import (
@@ -23,6 +22,7 @@ from ...._model.transfers import FailureInfo, QueueInfo, RetryInfo
 from ...._transport.connection import MessageConnection
 from ...._transport.requests import RequestRegistry
 from ...._util.clock import epoch_to_datetime
+from ...._util.log import FieldLogger
 from ...ask import PeerSender
 from ..attempts import AttemptOutcome, OutcomeKind, TransferAttempt
 from ..reasons import REASON_CANCELLED, REASON_COMPLETE, REASON_QUEUED, failure_for_reason, is_temporary
@@ -38,7 +38,7 @@ from .requester import QueueRequester
 
 __all__ = ['STATUS_TIMEOUT', 'Downloads']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 STATUS_TIMEOUT: float = 30.0
 """Seconds to wait for the status of a user before a download is asked for
@@ -286,7 +286,7 @@ class Downloads(Workflow):
         """The file is asked for again later. This is not a failure: it says
         nothing about whether the peer or the file is there
         """
-        logger.debug("%s : refused for now : %s", record, reason)
+        logger.debug("%s : refused for now : %s", record, reason, extra={'reason': QueueWait.TEMPORARILY_REFUSED.value})
         self._retire(record)
 
         # Not in the queue of the peer, a place that still comes is not one

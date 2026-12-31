@@ -13,7 +13,6 @@ reaches through the log
 from __future__ import annotations
 
 import errno
-import logging
 from pathlib import Path
 from typing import Protocol
 
@@ -23,6 +22,7 @@ from ...._model.errors import StoreError, UnsafeDownloadPathError
 from ...._model.storage import DownloadStorage, RecoveryKind
 from ...._model.transfers import FailureInfo
 from ...._util.config_view import ConfigView
+from ...._util.log import FieldLogger
 from ...storage.filesystem import FileSystemDownloadStorage
 from ..record import TransferRecord
 from ..service import StaleTransferError, TransferService
@@ -30,7 +30,7 @@ from .destination import DestinationPlanner
 
 __all__ = ['StorageFinisher']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 FINALISABLE: frozenset[TransferState] = frozenset(
     {TransferState.QUEUED, TransferState.CONNECTING, TransferState.TRANSFERRING}

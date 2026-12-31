@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-import logging
 import socket
 from collections.abc import Callable, Hashable
 from typing import TypeVar
@@ -13,12 +12,13 @@ from .._model.config import Credentials, NetworkConfig
 from .._model.errors import AuthenticationError
 from .._util.clock import Clock, SystemClock
 from .._util.config_view import ConfigView
+from .._util.log import FieldLogger
 from .._util.tasks import TaskScope
 from .._util.timers import BackgroundTask
 from ..protocol import messages as m
 from ..protocol.codec import Channel
 from ..protocol.primitives import MessageDataclass, calc_md5
-from .connection import MessageConnection
+from .connection import ConnectionLabel, MessageConnection
 from .constants import (
     SERVER_CONNECT_TIMEOUT,
     SERVER_KEEPALIVE_COUNT,
@@ -42,7 +42,7 @@ __all__ = [
     'ServerLink',
 ]
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 R = TypeVar('R', bound=MessageDataclass)
 
@@ -167,7 +167,7 @@ class ServerLink:
             raise RuntimeError("already connected")
 
         config = self._config()
-        logger.debug("connecting to server %s:%d", config.server_host, config.server_port)
+        logger.debug("%s connecting", ConnectionLabel(config.server_host, config.server_port, None))
         try:
             async with self._clock.timeout(SERVER_CONNECT_TIMEOUT):
                 reader, writer = await asyncio.open_connection(config.server_host, config.server_port)

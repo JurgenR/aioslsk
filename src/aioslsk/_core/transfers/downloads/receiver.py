@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import errno
-import logging
 from typing import Protocol
 
 from ...._model.enums import AttemptStep, TransferFailure
@@ -12,6 +11,7 @@ from ...._model.storage import DownloadStorage, PartialWriter
 from ...._transport.connection import FileConnection
 from ...._transport.errors import ConnectionLost
 from ...._util.clock import Clock
+from ...._util.log import FieldLogger
 from ...._util.tasks import run_to_completion
 from ....protocol import messages as m
 from ..attempts import AttemptOutcome, AttemptRunner, TransferAttempt
@@ -21,7 +21,7 @@ from ..service import TransferService
 
 __all__ = ['DownloadReceiver']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 FILE_CONNECTION_TIMEOUT: float = 60.0
 """Seconds that the peer has to open the connection that carries the file"""

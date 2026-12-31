@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from datetime import datetime
-import logging
 from typing import Protocol, TypeVar
 
 from ..._model.enums import UploadPermission, UserStatus
@@ -20,6 +19,7 @@ from ..._transport.requests import RequestRegistry
 from ..._transport.router import Router
 from ..._util.clock import Clock, epoch_to_datetime
 from ..._util.coalescer import Coalescer
+from ..._util.log import FieldLogger
 from ..._util.tasks import TaskScope, run_uninterruptible
 from ..._util.tickets import TicketGenerator
 from ...protocol import messages as m
@@ -34,7 +34,7 @@ __all__ = [
     'UserService',
 ]
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 R = TypeVar('R', bound=MessageDataclass)
 
@@ -106,7 +106,7 @@ class UserService:
             except (TimeoutError, ConnectionLost):
                 # The tracker goes on asking, the snapshot is filled when
                 # the answer comes
-                logger.debug("no response yet to tracking of user %s", username)
+                logger.debug("no response yet to tracking of user %s", username, extra={'username': username})
 
             except BaseException:
                 # The caller never gets a handle to give the reference back
@@ -248,7 +248,12 @@ def to_user_info(username: str, message: m.PeerUserInfoReply.Request) -> UserInf
             permissions = UploadPermission(message.upload_permissions)
 
         except ValueError:
-            logger.debug("unknown upload permission %d for user %s", message.upload_permissions, username)
+            logger.debug(
+                "unknown upload permission %d for user %s",
+                message.upload_permissions,
+                username,
+                extra={'username': username},
+            )
 
     return UserInfo(
         username,

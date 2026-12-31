@@ -6,7 +6,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from ipaddress import IPv4Address
-import logging
 from typing import Any, Protocol
 
 from async_upnp_client.aiohttp import AiohttpRequester
@@ -16,6 +15,7 @@ from async_upnp_client.profiles.igd import IgdDevice
 from async_upnp_client.search import async_search
 from async_upnp_client.ssdp import SSDP_IP_V4, SSDP_PORT
 
+from .._util.log import FieldLogger
 from .._util.tasks import TaskScope
 from .._util.timers import BackgroundTask
 from .constants import (
@@ -35,7 +35,7 @@ __all__ = [
     'UpnpGateway',
 ]
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 SPECIFIED_ARRAY_INDEX_INVALID: int = 713
 """The error code of a router that has no more mappings to list"""

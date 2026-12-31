@@ -12,11 +12,12 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 from collections.abc import Callable
-import logging
 
+from ...._model.enums import TransferFailure
 from ...._model.errors import PeerError
 from ...._transport.errors import ConnectionLost
 from ...._transport.requests import RequestRegistry
+from ...._util.log import FieldLogger
 from ...._util.tasks import ScopeClosedError, TaskScope
 from ....protocol import messages as m
 from ...ask import PeerSender
@@ -24,7 +25,7 @@ from ..record import Requested, TransferRecord
 
 __all__ = ['QueueRequester', 'RequestDone']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 PLACE_IN_QUEUE_TIMEOUT: float = 30.0
 """Seconds that a peer has to tell us the place in its queue"""
@@ -105,7 +106,12 @@ class QueueRequester:
             await self._peers.send(record.username, m.PeerTransferQueue.Request(record.remote_path))
 
         except (PeerError, ConnectionLost) as exc:
-            logger.debug("%s : failed to send request : %r", record, exc)
+            logger.debug(
+                "%s : failed to send request : %r",
+                record,
+                exc,
+                extra={'reason': TransferFailure.CONNECTION_FAILED.value},
+            )
             return exc
 
         return None
@@ -118,7 +124,7 @@ class QueueRequester:
 
         if request.cancelled:
             if task.exception() is not None:
-                logger.debug("cancelled request failed", exc_info=task.exception())
+                logger.debug("%s : cancelled request failed", request.record, exc_info=task.exception())
 
             return  # nobody wants to know
 

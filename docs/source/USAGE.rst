@@ -904,5 +904,109 @@ A log has the names of users, files and directories, and addresses. Look at it b
 others. Passwords are not in it
 
 The names of the loggers below ``aioslsk`` and the text of the lines are not part of the public API,
-use the events to react to something. Messages of the protocol are not logged,
-:meth:`.Raw.observe` shows them
+use the events to react to something. The fields in the next section are, a line can have others that
+are not. Messages of the protocol are not logged, :meth:`.Raw.observe` shows them
+
+
+Fields
+------
+
+A line about a connection, a transfer or a user also has its data as fields of the
+:class:`logging.LogRecord`. With those you can find all lines about one user or one transfer. This only
+shows the lines about ``alice``:
+
+.. code-block:: python
+   :name: logging-filter
+
+   import logging
+
+   def about_alice(record: logging.LogRecord) -> bool:
+       return getattr(record, 'username', None) == 'alice'
+
+   handler = logging.StreamHandler()
+   handler.addFilter(about_alice)
+   logger = logging.getLogger('aioslsk')
+   logger.addHandler(handler)
+   logger.setLevel(logging.DEBUG)
+
+
+Add the filter to the handler. A filter on the ``aioslsk`` logger does not see the lines of the loggers
+below it
+
+These are the fields:
+
+=================== ================================================================================
+Field               What it is
+=================== ================================================================================
+``username``        The other user
+``host``            Address of the other end of a connection
+``port``            Port of the other end of a connection
+``connection_type`` ``S``, ``P``, ``F`` or ``D``, as at the start of a line
+``transfer_id``     The id of the transfer, :attr:`.Transfer.id`
+``direction``       ``download`` or ``upload``
+``remote_path``     The path of the file, as the user who shares it names it
+``state``           The state of the transfer when the line was written
+``reason``          Why a connection ended, or why a transfer was tried again, failed or was refused
+=================== ================================================================================
+
+Which of them a line has depends on what it is about:
+
+=============================== ====================================================================
+Line about                      Fields
+=============================== ====================================================================
+A transfer                      ``transfer_id``, ``direction``, ``username``, ``remote_path`` and
+                                ``state``
+A connection with a user        ``host``, ``port``, ``connection_type`` and ``username``
+The connection with the server  ``host``, ``port`` and ``connection_type``
+A file that we refuse to a user The ones of the connection, ``remote_path`` and ``reason``
+Something else about a user     ``username``
+=============================== ====================================================================
+
+Some lines have one more, such as ``remote_path`` when an upload could not be queued. Lines about the
+client itself, such as those of a scan, have none
+
+``reason`` is there when something ended, failed or was refused. What it can be depends on the line, a
+later version can have more of them:
+
+======================================= ============================================================
+Line about                              ``reason``
+======================================= ============================================================
+A connection that ended                 ``requested``, ``eof``, ``read_error``, ``write_error``,
+                                        ``timeout``, ``protocol_error``, ``overloaded``,
+                                        ``connect_failed`` or ``unknown``
+A transfer that is tried again or fails The value of a :class:`.TransferFailure`, such as
+                                        ``connection_failed``
+A download that is refused for now      ``temporarily_refused``
+An upload that we refuse                The name of a :class:`.RejectReason` in lower case, such as
+                                        ``too_many_files``
+======================================= ============================================================
+
+This writes every line as JSON:
+
+.. code-block:: python
+   :name: logging-fields
+
+   import json
+   import logging
+
+   FIELDS = (
+       'username', 'host', 'port', 'connection_type',
+       'transfer_id', 'direction', 'remote_path', 'state', 'reason',
+   )
+
+   class JsonFormatter(logging.Formatter):
+       def format(self, record: logging.LogRecord) -> str:
+           line = {'level': record.levelname, 'message': record.getMessage()}
+           line.update({name: getattr(record, name) for name in FIELDS if hasattr(record, name)})
+           if record.exc_info:
+               line['exception'] = self.formatException(record.exc_info)
+
+           return json.dumps(line)
+
+   handler = logging.StreamHandler()
+   handler.setFormatter(JsonFormatter())
+   logging.getLogger('aioslsk').addHandler(handler)
+
+
+The fields have the names of users and files exactly as they are, also with a line break in it. The
+text of a line does not, so be careful with a field in a format that is plain text

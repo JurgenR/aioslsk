@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-import logging
 from types import TracebackType
 from typing import Protocol, Self
 import weakref
@@ -12,10 +11,11 @@ from .._model.enums import RemoteSharesStatus
 from .._model.errors import AioSlskError
 from .._model.shares import DirectoryListing, RemoteDirectory, RemoteFile
 from .._model.types import ListingId
+from .._util.log import FieldLogger
 
 __all__ = ['RemoteShares']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 
 class OpenedList(Protocol):
@@ -49,7 +49,9 @@ class OpenedList(Protocol):
 def _warn_unclosed(opened: OpenedList) -> None:
     if not opened.closed:
         logger.warning(
-            "shares of %r were discarded without close(), data remains on disk until the client stops", opened.username
+            "shares of %r were discarded without close(), data remains on disk until the client stops",
+            opened.username,
+            extra={'username': opened.username},
         )
 
 

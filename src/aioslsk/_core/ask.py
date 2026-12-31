@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Generator, Hashable
 from contextlib import AbstractContextManager, contextmanager
-import logging
 from typing import Protocol, TypeVar
 
 from .._model.errors import NotConnectedError, PeerError, RequestTimeoutError
@@ -12,6 +11,7 @@ from .._transport.connection import MessageConnection
 from .._transport.constants import SERVER_REQUEST_TIMEOUT
 from .._transport.errors import ConnectionLost
 from .._transport.requests import NO_KEY, RequestRegistry
+from .._util.log import FieldLogger
 from ..protocol.primitives import MessageDataclass
 
 __all__ = [
@@ -27,7 +27,7 @@ __all__ = [
     'to_not_connected',
 ]
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 R = TypeVar('R', bound=MessageDataclass)
 

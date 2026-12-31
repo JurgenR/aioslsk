@@ -39,6 +39,7 @@ from .._transport.types import CloseReason
 from .._util.backoff import BACKOFF_JITTER, backoff
 from .._util.clock import Clock, SystemClock
 from .._util.config_view import ConfigView
+from .._util.log import FieldLogger
 from .._util.tasks import TaskScope
 from ..protocol import messages as m
 from .ask import ask, send_if_connected
@@ -49,7 +50,7 @@ __all__ = [
     'SessionParticipant',
 ]
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 PRIVILEGES_MARGIN = timedelta(minutes=1)
 """How far the time that is left of our privileges can be from what we expect
@@ -287,7 +288,7 @@ class Session:
         if self._state is not ClientState.READY:
             return
 
-        logger.info("connection to the server closed : %s", reason.value)
+        logger.info("connection to the server closed : %s", reason.value, extra={'reason': reason.name.lower()})
         kicked, self._kicked = self._kicked, False
         if kicked:
             self._lose(ClientState.DISCONNECTED, StateReason.KICKED)

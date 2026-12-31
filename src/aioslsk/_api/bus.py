@@ -21,7 +21,6 @@ from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Hashable
 from dataclasses import dataclass
 import inspect
-import logging
 from types import TracebackType
 from typing import Generic, Self, TypeVar, cast
 
@@ -29,6 +28,7 @@ from .._model.enums import OverflowPolicy
 from .._model.errors import ClientStoppedError, SubscriptionOverflowError
 from .._model.events import Event
 from .._util.clock import Clock, SystemClock
+from .._util.log import FieldLogger
 from .._util.tasks import TaskScope
 
 __all__ = [
@@ -38,7 +38,7 @@ __all__ = [
     'Subscription',
 ]
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 DEFAULT_MAXSIZE: int = 10_000
 DROP_WARNING_INTERVAL: int = 10_000

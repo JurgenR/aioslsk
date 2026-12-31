@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-import logging
 
 from ..._transport.errors import ConnectionLost
 from ..._transport.requests import RequestRegistry
 from ..._util.clock import Clock
+from ..._util.log import FieldLogger
 from ..._util.tasks import TaskScope
 from ...protocol import messages as m
 from ...protocol.primitives import MessageDataclass
@@ -24,7 +24,7 @@ __all__ = [
     'Tracker',
 ]
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 ADD_TIMEOUT: float = 10.0
 """Seconds to wait for the answer to an add"""
@@ -124,10 +124,17 @@ class Tracker:
 
             except TimeoutError:
                 if delay is None:
-                    logger.warning("no response to tracking of user %s, giving up", username)
+                    logger.warning(
+                        "no response to tracking of user %s, giving up", username, extra={'username': username}
+                    )
                     return
 
-                logger.debug("no response to tracking of user %s, retrying in %s seconds", username, delay)
+                logger.debug(
+                    "no response to tracking of user %s, retrying in %s seconds",
+                    username,
+                    delay,
+                    extra={'username': username},
+                )
                 await self._clock.sleep(delay)
 
     def _send(self, message: MessageDataclass) -> None:

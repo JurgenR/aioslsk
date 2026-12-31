@@ -9,6 +9,9 @@
   only in ``_util``: every timer goes through the controllable clock
 * nothing touches the host's global state: no ``logging.basicConfig``, no
   loop exception handler
+* the layers that know connections, transfers and users log with a
+  ``FieldLogger``: with another logger a line has no fields, and nobody would
+  notice
 * the downloads, the uploads and the code that they share decide when a
   transfer changes state, and the runtime does for the operations of the
   application. All of them go through ``Workflow.move()``, and only the
@@ -43,6 +46,9 @@ CLOCK_METHODS = frozenset({'call_later', 'call_at'})
 CLOCK_HOME = '_util'
 
 GLOBAL_STATE_NAMES = frozenset({'basicConfig', 'set_exception_handler'})
+
+FIELD_LOGGING = frozenset({'_api', '_core', '_transport'})
+"""The packages whose lines have fields"""
 
 TRANSFERS = Path('_core') / 'transfers'
 STATE_OWNER = TRANSFERS / 'service.py'
@@ -98,6 +104,7 @@ def check_file(path: Path, relative: Path) -> Iterator[Violation]:
     tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
     yield from _lifecycle(tree, relative)
     in_util = relative.parts[:1] == (CLOCK_HOME,)
+    has_fields = relative.parts[0] in FIELD_LOGGING
 
     # Names bound by `from asyncio import sleep` and the like count as well
     imported: dict[str, tuple[str, str]] = {}
@@ -115,6 +122,9 @@ def check_file(path: Path, relative: Path) -> Iterator[Violation]:
                 yield Violation(
                     relative, node.lineno, 'global-state', f"{name}: the library never touches global state"
                 )
+
+            if name == 'getLogger' and has_fields:
+                yield Violation(relative, node.lineno, 'logger', "getLogger: use a FieldLogger")
 
         if isinstance(node, ast.Call) and not in_util:
             owner, name = _name_of(node.func)

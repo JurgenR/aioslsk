@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Sequence
 import dataclasses
-import logging
 from typing import Protocol
 
 from .._model.config import Config
@@ -23,6 +22,7 @@ from .._model.events import (
     UserUnblocked,
 )
 from .._util.config_view import ConfigView
+from .._util.log import FieldLogger
 
 __all__ = [
     'ConfigHolder',
@@ -31,7 +31,7 @@ __all__ = [
     'restart_required',
 ]
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 
 class ConfigHook(Protocol):

@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import enum
-import logging
 from typing import Protocol
 
 from .._model.distributed import DistributedSnapshot
@@ -29,6 +28,7 @@ from .._transport.errors import ConnectionLost, ConnectionOverloaded
 from .._transport.router import Router
 from .._transport.types import CloseReason, Endpoint, PeerKind
 from .._util.clock import Clock, TimerHandle
+from .._util.log import FieldLogger
 from .._util.tasks import ScopeClosedError, TaskScope
 from ..protocol import messages as m
 from ..protocol.primitives import MessageDataclass
@@ -38,7 +38,7 @@ from .session import SessionInfo
 
 __all__ = ['Distributed', 'ParentParameters', 'Position']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 DEFAULT_MIN_SPEED: int = 1
 """Used until the server tells, in KiB per second"""
@@ -345,7 +345,7 @@ class Distributed:
             connection = await self._connector.connect(username, PeerKind.DISTRIBUTED, address=address)
 
         except PeerError as exc:
-            logger.debug("failed to connect to potential parent %s : %s", username, exc)
+            logger.debug("failed to connect to potential parent %s : %s", username, exc, extra={'username': username})
             return
 
         assert isinstance(connection, MessageConnection)
@@ -361,7 +361,10 @@ class Distributed:
     def _give_up(self, peer: _Peer) -> None:
         """A user that can be a parent did not tell its place in time"""
         logger.debug(
-            "rejected distributed parent %s : no branch position after %d seconds", peer.username, CANDIDATE_TIMEOUT
+            "rejected distributed parent %s : no branch position after %d seconds",
+            peer.username,
+            CANDIDATE_TIMEOUT,
+            extra={'username': peer.username},
         )
         self._drop(peer, CloseReason.TIMEOUT)
 
@@ -401,12 +404,24 @@ class Distributed:
             return
 
         if peer.root == self._name or peer.level >= MAX_LEVEL:
-            logger.debug("rejected distributed parent %s (root=%s, level=%d)", peer.username, peer.root, peer.level)
+            logger.debug(
+                "rejected distributed parent %s (root=%s, level=%d)",
+                peer.username,
+                peer.root,
+                peer.level,
+                extra={'username': peer.username},
+            )
             self._drop(peer)
             return
 
         if peer.role is _Role.CANDIDATE:
-            logger.info("distributed parent connected : %s (root=%s, level=%d)", peer.username, peer.root, peer.level)
+            logger.info(
+                "distributed parent connected : %s (root=%s, level=%d)",
+                peer.username,
+                peer.root,
+                peer.level,
+                extra={'username': peer.username},
+            )
             peer.role = _Role.PARENT
             self._cancel_timer(peer)
             self._parent = peer
@@ -487,14 +502,21 @@ class Distributed:
             return
 
         if username in (self._name, self.parent) or username in self._candidates():
-            logger.debug("rejected distributed child %s : current or potential parent", username)
+            logger.debug(
+                "rejected distributed child %s : current or potential parent", username, extra={'username': username}
+            )
             connection.abort()
             return
 
         children = self.children
         connections = sum(peer.username == username for peer in self._children.values())
         if connections >= MAX_CONNECTIONS or (not connections and len(children) >= self._max_children):
-            logger.debug("rejected distributed child %s : limit reached (%d connected)", username, len(children))
+            logger.debug(
+                "rejected distributed child %s : limit reached (%d connected)",
+                username,
+                len(children),
+                extra={'username': username},
+            )
             connection.abort()
             return
 
@@ -509,7 +531,13 @@ class Distributed:
 
         self._children[connection] = peer
         if not connections:
-            logger.info("distributed child connected : %s (%d/%d)", username, len(children) + 1, self._max_children)
+            logger.info(
+                "distributed child connected : %s (%d/%d)",
+                username,
+                len(children) + 1,
+                self._max_children,
+                extra={'username': username},
+            )
 
         self._told_children = position
         messages: list[MessageDataclass] = [m.DistributedBranchLevel.Request(position.level)]
@@ -586,7 +614,12 @@ class Distributed:
                 self._send_to_children(message)
 
             else:
-                logger.debug("search from %s not forwarded : message too large (%d bytes)", message.username, size)
+                logger.debug(
+                    "search from %s not forwarded : message too large (%d bytes)",
+                    message.username,
+                    size,
+                    extra={'username': message.username},
+                )
 
         self._responder.handle(IncomingSearch(message.username, message.ticket, message.query, source))
 
@@ -647,7 +680,11 @@ class Distributed:
             children = self.children
             if peer.username not in children:
                 logger.info(
-                    "distributed child disconnected : %s (%d/%d)", peer.username, len(children), self._max_children
+                    "distributed child disconnected : %s (%d/%d)",
+                    peer.username,
+                    len(children),
+                    self._max_children,
+                    extra={'username': peer.username},
                 )
 
             self._children_changed()
@@ -655,7 +692,7 @@ class Distributed:
                 self._tell_depth()
 
         if self._parent is peer:
-            logger.info("distributed parent disconnected : %s", peer.username)
+            logger.info("distributed parent disconnected : %s", peer.username, extra={'username': peer.username})
             self._parent = None
             self._tell_position()
 

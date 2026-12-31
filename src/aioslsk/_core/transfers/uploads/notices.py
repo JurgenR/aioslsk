@@ -6,18 +6,18 @@ user who asks for the file again is told again
 
 from __future__ import annotations
 
-import logging
 
 from ...._model.enums import RejectReason
 from ...._model.errors import PeerError
 from ...._transport.errors import ConnectionLost
+from ...._util.log import FieldLogger
 from ...._util.tasks import ScopeClosedError, TaskScope
 from ....protocol import messages as m
 from ...ask import PeerSender
 
 __all__ = ['RefusalNotices']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 
 class RefusalNotices:
@@ -53,5 +53,11 @@ class RefusalNotices:
                 await self._peers.send(username, *messages)
 
             except (PeerError, ConnectionLost) as exc:
-                logger.debug("failed to notify %s of %d refused files : %s", username, len(messages), exc)
+                logger.debug(
+                    "failed to notify %s of %d refused files : %s",
+                    username,
+                    len(messages),
+                    exc,
+                    extra={'username': username},
+                )
                 return

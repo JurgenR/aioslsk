@@ -16,7 +16,6 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 import enum
 from functools import partial
-import logging
 from typing import Protocol
 
 from ..._model.config import SearchConfig
@@ -28,6 +27,7 @@ from ..._transport.errors import ConnectionLost
 from ..._transport.router import Router
 from ..._util.clock import Clock
 from ..._util.config_view import ConfigView
+from ..._util.log import FieldLogger
 from ..._util.tasks import TaskScope
 from ...protocol import messages as m
 from ..session import SessionInfo
@@ -36,7 +36,7 @@ from ..shares.service import VisibleShares
 
 __all__ = ['IncomingSearch', 'SearchOutcome', 'SearchResponder', 'SearchSource']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 MAX_WAITING: int = 5_000
 """Searches that wait for their turn, more are dropped. There are about a hundred
@@ -265,7 +265,9 @@ class SearchResponder:
             found = await self._find(waiting, phrases)
 
         except StoreError as exc:
-            logger.warning("failed to process search from %s", search.username, exc_info=exc)
+            logger.warning(
+                "failed to process search from %s", search.username, exc_info=exc, extra={'username': search.username}
+            )
             self._count(search, SearchOutcome.FAILED)
             return None
 
@@ -301,10 +303,14 @@ class SearchResponder:
                     outcome = SearchOutcome.ANSWERED
 
         except (PeerError, ConnectionLost) as exc:
-            logger.debug("failed to deliver search results to %s : %s", search.username, exc)
+            logger.debug(
+                "failed to deliver search results to %s : %s", search.username, exc, extra={'username': search.username}
+            )
 
         except StoreError as exc:
-            logger.warning("failed to process search from %s", search.username, exc_info=exc)
+            logger.warning(
+                "failed to process search from %s", search.username, exc_info=exc, extra={'username': search.username}
+            )
             outcome = SearchOutcome.FAILED
 
         finally:

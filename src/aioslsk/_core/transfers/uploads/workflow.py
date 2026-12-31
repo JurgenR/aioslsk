@@ -9,7 +9,6 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 import enum
-import logging
 
 from ...._model.config import Config
 from ...._model.enums import (
@@ -22,6 +21,7 @@ from ...._model.enums import (
 )
 from ...._model.hooks import Reject, UploadPolicy, UploadRequest
 from ...._model.transfers import FailureInfo, RetryInfo
+from ...._util.log import FieldLogger
 from ...._util.tasks import ScopeClosedError
 from ...._util.text import on_one_line
 from ...._util.tickets import TicketGenerator
@@ -41,7 +41,7 @@ from .sender import FileConnector
 
 __all__ = ['UploadAnswer', 'UploadPorts', 'Uploads']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 MAX_QUEUED_UPLOADS: int = 1_000
 """Files that one user can have waiting whatever the settings say, each of them
@@ -251,7 +251,7 @@ class Uploads(Workflow):
             return RejectReason.TOO_MANY_FILES
 
         if self.queue.occupied >= MAX_ALL_QUEUED_UPLOADS:
-            logger.warning("upload queue is full, refusing upload to %s", username)
+            logger.warning("upload queue is full, refusing upload to %s", username, extra={'username': username})
             return RejectReason.TOO_MANY_FILES
 
         limit = config.max_queued_bytes_per_user
@@ -285,7 +285,13 @@ class Uploads(Workflow):
             error = done.exception()
             if error is not None and not isinstance(error, ScopeClosedError):
                 path = on_one_line(request.remote_path)
-                logger.error("failed to queue upload of %s to %s", path, request.username, exc_info=error)
+                logger.error(
+                    "failed to queue upload of %s to %s",
+                    path,
+                    request.username,
+                    exc_info=error,
+                    extra={'username': request.username, 'remote_path': request.remote_path},
+                )
                 self._refusals.tell(request.username, request.remote_path, RejectReason.CANCELLED)
 
         result.add_done_callback(finished)

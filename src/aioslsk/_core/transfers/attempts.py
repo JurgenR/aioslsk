@@ -21,7 +21,6 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 import enum
-import logging
 import os
 from typing import Protocol
 
@@ -29,6 +28,7 @@ from ..._model.enums import AttemptStep, RejectReason, TransferDirection, Transf
 from ..._transport.connection import FileConnection, MessageConnection
 from ..._transport.connector import IncomingPeer
 from ..._transport.errors import ConnectionLost
+from ..._util.log import FieldLogger
 from ..._util.tasks import ScopeClosedError, TaskScope, run_to_completion
 from .record import TransferRecord
 from .service import StaleTransferError, TransferService
@@ -41,7 +41,7 @@ __all__ = [
     'TransferAttempt',
 ]
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 TICKET_TIMEOUT: float = 5.0
 """Seconds that a peer has to send the ticket on a connection it opened"""
@@ -421,7 +421,7 @@ class AttemptRunner:
             raise
 
         except Exception:
-            logger.warning("failed to close file connection, aborting it", exc_info=True)
+            logger.warning("%s failed to close, aborting it", connection, exc_info=True)
             connection.abort()
 
     def _on_task_done(self, attempt: TransferAttempt, task: asyncio.Task[None]) -> None:

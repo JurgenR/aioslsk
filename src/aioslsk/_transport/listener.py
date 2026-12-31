@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from functools import partial
-import logging
 import socket
 import sys
 
@@ -13,6 +12,7 @@ from .._model.config import NetworkConfig
 from .._model.enums import ListenErrorMode
 from .._util.clock import Clock, SystemClock
 from .._util.config_view import ConfigView
+from .._util.log import FieldLogger
 from .._util.tasks import TaskScope, run_to_completion
 from ..protocol.errors import ProtocolError
 from .connector import PeerConnector, Streams
@@ -24,7 +24,7 @@ from .upnp import AsyncUpnpClient, PortMapper, UpnpClient
 
 __all__ = ['Listener']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 
 @dataclass(slots=True)

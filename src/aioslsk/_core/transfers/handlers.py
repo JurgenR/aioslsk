@@ -7,11 +7,11 @@ peer, is a task of its own
 
 from __future__ import annotations
 
-import logging
 
 from ..._model.enums import RejectReason, TransferDirection
 from ..._transport.connection import MessageConnection
 from ..._transport.router import Router
+from ..._util.log import FieldLogger
 from ..._util.text import on_one_line
 from ...protocol import messages as m
 from ..ask import send_if_connected
@@ -24,7 +24,7 @@ from .workflow import refuse
 
 __all__ = ['TransferHandlers']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 REQUEST_TO_UPLOAD: int = 1
 """``direction`` of a ``PeerTransferRequest``: the peer sends us a file"""
@@ -120,10 +120,21 @@ class TransferHandlers:
 
         record = self._service.find(connection.username, filename, TransferDirection.DOWNLOAD)
         if record is None:
-            logger.debug("%s ignored transfer message for unknown download %s", connection, on_one_line(filename))
+            logger.debug(
+                "%s ignored transfer message for unknown download %s",
+                connection,
+                on_one_line(filename),
+                extra={'remote_path': filename},
+            )
 
         return record
 
 
 def _log_refusal(connection: MessageConnection, remote_path: str, reason: RejectReason) -> None:
-    logger.debug("%s refused upload of %s : %s", connection, on_one_line(remote_path), reason.value)
+    logger.debug(
+        "%s refused upload of %s : %s",
+        connection,
+        on_one_line(remote_path),
+        reason.value,
+        extra={'remote_path': remote_path, 'reason': reason.name.lower()},
+    )

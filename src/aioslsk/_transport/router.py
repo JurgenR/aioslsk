@@ -10,9 +10,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 import inspect
-import logging
 from typing import Any, TypeVar
 
+from .._util.log import FieldLogger
 from .._util.tasks import dispatch_active
 from ..protocol.primitives import MessageDataclass
 from .connection import MessageConnection
@@ -21,7 +21,7 @@ from .requests import RequestRegistry
 
 __all__ = ['Handler', 'Router']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 M = TypeVar('M', bound=MessageDataclass)
 
