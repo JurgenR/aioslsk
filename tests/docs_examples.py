@@ -11,6 +11,7 @@ ROOT: Path = Path(__file__).resolve().parents[1]
 PAGES: tuple[Path, ...] = (
     ROOT / 'README.rst',
     ROOT / 'docs' / 'source' / 'USAGE.rst',
+    ROOT / 'docs' / 'source' / 'EXAMPLES.rst',
     ROOT / 'docs' / 'source' / 'SETTINGS.rst',
     ROOT / 'docs' / 'source' / 'MIGRATING.rst',
 )

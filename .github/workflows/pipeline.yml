@@ -23,15 +23,15 @@ jobs:
 
       - name: Run ruff (lint)
         run: |
-          uv run ruff check src/aioslsk/ --output-format=github
+          uv run ruff check src/aioslsk/ examples/ --output-format=github
 
       - name: Run ruff (format)
         run: |
-          uv run ruff format --check src/aioslsk/
+          uv run ruff format --check src/aioslsk/ examples/
 
       - name: Run ty
         run: |
-          uv run ty check src/aioslsk/
+          uv run ty check src/aioslsk/ examples/
 
       - name: Check the import contracts (07 §2.3)
         run: |

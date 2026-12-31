@@ -9,7 +9,7 @@ Starting the client
 
    The server bans an address that connects and disconnects too quickly. Be careful with a
    program that starts the client again by itself: the client already connects again when the
-   connection is lost
+   connection is lost. Use the mock server while you are developing, see :doc:`./EXAMPLES`
 
 
 Everything that can be set is in a :class:`.Config`, only the account is required. Entering the
@@ -74,7 +74,8 @@ A program that does not fit in one block uses :meth:`.Client.start` and :meth:`.
 When the start fails, everything that it did is undone before it raises. A client that was stopped
 can be started again
 
-The examples that follow use a ``client`` that is started, inside a coroutine
+The examples that follow use a ``client`` that is started, inside a coroutine. :doc:`./EXAMPLES` has
+complete programs
 
 
 The state of the client
@@ -241,8 +242,11 @@ Or wait for it to end, or for a number of answers:
 
 
 All words have to be in the path of a file. ``-word`` leaves out what has the word in it and
-``*word`` finds words that end like that. ``result.locked`` has the files that the user has but does
-not share with us
+``*word`` finds words that end like that
+
+``result.files`` has the files that can be downloaded, ``result.locked`` the ones that the user has but
+does not share with us. A user who only has locked files is a result too, and then ``result.files`` is
+empty
 
 ``user='my_friend'`` only searches the files of one user and ``room='my room'`` the files of the
 users in a room
