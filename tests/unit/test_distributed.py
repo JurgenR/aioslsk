@@ -273,6 +273,58 @@ class TestDistributedNetwork:
         new_child_connection.disconnect.assert_awaited_once()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('max_children', [1, 5])
+    async def test_newConnectionFromChild_shouldReplaceChildConnection(
+        self, distributed_network: DistributedNetwork, max_children: int
+    ):
+        """Should also be replaced if there is no room for more children"""
+        distributed_network._max_children = max_children
+        distributed_network._accept_children = max_children > 1
+        network = distributed_network._network
+        calls = []
+
+        async def connect(username: str) -> AsyncMock:
+            connection = AsyncMock(spec=PeerConnection)
+            connection.username = username
+            connection.connection_type = 'D'
+            await distributed_network._event_bus.emit(PeerInitializedEvent(connection=connection, requested=False))
+            return connection
+
+        first = await connect('child')
+        await receive(distributed_network, first, DistributedChildDepth.Request(2))
+        network.send_server_messages.reset_mock()
+
+        async def disconnect(reason: CloseReason):
+            # The new connection should have received the values already
+            calls.extend(distributed_network.children[0].connection.send_message.await_args_list)
+            await distributed_network._event_bus.emit(
+                ConnectionStateChangedEvent(connection=first, state=ConnectionState.CLOSED)
+            )
+
+        first.disconnect.side_effect = disconnect
+        second = await connect('child')
+
+        first.disconnect.assert_awaited_once_with(CloseReason.REQUESTED)
+        second.disconnect.assert_not_awaited()
+        assert calls == [call(DistributedBranchLevel.Request(0)), call(DistributedBranchRoot.Request(DEFAULT_USERNAME))]
+        assert [child.connection for child in distributed_network.children] == [second]
+        assert [peer.connection for peer in distributed_network.distributed_peers] == [second]
+        # The amount of children and the depth are still the same
+        network.send_server_messages.assert_not_awaited()
+        assert distributed_network._get_advertised_child_depth() == 3
+
+        embedded = EmbeddedDistributedMessage.Response(SEARCH.serialize()[4:])
+        await distributed_network._event_bus.emit(
+            MessageReceivedEvent(message=embedded, connection=Mock(spec=ServerConnection))
+        )
+        first.queue_messages.assert_not_called()
+        second.queue_messages.assert_called_once_with(SEARCH.serialize())
+
+        other = await connect('other')
+        assert other.disconnect.await_count == (1 if max_children == 1 else 0)
+        assert len(distributed_network.children) == (1 if max_children == 1 else 2)
+
+    @pytest.mark.asyncio
     async def test_newChild_shouldAdvertiseDistributedValues(
         self,
         distributed_network: DistributedNetwork,
@@ -1058,7 +1110,8 @@ class TestDistributedNetwork:
         """The server repeats the message until we have a parent"""
         await add_potential_parent(distributed_network, 'connected')
         entries = [
-            PotentialParent(username, '1.1.1.1', 1111) for username in ['connected', 'connecting', 'failed', 'new']
+            PotentialParent(username, '1.1.1.1', 1111)
+            for username in ['connected', 'connecting', 'connecting', 'failed', 'new']
         ]
         connecting = asyncio.Event()
 
@@ -1082,7 +1135,7 @@ class TestDistributedNetwork:
 
             return [args.args[0] for args in create.await_args_list]
 
-        assert await receive_potential_parents(entries[:3]) == ['connecting', 'failed']
+        assert await receive_potential_parents(entries[:4]) == ['connecting', 'failed']
         assert await receive_potential_parents(entries) == ['failed', 'new']
 
         connecting.set()

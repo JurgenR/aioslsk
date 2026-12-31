@@ -233,8 +233,7 @@ class TestE2EDistributed:
         close_first: bool,
     ):
         """The direct and indirect connection both succeed, the parent closes
-        the first connection and continues on the second one. This is what
-        SoulSeekQt does
+        the first connection and continues on the second one
         """
         await set_upload_speed_for_clients(mock_server, clients)
         await wait_until_clients_initialized(mock_server, amount=len(clients))
@@ -255,17 +254,10 @@ class TestE2EDistributed:
 
         async def replace_connection(message):
             await parent_added.wait()
-            first_connection = client1.distributed_network.children[0].connection
             if close_first:
-                await first_connection.disconnect()
+                await client1.distributed_network.children[0].connection.disconnect()
 
-            # Otherwise the second connection is closed instead of the first
-            client1.distributed_network.children.clear()
             await connect_to_peer(message)
-            if not close_first:
-                await wait_until_parent_connection_incoming()
-                await first_connection.disconnect()
-
             replaced.set()
 
         client1.network._handle_connect_to_peer = replace_connection
@@ -286,6 +278,9 @@ class TestE2EDistributed:
         assert parent.username == client1_user
         assert parent.connection.incoming
         assert len(client2.network.get_active_peer_connections(client1_user, 'D')) == 1
+        assert [child.username for child in client1.distributed_network.children] == [client2_user]
+        assert len(client1.network.get_active_peer_connections(client2_user, 'D')) == 1
+        assert len(client2.searches.received_searches) == 1
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("clients", [3], indirect=True)
