@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import builtins
 from collections.abc import Collection, Iterable, Sequence
-import logging
 from typing import Protocol
 
 from .._model.enums import RemoteSharesStatus, TransferDirection, TransferState
@@ -15,6 +14,7 @@ from .._model.shares import DirectoryListing, SharesListing
 from .._model.transfers import TransferStats
 from .._model.types import TransferId
 from .._core.transfers.record import TransferRecord
+from .._util.log import FieldLogger
 from .._util.tasks import run_uninterruptible
 from .handles import Transfer, TransferComponent
 from .remote_shares import RemoteShares
@@ -23,7 +23,7 @@ from .users import BROWSE_TIMEOUT
 
 __all__ = ['DirectoryDownloadError', 'Transfers']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 
 class _FoundFiles:
@@ -227,7 +227,9 @@ class Transfers:
             await self._ask(users, username, remote_directory, recursive, timeout, found)
 
         if found.refused:
-            logger.warning("skipped %d files from %s : unusable file name", found.refused, username)
+            logger.warning(
+                "skipped %d files from %s : unusable file name", found.refused, username, extra={'username': username}
+            )
 
         queued: builtins.list[Transfer] = []
 

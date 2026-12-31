@@ -56,6 +56,8 @@ def test_library_follows_the_conventions():
         ('_core/transfers/handlers.py', 'record.data.phase, x = phase, 1\n', 'lifecycle'),
         ('_core/x.py', 'import logging\nlogging.basicConfig()\n', 'global-state'),
         ('_core/x.py', 'loop.set_exception_handler(handler)\n', 'global-state'),
+        ('_core/x.py', 'import logging\nlogger = logging.getLogger(__name__)\n', 'logger'),
+        ('_transport/x.py', 'from logging import getLogger\nlogger = getLogger(__name__)\n', 'logger'),
     ],
 )
 def test_violation_is_found(tmp_path: Path, path: str, source: str, rule: str):

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import logging
 import os
 from typing import BinaryIO, Protocol
 
@@ -11,6 +10,7 @@ from ...._model.enums import BlockFlag, RejectReason, UserStatus
 from ...._model.hooks import Allow, Reject, UploadPolicy, UploadRequest
 from ...._model.transfers import TransferSnapshot
 from ...._model.users import UserSnapshot
+from ...._util.log import FieldLogger
 from ...._util.tasks import run_to_completion, run_uninterruptible
 from ...._util.text import on_one_line
 from ...shares.service import LocatedFile
@@ -18,7 +18,7 @@ from ...shares.source import NotSharedError
 
 __all__ = ['DefaultUploadPolicy', 'SharedFiles', 'UploadRules']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 RANK_PRIVILEGED: int = 100
 RANK_FRIEND: int = 5
@@ -95,7 +95,12 @@ class UploadRules:
             answer = self._policy.allow(request, self._describe(username))
 
         except Exception:
-            logger.exception("upload policy failed for %s, refusing upload of %s", username, on_one_line(remote_path))
+            logger.exception(
+                "upload policy failed for %s, refusing upload of %s",
+                username,
+                on_one_line(remote_path),
+                extra={'username': username, 'remote_path': remote_path},
+            )
             return Reject(RejectReason.FILE_NOT_SHARED)
 
         if isinstance(answer, Allow):
@@ -109,6 +114,7 @@ class UploadRules:
             answer,
             username,
             on_one_line(remote_path),
+            extra={'username': username, 'remote_path': remote_path},
         )
         return Reject(RejectReason.FILE_NOT_SHARED)
 
@@ -120,7 +126,9 @@ class UploadRules:
             return self._policy.rank(upload, self._describe(upload.username))
 
         except Exception:
-            logger.exception("upload policy failed to rank upload to %s", upload.username)
+            logger.exception(
+                "upload policy failed to rank upload to %s", upload.username, extra={'username': upload.username}
+            )
             return 0
 
 

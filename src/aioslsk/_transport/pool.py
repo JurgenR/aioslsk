@@ -7,9 +7,9 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
-import logging
 
 from .._model.errors import PeerError
+from .._util.log import FieldLogger
 from .._util.tasks import ScopeClosedError, TaskScope
 from ..protocol.primitives import MessageDataclass
 from .capacity import max_connections
@@ -23,7 +23,7 @@ from .types import CloseReason, PeerKind
 
 __all__ = ['PeerPool']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 
 @dataclass(slots=True)

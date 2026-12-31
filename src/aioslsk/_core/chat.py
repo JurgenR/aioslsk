@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-import logging
 
 from .._model.config import UsersConfig
 from .._model.enums import BlockFlag
@@ -12,6 +11,7 @@ from .._transport.connection import MessageConnection
 from .._transport.router import Router
 from .._util.clock import epoch_to_datetime
 from .._util.config_view import ConfigView
+from .._util.log import FieldLogger
 from ..protocol import messages as m
 from .ask import ServerPort, not_connected, send_if_connected
 
@@ -19,7 +19,7 @@ __all__ = [
     'Chat',
 ]
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 SERVER_USERNAME: str = 'server'
 """The name that the messages of the server itself come from"""
@@ -73,7 +73,9 @@ class Chat:
         )
 
         if BlockFlag.MESSAGES in self._config().blocked.get(message.username, BlockFlag.NONE):
-            logger.debug("ignored private message from blocked user %s", message.username)
+            logger.debug(
+                "ignored private message from blocked user %s", message.username, extra={'username': message.username}
+            )
             return
 
         self._publish(

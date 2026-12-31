@@ -26,6 +26,7 @@ from ..._model.types import TransferId
 from ..._store.transfer_store import MAX_INTEGER, StoredTransfer, TransferStore
 from ..._util.clock import Clock
 from ..._util.clock import epoch_to_datetime
+from ..._util.log import FieldLogger
 from ..._util.tasks import ScopeClosedError, TaskScope
 from ..._util.text import on_one_line
 from ..users.follow import FollowReason
@@ -48,7 +49,7 @@ from .record import (
 
 __all__ = ['KEEP', 'Follower', 'Keep', 'StaleTransferError', 'TransferService', 'from_stored', 'to_stored']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 LOCAL_FAILURES: frozenset[TransferFailure] = frozenset(
     {TransferFailure.LOCAL_IO_ERROR, TransferFailure.INSUFFICIENT_SPACE}
@@ -481,7 +482,7 @@ class TransferService:
             # The index of the store does not forbid it, so a damaged store can
             # hold two. Both stay, as each can have progress and files that
             # nobody may discard for the user
-            logger.warning("duplicate transfer %d for %s", record.id, records[0])
+            logger.warning("duplicate transfer %d for %s", record.id, records[0], extra={'transfer_id': record.id})
 
         records.append(record)
         self._sync_following(record)
@@ -875,12 +876,13 @@ def _log_change(record: TransferRecord, previous: TransferState) -> None:
 
         # The disk is ours to look at, what others refuse is not
         level = logging.WARNING if failure.reason in LOCAL_FAILURES else logging.INFO
-        logger.log(level, "%s : failed : %s", record, on_one_line(why))
+        logger.log(level, "%s : failed : %s", record, on_one_line(why), extra={'reason': failure.reason.value})
 
     elif data.state is TransferState.QUEUED and previous in ACTIVE:
         last = data.retry.last_failure
         why = "no failure" if last is None else last.value
-        logger.debug("%s : requeued after %d attempts : %s", record, data.retry.attempts, why)
+        fields = {} if last is None else {'reason': last.value}
+        logger.debug("%s : requeued after %d attempts : %s", record, data.retry.attempts, why, extra=fields)
 
     else:
         logger.debug("%s : state changed to %s (was %s)", record, data.state.value, previous.value)

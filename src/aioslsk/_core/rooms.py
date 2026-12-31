@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-import logging
 from types import MappingProxyType
 
 from .._model.config import RoomsConfig, UsersConfig
@@ -33,6 +32,7 @@ from .._transport.router import Router
 from .._util.clock import Clock, epoch_to_datetime
 from .._util.coalescer import Coalescer
 from .._util.config_view import ConfigView
+from .._util.log import FieldLogger
 from .._util.tasks import TaskScope
 from .._util.waiters import wait_first
 from ..protocol import messages as m
@@ -45,7 +45,7 @@ __all__ = [
     'Rooms',
 ]
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 
 @dataclass(slots=True)

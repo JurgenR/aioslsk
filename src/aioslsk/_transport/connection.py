@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
-import logging
+from dataclasses import dataclass
 import struct
 from typing import Protocol
 
@@ -19,6 +19,7 @@ from ..protocol.codec import Channel
 from ..protocol.errors import ElementCountError, IncompleteFrameError, LimitExceededError, ProtocolError
 from ..protocol.primitives import MessageDataclass
 from .._util.clock import Clock, SystemClock, TimerHandle
+from .._util.log import FieldLogger, LogFields
 from .._util.tasks import run_uninterruptible
 from .._util.text import on_one_line
 from .bodies import BodySink
@@ -39,14 +40,14 @@ from .limits import RateLimits
 from .types import CloseReason, PeerKind
 
 __all__ = [
+    'ConnectionLabel',
     'FileConnection',
     'FileSink',
     'FileSource',
     'MessageConnection',
-    'connection_label',
 ]
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 SERVER_LABEL: str = 'S'
 """The server in a log, peers have the letter of their :class:`.PeerKind`"""
@@ -59,19 +60,6 @@ OFFSET_FORMAT: struct.Struct = struct.Struct('<Q')
 # Reasons after which the end of the stream is the end of the story, and not
 # something that went wrong
 _QUIET_REASONS = frozenset({CloseReason.REQUESTED, CloseReason.EOF})
-
-
-def connection_label(host: str, port: int, kind: PeerKind | None, username: str | None = None) -> str:
-    """What the log lines about a connection start with, such as
-    ``[1.2.3.4:2234|P|alice]``
-
-    :param kind: ``None`` for the server
-    """
-    parts = [f'{host}:{port}', SERVER_LABEL if kind is None else kind.value]
-    if username is not None:
-        parts.append(on_one_line(username))
-
-    return f"[{'|'.join(parts)}]"
 
 
 def _peer_address(writer: asyncio.StreamWriter) -> tuple[str, int]:
@@ -107,6 +95,38 @@ async def _finish_closing(owner: object, writer: asyncio.StreamWriter, clock: Cl
         logger.debug("%s error while closing : %r", owner, exc)
 
     handle.cancel()
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectionLabel:
+    """A connection in a log, also one that is not made yet
+
+    :param kind: ``None`` for the server
+    """
+
+    host: str
+    port: int
+    kind: PeerKind | None
+    username: str | None = None
+
+    def __str__(self) -> str:
+        """What a line starts with, such as ``[1.2.3.4:2234|P|alice]``"""
+        parts = [f'{self.host}:{self.port}', self._type]
+        if self.username is not None:
+            parts.append(on_one_line(self.username))
+
+        return f"[{'|'.join(parts)}]"
+
+    @property
+    def _type(self) -> str:
+        return SERVER_LABEL if self.kind is None else self.kind.value
+
+    def log_fields(self) -> LogFields:
+        fields: dict[str, str | int] = {'host': self.host, 'port': self.port, 'connection_type': self._type}
+        if self.username is not None:
+            fields['username'] = self.username
+
+        return fields
 
 
 class MessageConnection:
@@ -198,11 +218,17 @@ class MessageConnection:
 
     def __str__(self) -> str:
         """The connection in a log"""
+        return str(self._label())
+
+    def log_fields(self) -> LogFields:
+        return self._label().log_fields()
+
+    def _label(self) -> ConnectionLabel:
         if self.kind is Channel.SERVER:
-            return connection_label(self.host, self.port, None)
+            return ConnectionLabel(self.host, self.port, None)
 
         kind = PeerKind.PEER if self.kind is Channel.PEER else PeerKind.DISTRIBUTED
-        return connection_label(self.host, self.port, kind, self.username)
+        return ConnectionLabel(self.host, self.port, kind, self.username)
 
     def __repr__(self) -> str:
         return f"<MessageConnection {self.kind.value} {self.username or ''} {self.host}:{self.port}>"
@@ -576,7 +602,7 @@ class MessageConnection:
         """
         if not self.closed.done():
             self.closed.set_result(reason)
-            logger.debug("%s disconnected : %s", self, reason.value)
+            logger.debug("%s disconnected : %s", self, reason.value, extra={'reason': reason.name.lower()})
 
         if self._idle is not None:
             self._idle.cancel()
@@ -647,7 +673,13 @@ class FileConnection:
 
     def __str__(self) -> str:
         """The connection in a log"""
-        return connection_label(self.host, self.port, PeerKind.FILE, self.username)
+        return str(self._label())
+
+    def log_fields(self) -> LogFields:
+        return self._label().log_fields()
+
+    def _label(self) -> ConnectionLabel:
+        return ConnectionLabel(self.host, self.port, PeerKind.FILE, self.username)
 
     def __repr__(self) -> str:
         return f"<FileConnection {self.username} {self.host}:{self.port}>"
@@ -754,7 +786,7 @@ class FileConnection:
         """The first reason is what ended it"""
         if not self._ended:
             self._ended = True
-            logger.debug("%s disconnected : %s", self, reason.value)
+            logger.debug("%s disconnected : %s", self, reason.value, extra={'reason': reason.name.lower()})
 
     async def close(self, reason: CloseReason = CloseReason.REQUESTED) -> None:
         self.abort(reason)

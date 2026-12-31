@@ -20,11 +20,11 @@ import asyncio
 from collections import defaultdict
 from collections.abc import Callable, Hashable
 import itertools
-import logging
 from types import TracebackType
 from typing import Any, Generic, Self, TypeVar, cast
 
 from .._util.clock import Clock, SystemClock
+from .._util.log import FieldLogger
 from .._util.waiters import Expectation, KeyedWaiters
 from ..protocol import messages as m
 from ..protocol.codec import Channel, message_class
@@ -40,7 +40,7 @@ __all__ = [
     'RequestRegistry',
 ]
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 R = TypeVar('R', bound=MessageDataclass)
 

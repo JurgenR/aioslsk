@@ -5,11 +5,13 @@ from __future__ import annotations
 from collections import Counter
 import importlib.util
 import json
+import re
 from types import ModuleType
 
 import pytest
 
 from aioslsk import Config
+from aioslsk._transport.types import CloseReason
 from aioslsk.migrate._names import NAMES
 from tests.docs_examples import ROOT
 
@@ -42,3 +44,10 @@ def test_the_defaults_are_a_configuration(reference: ModuleType):
     values = json.loads(reference.default_settings())
 
     assert Config.from_dict(values).to_dict() == values
+
+
+def test_every_reason_of_a_connection_is_in_the_guide():
+    page = (DOCS / 'USAGE.rst').read_text(encoding='utf-8')
+    row = page.split('A connection that ended', 1)[1].split('A transfer that is tried again', 1)[0]
+
+    assert set(re.findall(r'``(\w+)``', row)) == {reason.name.lower() for reason in CloseReason}

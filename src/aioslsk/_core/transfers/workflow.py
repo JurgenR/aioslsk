@@ -9,7 +9,6 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import Coroutine
 from dataclasses import replace
-import logging
 import random
 from typing import Any, Protocol, TypeVar
 
@@ -20,6 +19,7 @@ from ..._model.users import UserSnapshot
 from ..._transport.connection import MessageConnection
 from ..._util.clock import Clock
 from ..._util.config_view import ConfigView
+from ..._util.log import FieldLogger
 from ..._util.tasks import ScopeClosedError, TaskScope
 from ...protocol import messages as m
 from ..ask import send_if_connected
@@ -31,7 +31,7 @@ from .service import KEEP, Keep, TransferService
 
 __all__ = ['BATCH_SIZE', 'UserLookup', 'Workflow', 'WorkflowHost', 'refuse']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 T = TypeVar('T')
 

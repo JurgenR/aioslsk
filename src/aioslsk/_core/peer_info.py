@@ -10,7 +10,6 @@ import asyncio
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager
-import logging
 from typing import Protocol
 from weakref import WeakKeyDictionary
 
@@ -22,13 +21,14 @@ from .._transport.connection import MessageConnection
 from .._transport.errors import ConnectionLost
 from .._transport.router import Router
 from .._util.config_view import ConfigView
+from .._util.log import FieldLogger
 from .._util.tasks import TaskScope
 from ..protocol import messages as m
 from .shares.replies import Reply
 
 __all__ = ['PeerInfo']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 MAX_WAITING: dict[str, int] = {'shares': 1, 'info': 1, 'directory': 1000}
 """Questions of one connection that wait for the reply to the one before. The

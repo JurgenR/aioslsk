@@ -12,7 +12,6 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
 import errno
-import logging
 import os
 from pathlib import Path
 import re
@@ -26,6 +25,7 @@ from ..._model.storage import FinalisationLog, PartialWriter, Recovery, StoredBy
 from ..._model.transfers import TransferSnapshot
 from ..._model.types import TransferId
 from ..._util.config_view import ConfigView
+from ..._util.log import FieldLogger
 from ..._util.turns import Turns
 from ..._util.tasks import run_to_completion, run_uninterruptible
 from ..._util.text import on_one_line
@@ -34,7 +34,7 @@ from .finaliser import Finaliser, FinalisationRecord, Phase, existing_file
 
 __all__ = ['FileSystemDownloadStorage', 'partial_name']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 T = TypeVar('T')
 Ts = TypeVarTuple('Ts')
@@ -474,7 +474,13 @@ class FileSystemDownloadStorage:
         except OSError:
             # Not a reason to do without the file: it is received like any other
             path = on_one_line(transfer.remote_path)
-            logger.warning("failed to look up existing file for %s from %s", path, transfer.username, exc_info=True)
+            logger.warning(
+                "failed to look up existing file for %s from %s",
+                path,
+                transfer.username,
+                exc_info=True,
+                extra={'username': transfer.username},
+            )
             return False
 
         if found is None:

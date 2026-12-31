@@ -12,7 +12,6 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-import logging
 
 from ..._model.config import Config, UsersConfig
 from ..._model.enums import BlockFlag, UserStatus
@@ -22,6 +21,7 @@ from ..._transport.connection import MessageConnection
 from ..._transport.router import Router
 from ..._util.clock import Clock, SystemClock, epoch_to_datetime
 from ..._util.config_view import ConfigView
+from ..._util.log import FieldLogger
 from ...protocol import messages as m
 from ...protocol import primitives
 from ..session import SessionInfo
@@ -34,7 +34,7 @@ __all__ = [
     'parse_status',
 ]
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 
 SERVER_REASONS: frozenset[FollowReason] = frozenset(
@@ -54,7 +54,7 @@ def parse_status(value: int, username: str) -> UserStatus | None:
         return UserStatus(value)
 
     except ValueError:
-        logger.warning("unknown status %d for user %s", value, username)
+        logger.warning("unknown status %d for user %s", value, username, extra={'username': username})
         return None
 
 
@@ -210,7 +210,7 @@ class UserRegistry:
         """
         entry = self._entries.get(username)
         if entry is None or entry.reasons[reason] <= 0:
-            logger.warning("user %s is not tracked for reason %s", username, reason.name)
+            logger.warning("user %s is not tracked for reason %s", username, reason.name, extra={'username': username})
             return
 
         needed = entry.needs_server()

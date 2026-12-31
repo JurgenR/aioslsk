@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import logging
 from types import TracebackType
 from typing import Self
 import weakref
 
 from .._model.users import UserSnapshot
+from .._util.log import FieldLogger
 
 __all__ = ['Watch']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 
 class _State:
@@ -28,7 +28,11 @@ class _State:
 
 def _warn_unclosed(username: str, state: _State) -> None:
     if not state.closed:
-        logger.warning("watch on %r was discarded without cancel(), the user remains tracked", username)
+        logger.warning(
+            "watch on %r was discarded without cancel(), the user remains tracked",
+            username,
+            extra={'username': username},
+        )
 
 
 class Watch:

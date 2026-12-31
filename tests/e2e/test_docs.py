@@ -189,9 +189,11 @@ async def world(tmp_path: Path, clock: ManualClock, monkeypatch: pytest.MonkeyPa
         (tmp_path / name).mkdir()
 
     (tmp_path / 'music' / 'mine.mp3').write_bytes(b'x')
-    level = logging.getLogger('aioslsk').level
+    logger = logging.getLogger('aioslsk')
+    level, handlers = logger.level, list(logger.handlers)
     yield world
-    logging.getLogger('aioslsk').setLevel(level)
+    logger.setLevel(level)
+    logger.handlers[:] = handlers
     for client in world.clients:
         await client.stop()
 
@@ -350,6 +352,12 @@ def uploads(world: World) -> bool:
     )
 
 
+def writes_fields(world: World) -> bool:
+    record = logging.makeLogRecord({'msg': 'a line', 'username': 'alice', 'port': 2234})
+    line = json.loads(world.names['handler'].format(record))
+    return {'message': 'a line', 'username': 'alice', 'port': 2234}.items() <= line.items()
+
+
 def client_of(world: World) -> Client:
     return world.names['client']
 
@@ -399,6 +407,7 @@ DONE: Mapping[str, Done] = {
     'raw': Done(('my_friend Hi!', 'UserStats')),
     'errors': Done(('the user cannot be reached',)),
     'logging': Done(check=lambda w: logging.getLogger('aioslsk').level == logging.INFO),
+    'logging-fields': Done(check=writes_fields),
     'settings': Done(check=lambda w: w.names['config'].transfers.upload_slots == 4),
     'version-2': Done(check=lambda w: downloaded(w) and w.heard == ['Done']),
     'convert-settings': Done(check=lambda w: w.names['config'].data_dir == w.root / 'aioslsk' and w.printed),

@@ -22,7 +22,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import timedelta
 import json
-import logging
 from pathlib import Path
 import threading
 from typing import Any, TypeVar
@@ -41,6 +40,7 @@ from ..._model.shares import ScanIssue, ScanResult, ShareScanResult
 from ..._model.types import ShareId
 from ..._store.shares_index import FileAttributes, ScannedFile, SharesIndex, StoredFile, StoredShare
 from ..._util.clock import Clock, epoch_to_datetime
+from ..._util.log import FieldLogger
 from ..._util.tasks import TaskScope, run_to_completion, run_uninterruptible
 from ..._util.text import on_one_line
 from .exclude import Exclusions
@@ -50,7 +50,7 @@ from .walk import WalkedFolder, is_unmounted, mount_of, name_key, walk
 
 __all__ = ['STORE_FILES', 'ScanTarget', 'Scanner', 'scan_target']
 
-logger = logging.getLogger(__name__)
+logger = FieldLogger(__name__)
 
 T = TypeVar('T')
 Parts = tuple[str, ...]

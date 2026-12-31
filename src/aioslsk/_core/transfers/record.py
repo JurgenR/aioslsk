@@ -48,6 +48,7 @@ from ..._model.enums import (
 from ..._model.transfers import FailureInfo, QueueInfo, RetryInfo, TransferSnapshot
 from ..._model.types import TransferId
 from ..._util.clock import epoch_to_datetime
+from ..._util.log import LogFields
 from ..._util.text import on_one_line
 
 __all__ = [
@@ -299,6 +300,16 @@ class TransferRecord:
         record = self.data
         what = f"{record.direction.value} {record.id} of {on_one_line(record.remote_path)}"
         return f"{what} {'from' if record.direction is TransferDirection.DOWNLOAD else 'to'} {record.username}"
+
+    def log_fields(self) -> LogFields:
+        record = self.data
+        return {
+            'transfer_id': record.id,
+            'direction': record.direction.value,
+            'username': record.username,
+            'remote_path': record.remote_path,
+            'state': record.state.value,
+        }
 
     @property
     def id(self) -> TransferId:
