@@ -33,7 +33,7 @@ EXTRACTOR_VERSION: str = 'aioslsk/1'
 """Changes when the same file gives other attributes than before, the files
 are read again then
 """
-LOSSY: tuple[type, ...] = (MP3, MP4, ASF, OggVorbis, OggOpus)
+LOSSY: tuple[type, ...] = (MP3, ASF, OggVorbis, OggOpus)
 LOSSLESS: tuple[type, ...] = (FLAC, OggFLAC, WAVE, AIFF, MonkeysAudio, WavPack)
 MAX_VALUE: int = 2**32 - 1
 MP3_STARTS: tuple[bytes, ...] = (b'ID3', b'\xff\xf2', b'\xff\xf3', b'\xff\xfa', b'\xff\xfb')
@@ -45,21 +45,28 @@ FLAC_STARTS: tuple[bytes, ...] = (b'fLaC\x00\x00\x00\x22', b'fLaC\x80\x00\x00\x2
 be the last one before the audio
 """
 FLAC_INFO_SIZE: int = 34
+MP4_SUFFIXES: tuple[str, ...] = ('.m4a', '.m4b', '.mp4')
 READ_SIZE: int = 4096
-"""Bytes to read at a time from the start of a file. The default of Python can be a lot more,
-on a network drive for example
+"""Bytes to read at a time. The default of Python can be a lot more, on a network
+drive for example
 """
 
 _COUNT = struct.Struct('<I')
 _ATTRIBUTE = struct.Struct('<II')
 
 
+class _UntaggedMP4(MP4):
+    """An MP4 of which the tags and the chapters are left alone"""
+
+    MP4Tags = MP4Chapters = staticmethod(lambda atoms, fileobj: None)
+
+
 class _MutagenExtractor:
     """Reads the attributes with mutagen
 
-    Of an MP3 only the first frames are read, and of a FLAC only the first block.
-    Mutagen reads all the tags as well, with the pictures, and that takes most of
-    the time of a scan
+    Of an MP3 only the first frames are read, of a FLAC only the first block, and
+    an MP4 without its tags. Mutagen reads all the tags as well, with the pictures,
+    and that takes most of the time of a scan
 
     :raise mutagen.MutagenError: the file cannot be read
     """
@@ -67,7 +74,7 @@ class _MutagenExtractor:
     version: str = EXTRACTOR_VERSION
 
     def __call__(self, path: Path) -> AudioAttributes | None:
-        attributes = _read_start(path)
+        attributes = _read_untagged(path)
         if attributes is not None:
             return attributes
 
@@ -77,7 +84,10 @@ class _MutagenExtractor:
             return None
 
         info = audio.info
-        if isinstance(audio, LOSSLESS) or getattr(info, 'codec', None) == 'alac':
+        if isinstance(audio, MP4):
+            return _of_mp4(info)
+
+        if isinstance(audio, LOSSLESS):
             return _lossless(info)
 
         if isinstance(audio, LOSSY):
@@ -116,19 +126,28 @@ def decode_attributes(data: bytes | None) -> AudioAttributes:
     return audio_attributes(dict(_ATTRIBUTE.iter_unpack(data[_COUNT.size :])))
 
 
-def _read_start(path: Path) -> AudioAttributes | None:
-    """The attributes of an MP3 or a FLAC, without reading its tags
+def _read_untagged(path: Path) -> AudioAttributes | None:
+    """The attributes of an MP3, a FLAC or an MP4, without reading its tags
 
     :return: ``None`` when it takes all of mutagen to read the file, or to tell
         what is wrong with it
     """
     suffix = path.suffix.lower()
-    if suffix not in ('.mp3', '.flac'):
+    if suffix == '.mp3':
+        read = _read_mp3
+
+    elif suffix == '.flac':
+        read = _read_flac
+
+    elif suffix in MP4_SUFFIXES:
+        read = _read_mp4
+
+    else:
         return None
 
     try:
         with open(path, 'rb', buffering=READ_SIZE) as file:
-            return _read_mp3(file) if suffix == '.mp3' else _read_flac(file)
+            return read(file)
 
     except (OSError, mutagen.MutagenError):
         return None
@@ -143,6 +162,15 @@ def _read_flac(file: BinaryIO) -> AudioAttributes | None:
         return None
 
     return _lossless(StreamInfo(file.read(FLAC_INFO_SIZE)))
+
+
+def _read_mp4(file: BinaryIO) -> AudioAttributes | None:
+    return _of_mp4(_UntaggedMP4(file).info) if file.read(8).endswith(b'ftyp') else None
+
+
+def _of_mp4(info: object) -> AudioAttributes:
+    """It can have either kind of audio"""
+    return _lossless(info) if getattr(info, 'codec', None) == 'alac' else _lossy(info)
 
 
 def _lossy(info: object) -> AudioAttributes:

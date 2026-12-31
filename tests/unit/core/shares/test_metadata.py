@@ -9,13 +9,14 @@ import wave
 import mutagen
 from mutagen.flac import FLAC, Picture
 from mutagen.id3 import APIC, ID3
+from mutagen.mp4 import MP4, MP4Cover, MP4Tags
 import pytest
 
-from aioslsk._core.shares import metadata
 from aioslsk._core.shares.metadata import decode_attributes, encode_attributes, mutagen_extractor
 from aioslsk._model.shares import AudioAttributes
 
-SHARED = Path(__file__).parents[2] / 'resources' / 'shared'
+RESOURCES = Path(__file__).parents[2] / 'resources'
+SHARED = RESOURCES / 'shared'
 
 
 @pytest.mark.parametrize(
@@ -125,21 +126,49 @@ def test_a_wave_file_without_tags(tmp_path: Path):
     assert mutagen_extractor(path) == AudioAttributes(duration=2, sample_rate=8000, bit_depth=16)
 
 
-def test_an_mp4_file_can_be_lossless(monkeypatch: pytest.MonkeyPatch):
-    class Info:
-        codec = 'alac'
-        bitrate = 900_000
-        length = 10.9
-        sample_rate = 96000
-        bits_per_sample = 24
+class TestMp4:
+    @pytest.fixture
+    def mp4(self, tmp_path: Path) -> Path:
+        path = tmp_path / 'a.M4A'
+        shutil.copy(RESOURCES / 'mp4' / 'aac.m4a', path)
+        return path
 
-    audio = metadata.MP4.__new__(metadata.MP4)
-    audio.info = Info()
-    monkeypatch.setattr(mutagen, 'File', lambda path: audio)
-    assert mutagen_extractor(Path('a.m4a')) == AudioAttributes(duration=10, sample_rate=96000, bit_depth=24)
+    @pytest.mark.parametrize('suffix', ['.m4a', '.m4b', '.mp4', '.other'])
+    @pytest.mark.parametrize(
+        'name, expected',
+        [
+            ('aac.m4a', AudioAttributes(bitrate=32, duration=2)),
+            ('alac.m4a', AudioAttributes(duration=2, sample_rate=44100, bit_depth=16)),
+        ],
+    )
+    def test_the_attributes_are_those_of_the_codec(
+        self, tmp_path: Path, name: str, suffix: str, expected: AudioAttributes
+    ):
+        path = tmp_path / f'a{suffix}'
+        shutil.copy(RESOURCES / 'mp4' / name, path)
 
-    Info.codec = 'mp4a.40.2'
-    assert mutagen_extractor(Path('a.m4a')) == AudioAttributes(bitrate=900, duration=10)
+        assert mutagen_extractor(path) == expected
+
+    def test_the_tags_are_not_read(self, mp4: Path, monkeypatch: pytest.MonkeyPatch):
+        audio = MP4(mp4)
+        audio['covr'] = [MP4Cover(bytes(2_000_000))]
+        audio.save()
+        monkeypatch.setattr(mutagen, 'File', None)
+        monkeypatch.setattr(MP4Tags, '__init__', None)
+
+        assert mutagen_extractor(mp4) == AudioAttributes(bitrate=32, duration=2)
+
+    @pytest.mark.parametrize('size', [8, 40, 600])
+    def test_a_file_that_is_cut_short(self, mp4: Path, size: int):
+        mp4.write_bytes(mp4.read_bytes()[:size])
+
+        with pytest.raises(mutagen.MutagenError):
+            mutagen_extractor(mp4)
+
+    def test_a_file_that_is_something_else(self, mp4: Path):
+        shutil.copy(SHARED / 'Kevin_MacLeod-Galway.mp3', mp4)
+
+        assert mutagen_extractor(mp4) == AudioAttributes(bitrate=128, duration=15, vbr=False)
 
 
 def test_a_file_that_is_not_audio(tmp_path: Path):
