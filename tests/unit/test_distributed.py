@@ -280,6 +280,29 @@ class TestDistributedNetwork:
         assert child.connection == new_child_connection
 
     @pytest.mark.asyncio
+    async def test_newChild_noParent_shouldAdvertiseOurselvesAsRoot(
+        self,
+        distributed_network: DistributedNetwork,
+    ):
+        """SoulSeekQt reports an empty branch root to the server when it does not
+        receive the branch root from its parent
+        """
+        distributed_network._max_children = 1
+
+        new_child_connection = AsyncMock()
+        new_child_connection.username = 'user2'
+        new_child_connection.connection_type = 'D'
+
+        await distributed_network._event_bus.emit(
+            PeerInitializedEvent(connection=new_child_connection, requested=False)
+        )
+
+        assert new_child_connection.send_message.await_args_list == [
+            call(DistributedBranchLevel.Request(0)),
+            call(DistributedBranchRoot.Request(DEFAULT_USERNAME)),
+        ]
+
+    @pytest.mark.asyncio
     async def test_reset_shouldDisconnectParentAndChildren(
         self,
         distributed_network: DistributedNetwork,
