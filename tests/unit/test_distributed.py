@@ -21,7 +21,9 @@ from aioslsk.protocol.messages import (
     DistributedBranchLevel,
     DistributedBranchRoot,
     DistributedChildDepth,
+    DistributedMessage,
     DistributedSearchRequest,
+    DistributedServerSearchRequest,
     EmbeddedDistributedMessage,
     GetUserStats,
     MinParentsInCache,
@@ -363,6 +365,78 @@ class TestDistributedNetwork:
             len(distrib_message).to_bytes(4, 'little') + distrib_message
         )
         assert distributed_network.parent is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'search',
+        [
+            bytes.fromhex('0331000000050000007573657230010000000100000061'),
+            # Username and query that are not encoded in UTF-8
+            bytes.fromhex('0331000000040000007573e9720100000001000000e9'),
+            # More data than expected
+            bytes.fromhex('0331000000050000007573657230010000000100000061ffff'),
+        ],
+    )
+    @pytest.mark.parametrize('embedded', [False, True])
+    async def test_receiveSearchFromParent_shouldPassOnUnchanged(
+        self, distributed_network: DistributedNetwork, search: bytes, embedded: bool
+    ):
+        parent = DistributedPeer(username='parent', connection=Mock(spec=PeerConnection))
+        child = DistributedPeer(username='user2', connection=Mock())
+        distributed_network.parent = parent
+        distributed_network.children = [child]
+        content = bytes.fromhex('5d000000') + search if embedded else search
+        raw_message = len(content).to_bytes(4, 'little') + content
+
+        await distributed_network._event_bus.emit(
+            MessageReceivedEvent(
+                message=DistributedMessage.deserialize_request(raw_message),
+                connection=parent.connection,
+                raw_message=raw_message,
+            )
+        )
+
+        child.connection.queue_messages.assert_called_once_with(len(search).to_bytes(4, 'little') + search)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('has_parent', [False, True])
+    @pytest.mark.parametrize(
+        'message',
+        [
+            DistributedSearchRequest.Request(0x31, 'user0', 1, 'Query'),
+            DistributedServerSearchRequest.Request(3, 0x31, 'user0', 1, 'Query'),
+        ],
+    )
+    async def test_receiveSearchFromOtherPeer_shouldNotPassOn(
+        self, distributed_network: DistributedNetwork, message, has_parent: bool
+    ):
+        children = [DistributedPeer(username=f'user{idx}', connection=Mock()) for idx in range(2, 4)]
+        distributed_network.children = children
+        if has_parent:
+            distributed_network.parent = DistributedPeer(username='parent', connection=Mock())
+
+        await distributed_network._event_bus.emit(
+            MessageReceivedEvent(message=message, connection=children[0].connection, raw_message=message.serialize())
+        )
+
+        for child in children:
+            child.connection.queue_messages.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_receiveServerSearchFromParent_unknownCode_shouldNotPassOn(
+        self, distributed_network: DistributedNetwork
+    ):
+        parent = DistributedPeer(username='parent', connection=Mock())
+        child = DistributedPeer(username='user2', connection=Mock())
+        distributed_network.parent = parent
+        distributed_network.children = [child]
+        message = DistributedServerSearchRequest.Request(4, 0x31, 'user0', 1, 'Query')
+
+        await distributed_network._event_bus.emit(
+            MessageReceivedEvent(message=message, connection=parent.connection, raw_message=message.serialize())
+        )
+
+        child.connection.queue_messages.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_receiveEmbeddedMessage_empty_shouldIgnore(self, distributed_network: DistributedNetwork):

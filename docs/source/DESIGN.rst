@@ -119,3 +119,5 @@ Children
 When a distributed connection is made and the parent is set the new child will need to receive our branch values. When a distributed connection is initialized and a parent is set the code will look at the cache of potential parents to see if the user can be found there and will not add it as child.
 
 When a child is disconnected the child is simply removed from the list of children and the client will no longer pass search requests or distributed level/root updates
+
+Search requests are only passed on to the children when they come from the server or from our parent. The bytes are passed on as they were received

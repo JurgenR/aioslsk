@@ -43,6 +43,7 @@ from .protocol.messages import (
     ParentSpeedRatio,
     PotentialParents,
     ResetDistributed,
+    SerializedDistributedMessage,
     ToggleParentSearch,
 )
 from .network.connection import (
@@ -569,39 +570,6 @@ class DistributedNetwork(BaseManager):
         peer.child_depth = message.depth
         await self._advertise_child_depth()
 
-    @on_message(DistributedSearchRequest.Request)
-    async def _on_distributed_search_request(
-        self,
-        message: DistributedSearchRequest.Request,
-        connection: PeerConnection | ServerConnection,
-    ):
-
-        # Embedded messages from the server are already passed on
-        if isinstance(connection, ServerConnection):
-            return
-
-        await self.send_messages_to_children(message)
-
-    @on_message(DistributedServerSearchRequest.Request)
-    async def _on_distributed_server_search_request(
-        self,
-        message: DistributedServerSearchRequest.Request,
-        connection: PeerConnection | ServerConnection,
-    ):
-
-        # Embedded messages from the server are already passed on
-        if isinstance(connection, ServerConnection):
-            return
-
-        if message.distributed_code != DistributedSearchRequest.Request.MESSAGE_ID:
-            logger.warning("no handling for server search request with code : %d", message.distributed_code)
-            return
-
-        dmessage = DistributedSearchRequest.Request(
-            unknown=0x31, username=message.username, ticket=message.ticket, query=message.query
-        )
-        await self.send_messages_to_children(dmessage)
-
     @on_message(GetUserStats.Response)
     async def _on_get_user_stats(
         self,
@@ -682,6 +650,35 @@ class DistributedNetwork(BaseManager):
         message = event.message
         if message.__class__ in self._MESSAGE_MAP:
             await self._MESSAGE_MAP[message.__class__](message, event.connection)
+
+        elif isinstance(message, (DistributedSearchRequest.Request, DistributedServerSearchRequest.Request)):
+            await self._pass_on_search_request(message, event)
+
+    async def _pass_on_search_request(
+        self,
+        message: DistributedSearchRequest.Request | DistributedServerSearchRequest.Request,
+        event: MessageReceivedEvent,
+    ):
+        """Passes on a search request from our parent to the children as-is.
+        Searches from the server are already passed on, those from other peers
+        should not be passed on
+        """
+        if not self.parent or event.connection != self.parent.connection:
+            return
+
+        raw_message = event.raw_message or message.serialize()
+
+        if isinstance(message, DistributedServerSearchRequest.Request):
+            if message.distributed_code != DistributedSearchRequest.Request.MESSAGE_ID:
+                logger.warning("no handling for server search request with code : %d", message.distributed_code)
+                return
+
+            # Same contents as the message from the server
+            embedded_message = EmbeddedDistributedMessage.Response.deserialize(0, raw_message)
+            await self.send_messages_to_children(embedded_message.to_distributed_message())
+
+        else:
+            await self.send_messages_to_children(SerializedDistributedMessage(raw_message))
 
     async def _on_session_initialized(self, event: SessionInitializedEvent):
         self._session = event.session
