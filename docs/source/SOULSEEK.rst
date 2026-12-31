@@ -453,8 +453,7 @@ from the branch root
 .. note::
    Older versions of SoulSeekQt pass on the whole :ref:`EmbeddedDistributedMessage` instead of the
    distributed message inside of it. In the library this is implemented as the
-   :ref:`DistributedServerSearchRequest` and is still handled. SoulSeekQt 2018.11.16 does this,
-   SoulSeekQt 2026.4.30 does not
+   :ref:`DistributedServerSearchRequest` and is still handled
 
 .. note::
    The server could send any distributed message this way, but it is only known to send
