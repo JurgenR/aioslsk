@@ -41,33 +41,27 @@ table.names td code {
 
 :is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list :is(th, td) { text-align: left; overflow-wrap: anywhere; }
 
-:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(1) { width: 7%; }
-:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(2) { width: 20%; }
-:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(3) { width: 26%; }
-:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(4) { width: 16%; }
-:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(5) { width: 31%; }
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(1) { width: 6%; }
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(2) { width: 22%; }
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(3) { width: 29%; }
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(4) { width: 15%; }
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(5) { width: 28%; }
 
 /* The data structures have the same five columns */
 #data-structures section table { width: 100%; table-layout: fixed; font-size: var(--font-size--small); }
 #data-structures section table :is(th, td) { text-align: left; overflow-wrap: anywhere; }
-#data-structures section table th:nth-child(1) { width: 7%; }
-#data-structures section table th:nth-child(2) { width: 20%; }
-#data-structures section table th:nth-child(3) { width: 26%; }
-#data-structures section table th:nth-child(4) { width: 16%; }
-#data-structures section table th:nth-child(5) { width: 31%; }
+#data-structures section table th:nth-child(1) { width: 6%; }
+#data-structures section table th:nth-child(2) { width: 22%; }
+#data-structures section table th:nth-child(3) { width: 29%; }
+#data-structures section table th:nth-child(4) { width: 15%; }
+#data-structures section table th:nth-child(5) { width: 28%; }
 
-/* Narrower parameter tables. Raise or lower this one value to taste */
+/* Narrower parameter tables. The width for narrow screens, below, is the same value */
 :is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list table,
 #data-structures section table { max-width: 34rem; margin-left: 0; margin-right: auto; }
 
-/* On a narrow screen the parameter tables are as wide as their text and scroll sideways */
+/* On a narrow screen the parameter tables keep their width and scroll sideways */
 @media (max-width: 46rem) {
     :is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list table,
-    #data-structures section table { width: auto; max-width: none; table-layout: auto; }
-
-    :is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list table :is(th, td),
-    #data-structures section table :is(th, td) { width: auto; overflow-wrap: normal; white-space: nowrap; }
-
-    :is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(n) { width: auto; }
-    #data-structures section table th:nth-child(n) { width: auto; }
+    #data-structures section table { width: 34rem; max-width: none; }
 }
