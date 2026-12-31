@@ -1,4 +1,4 @@
-from aioslsk.constants import DEFAULT_PARENT_MIN_SPEED
+from aioslsk.constants import DEFAULT_PARENT_MIN_SPEED, PARENT_SEARCH_TIMEOUT
 from aioslsk.distributed import DistributedNetwork, DistributedPeer
 from aioslsk.events import (
     EventBus,
@@ -41,6 +41,7 @@ from aioslsk.user.model import User
 
 import asyncio
 import pytest
+import time
 from typing import Optional
 from unittest.mock import AsyncMock, Mock, call
 
@@ -643,6 +644,52 @@ class TestDistributedNetwork:
 
         other.disconnect.assert_awaited_once_with(reason=CloseReason.REQUESTED)
         same.disconnect.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'sender,message,should_disconnect',
+        [
+            ('parent', SEARCH, False),
+            ('server', SEARCH, False),
+            ('other', SEARCH, True),
+            ('parent', DistributedBranchLevel.Request(1), True),
+        ],
+    )
+    async def test_parentTimeout(
+        self, distributed_network: DistributedNetwork, sender: str, message, should_disconnect: bool
+    ):
+        """Only search requests from the parent or server keep the parent"""
+        parent = await add_potential_parent(distributed_network, 'parent')
+        connections = {'parent': parent, 'server': Mock(spec=ServerConnection), 'other': Mock(spec=PeerConnection)}
+        await receive(distributed_network, parent, DistributedBranchLevel.Request(0), SEARCH)
+
+        await distributed_network._parent_timeout_job()
+        parent.disconnect.assert_not_awaited()
+
+        distributed_network._last_search_time = time.monotonic() - PARENT_SEARCH_TIMEOUT - 1
+        await receive(distributed_network, connections[sender], message)
+        await distributed_network._parent_timeout_job()
+
+        assert parent.disconnect.await_args_list == ([call(CloseReason.TIMEOUT)] if should_disconnect else [])
+
+    @pytest.mark.asyncio
+    async def test_parentTimeout_noParent_shouldDoNothing(self, distributed_network: DistributedNetwork):
+        connection = await add_potential_parent(distributed_network, 'user2')
+
+        await distributed_network._parent_timeout_job()
+
+        connection.disconnect.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_startStop_shouldRunParentTimeoutTask(self, distributed_network: DistributedNetwork):
+        await distributed_network.start()
+        assert distributed_network._parent_timeout_task.is_running()
+
+        tasks = await distributed_network.stop()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+        assert len(tasks) == 1
+        assert not distributed_network._parent_timeout_task.is_running()
 
     @pytest.mark.asyncio
     async def test_newConnectionFromParent_shouldReplaceParentConnection(self, distributed_network: DistributedNetwork):

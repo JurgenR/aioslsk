@@ -3,6 +3,7 @@ from collections import deque
 from dataclasses import dataclass
 from functools import partial
 import logging
+import time
 from typing import Optional
 
 from .base_manager import BaseManager
@@ -10,6 +11,8 @@ from .constants import (
     DEFAULT_PARENT_MIN_SPEED,
     DEFAULT_PARENT_SPEED_RATIO,
     DISTRIBUTED_SEARCH_CODE,
+    PARENT_SEARCH_CHECK_INTERVAL,
+    PARENT_SEARCH_TIMEOUT,
     POTENTIAL_PARENTS_CACHE_SIZE,
 )
 from .events import (
@@ -57,6 +60,7 @@ from .network.connection import (
 from .network.network import Network
 from .session import Session
 from .settings import Settings
+from .tasks import BackgroundTask
 from .utils import task_counter, ticket_generator
 
 
@@ -116,6 +120,17 @@ class DistributedNetwork(BaseManager):
 
         self._potential_parent_tasks: dict[asyncio.Task, str] = {}
         """Pending connections to potential parents and their usernames"""
+        self._last_search_time: float = 0.0
+        """Time of the last search request from the parent or the server"""
+        self._parent_timeout_task: BackgroundTask = BackgroundTask(
+            interval=PARENT_SEARCH_CHECK_INTERVAL,
+            task_coro=self._parent_timeout_job,
+            preempt_wait=True,
+            name='distributed-parent-timeout-task',
+        )
+
+    async def start(self):
+        self._parent_timeout_task.start()
 
     def register_listeners(self):
         self._event_bus.register(PeerInitializedEvent, self._on_peer_connection_initialized)
@@ -261,6 +276,14 @@ class DistributedNetwork(BaseManager):
     async def _disconnect_parent(self):
         if self.parent:
             await self.parent.connection.disconnect(CloseReason.REQUESTED)
+
+    async def _parent_timeout_job(self):
+        """Disconnects the parent if it stopped sending search requests. It could
+        have lost its own parent, other messages do not keep it as our parent
+        """
+        if self.parent and time.monotonic() - self._last_search_time > PARENT_SEARCH_TIMEOUT:
+            logger.info("no search requests received, disconnecting parent : %s", self.parent)
+            await self.parent.connection.disconnect(CloseReason.TIMEOUT)
 
     async def _unset_parent(self):
         logger.info("unset parent : %s", self.parent)
@@ -715,6 +738,14 @@ class DistributedNetwork(BaseManager):
                 logger.warning("no handling for server search request with code : %d", message.distributed_code)
                 return
 
+        # Potential parents only count when we don't have a parent
+        if (
+            not self.parent
+            or event.connection == self.parent.connection
+            or isinstance(event.connection, ServerConnection)
+        ):
+            self._last_search_time = time.monotonic()
+
         if not self.parent and message.unknown == DISTRIBUTED_SEARCH_CODE:
             if isinstance(event.connection, PeerConnection):
                 if peer := self.get_distributed_peer(event.connection):
@@ -791,7 +822,11 @@ class DistributedNetwork(BaseManager):
         :return: a list of tasks that have been cancelled so that they can be
             awaited
         """
-        return self._cancel_potential_parent_tasks()
+        cancelled_tasks = self._cancel_potential_parent_tasks()
+        if task := self._parent_timeout_task.cancel():
+            cancelled_tasks.append(task)
+
+        return cancelled_tasks
 
     def _cancel_potential_parent_tasks(self) -> list[asyncio.Task]:
         cancelled_tasks = []

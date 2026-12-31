@@ -289,6 +289,36 @@ class TestE2EDistributed:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("clients", [2], indirect=True)
+    async def test_parent_search_timeout(
+        self,
+        mock_server: MockServer,
+        clients: list[SoulSeekClient],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """The parent is still connected but stopped sending searches"""
+        monkeypatch.setattr('aioslsk.distributed.PARENT_SEARCH_TIMEOUT', 0.3)
+        await set_upload_speed_for_clients(mock_server, clients)
+        await wait_until_clients_initialized(mock_server, amount=len(clients))
+
+        client1, client2 = clients
+        await add_to_branch(mock_server, [client1, client2])
+
+        timeout_task = client2.distributed_network._parent_timeout_task
+        assert timeout_task.is_running()
+
+        # Use a shorter interval
+        await asyncio.gather(timeout_task.cancel(), return_exceptions=True)
+        timeout_task.interval = 0.05
+        timeout_task.start()
+
+        await wait_until_client_has_no_parent(client2)
+        user = mock_server.find_user_by_name(client2.settings.credentials.username)
+        async with asyncio.timeout(3):
+            while client1.distributed_network.children or not user.enable_parent_search:
+                await asyncio.sleep(0.01)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("clients", [2], indirect=True)
     async def test_parent_disconnect(
         self,
         mock_server: MockServer,

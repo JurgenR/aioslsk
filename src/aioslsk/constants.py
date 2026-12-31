@@ -62,6 +62,10 @@ POTENTIAL_PARENTS_CACHE_SIZE: int = 20
 """Maximum amount of potential parents stored"""
 DISTRIBUTED_SEARCH_CODE: int = 0x31
 """Code at the start of distributed search requests"""
+PARENT_SEARCH_TIMEOUT: float = 60
+"""Timeout waiting for a search request from the distributed parent"""
+PARENT_SEARCH_CHECK_INTERVAL: float = 30
+"""Interval at which to check if the distributed parent has timed out"""
 DEFAULT_COMMAND_TIMEOUT: float = 10
 MIN_TRANSFER_MGMT_INTERVAL: float = 0.05
 MAX_TRANSFER_MGMT_INTERVAL: float = 0.25

@@ -110,7 +110,7 @@ To the children:
 
 If we have a parent and a branch level and branch root are received on any connection other than the parent connection the connection should be disconnected. The exception is another connection from the parent itself, that connection replaces the parent connection. When a branch level or branch root is received from our parent after the initial values then our new branch level/root needs to advertised to the server and our children.
 
-We lose the parent when the connection is lost. If no message is received from the parent after a timeout the parent connection should also be disconnected. When losing the parent the branch values should be adjusted again to the initial values after session initialization.
+We lose the parent when the connection is lost. If no search request is received from the parent or the server for 60 seconds the parent connection is also disconnected, this is checked every 30 seconds. Other messages from the parent do not count. When losing the parent the branch values should be adjusted again to the initial values after session initialization.
 
 
 Children

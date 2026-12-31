@@ -325,6 +325,10 @@ will send us search requests.
    implementation only skips the potential parents it is still connected or connecting to
 
 .. note::
+   SoulSeekQt checks every 30 seconds when it last received a search request and disconnects the
+   parent if this is more than 60 seconds ago. Branch values do not count
+
+.. note::
    SoulSeekQt 2018.11.16 does not send the :ref:`DistributedBranchRoot` if its branch level is zero,
    SoulSeekQt 2026.4.30 does. Neither derives the branch root from the branch level: when the parent
    does not send it they report an empty branch root to the server
