@@ -59,3 +59,15 @@ table.names td code {
 /* The data types, value tables and message header are as wide as their text, aligned left */
 :is(#data-types, #value-tables, #message-structure) table { margin-left: 0; margin-right: auto; }
 :is(#data-types, #value-tables, #message-structure) table :is(th, td) { text-align: left; }
+
+/* On a narrow screen the parameter tables are as wide as their text and scroll sideways */
+@media (max-width: 46rem) {
+    :is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list table,
+    #data-structures section table { width: auto; max-width: none; table-layout: auto; }
+
+    :is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list table :is(th, td),
+    #data-structures section table :is(th, td) { width: auto; overflow-wrap: normal; white-space: nowrap; }
+
+    :is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(n) { width: auto; }
+    #data-structures section table th:nth-child(n) { width: auto; }
+}
