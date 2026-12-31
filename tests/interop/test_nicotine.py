@@ -30,6 +30,7 @@ from tests.e2e.utils import (
     wait_for_transfer_added,
     wait_for_transfer_state,
     wait_until_client_has_no_parent,
+    wait_for_potential_parent,
     wait_until_client_has_parent,
 )
 from .nicotine import (
@@ -513,13 +514,15 @@ class TestNicotineDistributed:
         await nicotine.wait_for_reply('distributed_search')
 
         await mock_server.send_potential_parents(username, [USERNAME])
+        await wait_for_potential_parent(client_1, USERNAME)
+        assert client_1.distributed_network.parent is None
 
+        await mock_server.send_search_request(USERNAME, sender=SEARCHING_USER, query='second', ticket=2)
         await wait_until_client_has_parent(client_1)
         parent = client_1.distributed_network.parent
         assert (parent.username, parent.branch_level, parent.branch_root) == (USERNAME, 0, USERNAME)
         await wait_for_branch(mock_server, username, 1, USERNAME)
 
-        await mock_server.send_search_request(USERNAME, sender=SEARCHING_USER, query='second', ticket=2)
         await wait_for_search_request(client_1)
         search = client_1.searches.received_searches[-1]
         assert (search.username, search.query) == (SEARCHING_USER, 'second')
@@ -565,12 +568,14 @@ class TestNicotineDistributed:
         await mock_server.send_potential_parents(USERNAME, [root])
         await wait_for_branch(mock_server, USERNAME, 1, root)
         await mock_server.send_potential_parents(child, [USERNAME])
+        await wait_for_potential_parent(client_2, USERNAME)
+
+        await mock_server.send_search_request(root, sender=SEARCHING_USER, query='test', ticket=4)
         await wait_for_branch(mock_server, child, 2, root)
 
         parent = client_2.distributed_network.parent
         assert (parent.username, parent.branch_level, parent.branch_root) == (USERNAME, 1, root)
 
-        await mock_server.send_search_request(root, sender=SEARCHING_USER, query='test', ticket=4)
         await wait_for_search_request(client_2)
         search = client_2.searches.received_searches[-1]
         assert (search.username, search.query) == (SEARCHING_USER, 'test')

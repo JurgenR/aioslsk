@@ -47,6 +47,7 @@ from unittest.mock import AsyncMock, Mock, call
 
 DEFAULT_USERNAME = 'user1'
 DEFAULT_SETTINGS = {'credentials': {'username': DEFAULT_USERNAME, 'password': 'Test1234'}}
+SEARCH = DistributedSearchRequest.Request(unknown=0x31, username='user0', ticket=1, query='Query')
 
 
 @pytest.fixture
@@ -61,6 +62,27 @@ def distributed_network() -> DistributedNetwork:
     )
 
     return manager
+
+
+async def add_potential_parent(distributed_network: DistributedNetwork, username: str) -> PeerConnection:
+    connection = PeerConnection(
+        hostname='1.2.3.4', port=1234, network=AsyncMock(), username=username, connection_type='D'
+    )
+    connection.disconnect = AsyncMock()
+    connection.queue_messages = Mock()
+    if not isinstance(distributed_network._network.peer_connections, list):
+        distributed_network._network.peer_connections = []
+
+    distributed_network._network.peer_connections.append(connection)
+    await distributed_network._event_bus.emit(PeerInitializedEvent(connection, requested=True))
+    return connection
+
+
+async def receive(distributed_network: DistributedNetwork, connection: PeerConnection, *messages):
+    for message in messages:
+        await distributed_network._event_bus.emit(
+            MessageReceivedEvent(message=message, connection=connection, raw_message=message.serialize())
+        )
 
 
 def create_get_user_stats_response(speed: int) -> GetUserStats.Response:
@@ -516,35 +538,129 @@ class TestDistributedNetwork:
         )
 
     @pytest.mark.asyncio
+    async def test_branchValues_noSearch_shouldNotSetParent(self, distributed_network: DistributedNetwork):
+        connections = [await add_potential_parent(distributed_network, username) for username in ['user2', 'user3']]
+
+        for connection in connections:
+            await receive(
+                distributed_network,
+                connection,
+                DistributedBranchLevel.Request(1),
+                DistributedBranchRoot.Request('root'),
+            )
+
+        assert distributed_network.parent is None
+        distributed_network._network.send_server_messages.assert_not_awaited()
+        for connection in connections:
+            connection.disconnect.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'search', [SEARCH, DistributedServerSearchRequest.Request(0x03, 0x31, 'user0', 1, 'Query')]
+    )
+    async def test_firstSearch_shouldSetParentAndPassOn(self, distributed_network: DistributedNetwork, search):
+        """The children need to receive our branch values and the search"""
+        child = DistributedPeer(username='child', connection=Mock())
+        distributed_network.children = [child]
+        first, second = [await add_potential_parent(distributed_network, username) for username in ['user2', 'user3']]
+        for connection in [first, second]:
+            await receive(
+                distributed_network,
+                connection,
+                DistributedBranchLevel.Request(1),
+                DistributedBranchRoot.Request('root'),
+            )
+
+        await receive(distributed_network, second, search)
+
+        assert distributed_network.parent.connection is second
+        first.disconnect.assert_awaited_once_with(reason=CloseReason.REQUESTED)
+        second.disconnect.assert_not_awaited()
+        distributed_network._network.send_server_messages.assert_awaited_once_with(
+            BranchLevel.Request(2), BranchRoot.Request('root'), ToggleParentSearch.Request(False)
+        )
+        assert child.connection.queue_messages.call_args_list == [
+            call(DistributedBranchLevel.Request(2), DistributedBranchRoot.Request('root')),
+            call(SEARCH.serialize()),
+        ]
+
+        # Should not replace the parent
+        await receive(distributed_network, first, SEARCH)
+        assert distributed_network.parent.connection is second
+        assert child.connection.queue_messages.call_count == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'values', [[], [DistributedBranchLevel.Request(1)], [DistributedBranchRoot.Request('root')]]
+    )
+    async def test_firstSearch_branchValuesUnknown_shouldSetParentOnNextSearch(
+        self, distributed_network: DistributedNetwork, values: list
+    ):
+        connection = await add_potential_parent(distributed_network, 'user2')
+
+        await receive(distributed_network, connection, *values, SEARCH)
+        assert distributed_network.parent is None
+        connection.disconnect.assert_not_awaited()
+
+        await receive(
+            distributed_network, connection, DistributedBranchLevel.Request(1), DistributedBranchRoot.Request('root')
+        )
+        assert distributed_network.parent is None
+
+        await receive(distributed_network, connection, SEARCH)
+        assert distributed_network.parent.connection is connection
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'message',
+        [
+            DistributedSearchRequest.Request(0x30, 'user0', 1, 'Query'),
+            DistributedServerSearchRequest.Request(0x04, 0x31, 'user0', 1, 'Query'),
+        ],
+    )
+    async def test_firstSearch_unknownCode_shouldNotSetParent(self, distributed_network: DistributedNetwork, message):
+        connection = await add_potential_parent(distributed_network, 'user2')
+
+        await receive(distributed_network, connection, DistributedBranchLevel.Request(0), message)
+
+        assert distributed_network.parent is None
+
+    @pytest.mark.asyncio
+    async def test_searchFromChild_shouldNotSetParent(self, distributed_network: DistributedNetwork):
+        connection = await add_potential_parent(distributed_network, 'child')
+        distributed_network.children = [distributed_network.get_distributed_peer(connection)]
+
+        await receive(distributed_network, connection, DistributedBranchLevel.Request(0), SEARCH)
+
+        assert distributed_network.parent is None
+
+    @pytest.mark.asyncio
+    async def test_latePotentialParent_hasParent_shouldDisconnect(self, distributed_network: DistributedNetwork):
+        distributed_network.parent = DistributedPeer(username='parent', connection=Mock())
+
+        other = await add_potential_parent(distributed_network, 'user2')
+        same = await add_potential_parent(distributed_network, 'parent')
+
+        other.disconnect.assert_awaited_once_with(reason=CloseReason.REQUESTED)
+        same.disconnect.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_newConnectionFromParent_shouldReplaceParentConnection(self, distributed_network: DistributedNetwork):
         """The peer makes a second connection and continues on that connection,
         other peers can't replace the parent
         """
-        network = distributed_network._network
-        connections = []
-        for username in ['parent', 'parent', 'user2']:
-            connection = PeerConnection(
-                hostname='1.2.3.4', port=1234, network=AsyncMock(), username=username, connection_type='D'
-            )
-            connection.disconnect = AsyncMock()
-            connections.append(connection)
-            await distributed_network._event_bus.emit(PeerInitializedEvent(connection, requested=True))
+        first, second, other = [
+            await add_potential_parent(distributed_network, username) for username in ['parent', 'parent', 'user2']
+        ]
+        level = DistributedBranchLevel.Request(0)
 
-        network.peer_connections = connections
-        first, second, other = connections
-
-        async def receive_level(connection: PeerConnection, level: int):
-            await distributed_network._event_bus.emit(
-                MessageReceivedEvent(message=DistributedBranchLevel.Request(level), connection=connection)
-            )
-
-        await receive_level(first, 0)
+        await receive(distributed_network, first, level, SEARCH)
         assert distributed_network.parent.connection is first
         first.disconnect.assert_not_awaited()
         second.disconnect.assert_not_awaited()
         other.disconnect.assert_awaited_once_with(reason=CloseReason.REQUESTED)
 
-        await receive_level(second, 0)
+        await receive(distributed_network, second, level)
         assert distributed_network.parent.connection is second
         first.disconnect.assert_awaited_once_with(reason=CloseReason.REQUESTED)
         second.disconnect.assert_not_awaited()
@@ -554,7 +670,7 @@ class TestDistributedNetwork:
         )
         assert distributed_network.parent.connection is second
 
-        await receive_level(other, 0)
+        await receive(distributed_network, other, level)
         assert distributed_network.parent.connection is second
 
     @pytest.mark.asyncio
@@ -790,6 +906,54 @@ class TestDistributedNetwork:
         )
         assert 'user111' in distributed_network.potential_parents
         assert 'user222' in distributed_network.potential_parents
+
+    @pytest.mark.asyncio
+    async def test_receivePotentialParents_hasParent_shouldNotConnect(self, distributed_network: DistributedNetwork):
+        distributed_network.parent = DistributedPeer(username='parent', connection=Mock())
+
+        await distributed_network._event_bus.emit(
+            MessageReceivedEvent(
+                message=PotentialParents.Response([PotentialParent('user111', '1.1.1.1', 1111)]), connection=None
+            )
+        )
+
+        assert not distributed_network._potential_parent_tasks
+        assert 'user111' not in distributed_network.potential_parents
+
+    @pytest.mark.asyncio
+    async def test_receivePotentialParents_repeated_shouldOnlyConnectNew(self, distributed_network: DistributedNetwork):
+        """The server repeats the message until we have a parent"""
+        await add_potential_parent(distributed_network, 'connected')
+        entries = [
+            PotentialParent(username, '1.1.1.1', 1111) for username in ['connected', 'connecting', 'failed', 'new']
+        ]
+        connecting = asyncio.Event()
+
+        async def create_peer_connection(username: str, *args, **kwargs):
+            if username == 'connecting':
+                await connecting.wait()
+
+            raise ConnectionError
+
+        create = distributed_network._network.create_peer_connection
+        create.side_effect = create_peer_connection
+
+        async def receive_potential_parents(entries):
+            create.reset_mock()
+            await distributed_network._event_bus.emit(
+                MessageReceivedEvent(message=PotentialParents.Response(entries), connection=None)
+            )
+            # Let the attempts fail
+            for _ in range(3):
+                await asyncio.sleep(0)
+
+            return [args.args[0] for args in create.await_args_list]
+
+        assert await receive_potential_parents(entries[:3]) == ['connecting', 'failed']
+        assert await receive_potential_parents(entries) == ['failed', 'new']
+
+        connecting.set()
+        await asyncio.gather(*distributed_network._potential_parent_tasks, return_exceptions=True)
 
     @pytest.mark.asyncio
     async def test_receivePotentialParents_notEnabled_shouldNotConnect(

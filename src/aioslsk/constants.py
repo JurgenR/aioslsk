@@ -60,6 +60,8 @@ UPNP_DEFAULT_SEARCH_TIMEOUT: int = 10
 UPNP_MAPPING_SERVICES: list[str] = ["WANIPC", "WANPPP"]
 POTENTIAL_PARENTS_CACHE_SIZE: int = 20
 """Maximum amount of potential parents stored"""
+DISTRIBUTED_SEARCH_CODE: int = 0x31
+"""Code at the start of distributed search requests"""
 DEFAULT_COMMAND_TIMEOUT: float = 10
 MIN_TRANSFER_MGMT_INTERVAL: float = 0.05
 MAX_TRANSFER_MGMT_INTERVAL: float = 0.25

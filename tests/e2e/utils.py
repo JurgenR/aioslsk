@@ -107,17 +107,48 @@ async def wait_until_peer_has_parent(
     start_time = time.time()
     while time.time() < start_time + timeout:
         actual = (
-            mock_server.distributed_tree[username].root,
             mock_server.distributed_tree[username].level,
+            mock_server.distributed_tree[username].root,
             peer.user.enable_parent_search,
         )
 
-        if actual != expected:
+        if actual == expected:
             break
         else:
             await asyncio.sleep(0.05)
     else:
         raise Exception(f"timeout waiting for peer ({username=}) to have parent values {expected=}")
+
+
+async def wait_for_potential_parent(client: SoulSeekClient, username: str, timeout: float = 10):
+    """Waits until the client has received the branch values of a potential
+    parent. From then on a search request makes it the parent
+    """
+    async with asyncio.timeout(timeout):
+        while not any(
+            peer.username == username and peer.branch_level is not None and peer.branch_root is not None
+            for peer in client.distributed_network.distributed_peers
+        ):
+            await asyncio.sleep(0.01)
+
+
+async def add_to_branch(mock_server: MockServer, branch: list[SoulSeekClient]):
+    """Makes the second last client the parent of the last client. The branch
+    starts with the branch root, all clients except the last are already
+    connected. The search request needed for this is removed again
+    """
+    usernames = [client.settings.credentials.username for client in branch]
+
+    await mock_server.send_potential_parents(usernames[-1], [usernames[-2]])
+    await wait_for_potential_parent(branch[-1], usernames[-2])
+    await mock_server.send_search_request(usernames[0], sender='first-search', query='first', ticket=0)
+
+    await wait_until_client_has_parent(branch[-1])
+    await wait_until_peer_has_parent(mock_server, usernames[-1], len(branch) - 1, usernames[0])
+
+    for client in branch:
+        await wait_for_search_request(client)
+        client.searches.received_searches.clear()
 
 
 async def wait_for_room_owner(

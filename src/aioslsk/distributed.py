@@ -9,6 +9,7 @@ from .base_manager import BaseManager
 from .constants import (
     DEFAULT_PARENT_MIN_SPEED,
     DEFAULT_PARENT_SPEED_RATIO,
+    DISTRIBUTED_SEARCH_CODE,
     POTENTIAL_PARENTS_CACHE_SIZE,
 )
 from .events import (
@@ -113,7 +114,8 @@ class DistributedNetwork(BaseManager):
 
         self.register_listeners()
 
-        self._potential_parent_tasks: list[asyncio.Task] = []
+        self._potential_parent_tasks: dict[asyncio.Task, str] = {}
+        """Pending connections to potential parents and their usernames"""
 
     def register_listeners(self):
         self._event_bus.register(PeerInitializedEvent, self._on_peer_connection_initialized)
@@ -216,19 +218,39 @@ class DistributedNetwork(BaseManager):
         await self._notify_children_of_branch_values()
 
     async def _check_if_new_parent(self, peer: DistributedPeer):
-        """Called after BranchRoot or BranchLevel, checks if all information is
-        complete for this peer/connection to become a parent and makes it a
-        parent if we don't have one, otherwise just close the connection.
+        """Called when a peer sends a search request while we don't have a
+        parent. The first potential parent that sends a search request becomes
+        our parent, peers that only send their branch values could be unable to
+        provide us with search requests
+
+        The search request is not enough if we don't know the branch values yet
+        because we need to pass them on to the server and our children
+        """
+        if peer in self.children:
+            return
+
+        # Explicit None checks because we can get 0 as branch level
+        if peer.branch_level is None or peer.branch_root is None:
+            logger.debug("not setting parent, branch values are not known yet : %s", peer)
+            return
+
+        await self._set_parent(peer)
+
+    async def _check_if_parent_connection(self, peer: DistributedPeer):
+        """Called after BranchRoot or BranchLevel is received on a connection
+        that is not the parent connection. Until we have a parent the values are
+        only stored, otherwise the connection is closed
 
         When both the direct and indirect connection to the parent succeed the
         parent can continue on the last connection and close the first one
         """
-        # Explicit None checks because we can get 0 as branch level
-        if peer.branch_level is not None and peer.branch_root is not None:
-            if not self.parent or peer.username == self.parent.username:
-                await self._set_parent(peer)
-            else:
-                await peer.connection.disconnect(reason=CloseReason.REQUESTED)
+        if not self.parent or peer.branch_level is None or peer.branch_root is None:
+            return
+
+        if peer.username == self.parent.username:
+            await self._set_parent(peer)
+        else:
+            await peer.connection.disconnect(reason=CloseReason.REQUESTED)
 
     async def _disconnect_children(self):
         await asyncio.gather(*[self._disconnect_child(child) for child in self.children], return_exceptions=True)
@@ -389,7 +411,7 @@ class DistributedNetwork(BaseManager):
         else:
             logger.info("request for potential parent successful (username=%s)", username)
         finally:
-            self._potential_parent_tasks.remove(task)
+            del self._potential_parent_tasks[task]
 
     # Server messages
 
@@ -451,9 +473,20 @@ class DistributedNetwork(BaseManager):
             logger.debug("ignoring PotentialParents message : searching for parent is disabled")
             return
 
-        self.potential_parents.extend(entry.username for entry in message.entries)
+        if self.parent:
+            logger.debug("ignoring PotentialParents message : already have a parent")
+            return
+
+        # The server keeps sending potential parents until one of them has sent a
+        # search request
+        connected_users = {peer.username for peer in self.distributed_peers}
+        connected_users.update(self._potential_parent_tasks.values())
 
         for entry in message.entries:
+            if entry.username in connected_users:
+                continue
+
+            self.potential_parents.append(entry.username)
             task = asyncio.create_task(
                 self._network.create_peer_connection(
                     entry.username, PeerConnectionType.DISTRIBUTED, ip=entry.ip, port=entry.port
@@ -461,7 +494,7 @@ class DistributedNetwork(BaseManager):
                 name=f'potential-parent-{task_counter()}',
             )
             task.add_done_callback(partial(self._potential_parent_task_callback, entry.username))
-            self._potential_parent_tasks.append(task)
+            self._potential_parent_tasks[task] = entry.username
 
     @on_message(EmbeddedDistributedMessage.Response)
     async def _on_embedded_distributed_message(
@@ -527,7 +560,7 @@ class DistributedNetwork(BaseManager):
             peer.branch_root = peer.username
 
         if peer != self.parent:
-            await self._check_if_new_parent(peer)
+            await self._check_if_parent_connection(peer)
         else:
             logger.info("parent advertised new branch level : %d", message.level)
             await self._notify_children_of_branch_values()
@@ -554,7 +587,7 @@ class DistributedNetwork(BaseManager):
 
         peer.branch_root = message.username
         if peer != self.parent:
-            await self._check_if_new_parent(peer)
+            await self._check_if_parent_connection(peer)
         else:
             logger.info("parent advertised new branch root : %s", message.username)
             await self._notify_children_of_branch_values()
@@ -653,15 +686,19 @@ class DistributedNetwork(BaseManager):
             if not event.requested:
                 await self._check_if_new_child(peer)
 
+            elif self.parent and peer.username != self.parent.username:
+                logger.debug("already have a parent, disconnecting potential parent : %s", peer)
+                await peer.connection.disconnect(reason=CloseReason.REQUESTED)
+
     async def _on_message_received(self, event: MessageReceivedEvent):
         message = event.message
         if message.__class__ in self._MESSAGE_MAP:
             await self._MESSAGE_MAP[message.__class__](message, event.connection)
 
         elif isinstance(message, (DistributedSearchRequest.Request, DistributedServerSearchRequest.Request)):
-            await self._pass_on_search_request(message, event)
+            await self._on_search_request(message, event)
 
-    async def _pass_on_search_request(
+    async def _on_search_request(
         self,
         message: DistributedSearchRequest.Request | DistributedServerSearchRequest.Request,
         event: MessageReceivedEvent,
@@ -669,17 +706,26 @@ class DistributedNetwork(BaseManager):
         """Passes on a search request from our parent to the children as-is.
         Searches from the server are already passed on, those from other peers
         should not be passed on
+
+        If we don't have a parent yet the peer that sent the search request can
+        become our parent
         """
+        if isinstance(message, DistributedServerSearchRequest.Request):
+            if message.distributed_code != DistributedSearchRequest.Request.MESSAGE_ID:
+                logger.warning("no handling for server search request with code : %d", message.distributed_code)
+                return
+
+        if not self.parent and message.unknown == DISTRIBUTED_SEARCH_CODE:
+            if isinstance(event.connection, PeerConnection):
+                if peer := self.get_distributed_peer(event.connection):
+                    await self._check_if_new_parent(peer)
+
         if not self.parent or event.connection != self.parent.connection:
             return
 
         raw_message = event.raw_message or message.serialize()
 
         if isinstance(message, DistributedServerSearchRequest.Request):
-            if message.distributed_code != DistributedSearchRequest.Request.MESSAGE_ID:
-                logger.warning("no handling for server search request with code : %d", message.distributed_code)
-                return
-
             # Same contents as the message from the server
             embedded_message = EmbeddedDistributedMessage.Response.deserialize(0, raw_message)
             await self.send_messages_to_children(embedded_message.to_distributed_message())
