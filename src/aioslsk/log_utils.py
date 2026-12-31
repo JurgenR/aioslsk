@@ -5,6 +5,19 @@ from .protocol.primitives import MessageDataclass
 from .protocol import messages
 
 
+MESSAGE_ALIASES: dict[str, tuple[type[MessageDataclass] | type[bytes], ...]] = {
+    # Previous name of the message
+    'ServerSearchRequest.Response': (
+        messages.EmbeddedDistributedMessage.Response,
+        messages.SerializedDistributedMessage,
+    ),
+    'SerializedDistributedMessage': (messages.SerializedDistributedMessage,),
+}
+"""Names that can be used in a :class:`.MessageFilter` but are not the name of a
+protocol message
+"""
+
+
 def resolve(message_class: str) -> type[MessageDataclass]:
     message_root, req_resp = message_class.split('.')
 
@@ -22,13 +35,14 @@ class MessageFilter(logging.Filter):
 
     def __init__(self, message_types: Collection[type[MessageDataclass] | type[bytes] | str]):
         super().__init__()
-        converted = []
+        converted: list[type[MessageDataclass] | type[bytes]] = []
         for message_type in message_types:
-            if isinstance(message_type, str):
-                mtype = resolve(message_type)
+            if not isinstance(message_type, str):
+                converted.append(message_type)
+            elif message_type in MESSAGE_ALIASES:
+                converted.extend(MESSAGE_ALIASES[message_type])
             else:
-                mtype = message_type
-            converted.append(mtype)
+                converted.append(resolve(message_type))
 
         self.message_types: Collection[type[MessageDataclass] | type[bytes]] = converted
 

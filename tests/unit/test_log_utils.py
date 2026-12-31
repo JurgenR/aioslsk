@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, Mock
 from aioslsk.exceptions import AioSlskException
 from aioslsk.log_utils import resolve, ConnectionLoggerAdapter, DistributedSearchMessageFilter, MessageFilter
 from aioslsk.network.connection import ConnectionState, ServerConnection
-from aioslsk.protocol.messages import JoinRoom, Ping, SerializedDistributedMessage
+from aioslsk.protocol.messages import EmbeddedDistributedMessage, JoinRoom, Ping, SerializedDistributedMessage
 
 
 @pytest.fixture
@@ -33,6 +33,20 @@ class TestMessageFilter:
     async def test_init_stringList_shouldResolve(self):
         message_filter = MessageFilter(['Ping.Request'])
         assert message_filter.message_types == [Ping.Request]
+
+    @pytest.mark.parametrize(
+        ('name', 'expected'),
+        [
+            (
+                'ServerSearchRequest.Response',
+                [EmbeddedDistributedMessage.Response, SerializedDistributedMessage],
+            ),
+            ('SerializedDistributedMessage', [SerializedDistributedMessage]),
+        ],
+    )
+    def test_init_alias_shouldResolve(self, name: str, expected: list[type]):
+        message_filter = MessageFilter([name, 'Ping.Request'])
+        assert message_filter.message_types == [*expected, Ping.Request]
 
     @pytest.mark.asyncio
     async def test_whenSendMatches_shouldFilterMessage(
