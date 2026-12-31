@@ -45,19 +45,6 @@ Gives the bytes to a player as soon as they are received:
    :language: python
 
 
-Chat bot
-========
-
-Answers ``!help``, ``!dice`` and ``!stats`` in private messages, and in a room when there is one:
-
-.. code-block:: shell
-
-   python examples/chat_bot.py --room "my room"
-
-.. literalinclude:: ../../examples/chat_bot.py
-   :language: python
-
-
 Share a directory
 =================
 

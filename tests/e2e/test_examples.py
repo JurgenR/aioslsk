@@ -12,7 +12,6 @@ from typing import Any
 import pytest
 
 from aioslsk import TransferState
-from aioslsk.events import RoomMessageReceived
 from tests.docs_examples import ROOT
 from tests.e2e.examples_world import TRACK, World, world
 from tests.waiting import eventually
@@ -108,38 +107,6 @@ async def test_play_ends_when_the_player_is_closed(world: World):
         await main('my_friend', REMOTE_PATH, [sys.executable, '-c', 'pass'])
 
     assert world.words == 'the player was closed'
-
-
-async def test_chat_bot_answers_private_messages(world: World):
-    friend = await world.start_friend()
-    main = load(world, 'chat_bot.py')['main']
-
-    async with running(main, None):
-        await eventually(lambda: 'the client is ready' in world.words)
-        for command in ('hello', '!help', '!dice', '!stats'):
-            await friend.chat.send('my_user', command)
-
-        await eventually(lambda: len(world.heard) == 3)
-
-    assert world.heard[0] == 'I know !dice and !stats'
-    assert world.heard[1].startswith('my_friend rolled ')
-    assert world.heard[2] == 'my_friend shares 1 files'
-
-
-async def test_chat_bot_answers_in_a_room(world: World):
-    friend = await world.start_friend()
-    said = []
-    friend.events.on(RoomMessageReceived, lambda event: said.append((event.user, event.text)))
-    main = load(world, 'chat_bot.py')['main']
-
-    async with running(main, 'my room'):
-        await eventually(lambda: 'the client is ready' in world.words)
-        await friend.rooms.join('my room')
-        await eventually(lambda: 'my_user' in friend.rooms.get('my room').members)
-        await friend.rooms.send_message('my room', '!help')
-        await eventually(lambda: len(said) == 2)
-
-    assert said == [('my_friend', '!help'), ('my_user', 'I know !dice and !stats')]
 
 
 async def test_share_directory(world: World):
