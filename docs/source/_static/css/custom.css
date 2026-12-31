@@ -1,14 +1,57 @@
-.wy-table-responsive table td {
-    white-space: normal;
-}
-
 /* Long names of code may break anywhere */
-.wy-table-responsive table.names {
+table.names {
     table-layout: fixed;
     width: 100%;
 }
 
-.wy-table-responsive table.names td code {
+table.names td,
+table.names td code {
     overflow-wrap: anywhere;
     white-space: normal;
 }
+
+/* Message pages: label beside value, compact tables aligned left */
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 0.25rem 1rem;
+}
+
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list > :is(dt, dd) {
+    margin: 0;
+}
+
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list .table-wrapper {
+    margin: 0;
+}
+
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list table {
+    margin: 0;
+    font-size: var(--font-size--small);
+}
+
+/* Every parameter table has the same columns, in the same places */
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list { grid-template-columns: 6rem minmax(0, 1fr); }
+
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list table { width: 100%; table-layout: fixed; }
+
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list :is(th, td) { text-align: left; overflow-wrap: anywhere; }
+
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(1) { width: 7%; }
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(2) { width: 20%; }
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(3) { width: 26%; }
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(4) { width: 16%; }
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list th:nth-child(5) { width: 31%; }
+
+/* The data structures have the same five columns */
+#data-structures section table { width: 100%; table-layout: fixed; font-size: var(--font-size--small); }
+#data-structures section table :is(th, td) { text-align: left; overflow-wrap: anywhere; }
+#data-structures section table th:nth-child(1) { width: 7%; }
+#data-structures section table th:nth-child(2) { width: 20%; }
+#data-structures section table th:nth-child(3) { width: 26%; }
+#data-structures section table th:nth-child(4) { width: 16%; }
+#data-structures section table th:nth-child(5) { width: 31%; }
+
+/* Narrower parameter tables. Raise or lower this one value to taste */
+:is(#server-messages, #peer-initialization-messages, #peer-init-messages, #peer-messages, #distributed-messages) dl.field-list table,
+#data-structures section table { max-width: 34rem; margin-left: 0; margin-right: auto; }

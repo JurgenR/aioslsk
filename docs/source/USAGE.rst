@@ -2,11 +2,6 @@
 Usage
 =====
 
-.. contents::
-   :local:
-   :depth: 1
-
-
 Starting the client
 ===================
 

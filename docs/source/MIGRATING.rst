@@ -6,11 +6,6 @@ Version 2 is a new implementation with another API, code for version 1 does not 
 page has what changed, what to do and what replaces every name. To stay with version 1, depend on
 ``aioslsk<2``
 
-.. contents::
-   :local:
-   :depth: 2
-
-
 What changed and why
 ====================
 
