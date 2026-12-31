@@ -2,10 +2,12 @@
 
 import io
 from pathlib import Path
+import shutil
 import struct
 import wave
 
 import mutagen
+from mutagen.id3 import APIC, ID3
 import pytest
 
 from aioslsk._core.shares import metadata
@@ -27,6 +29,54 @@ SHARED = Path(__file__).parents[2] / 'resources' / 'shared'
 )
 def test_the_attributes_of_a_file(path: str, expected: AudioAttributes):
     assert mutagen_extractor(SHARED / path) == expected
+
+
+class TestMp3:
+    @pytest.fixture
+    def mp3(self, tmp_path: Path) -> Path:
+        path = tmp_path / 'a.MP3'
+        shutil.copy(SHARED / 'Kevin_MacLeod-Galway.mp3', path)
+        return path
+
+    @pytest.mark.parametrize(
+        'path, expected',
+        [
+            ('Kevin_MacLeod-Galway.mp3', AudioAttributes(bitrate=128, duration=15, vbr=False)),
+            ('Hot_Test_Album/CD01/01-Hot_Artist-Hot_Test_Song.mp3', AudioAttributes(bitrate=205, duration=3, vbr=True)),
+            ('Cool_Test_Album/Strange_Drone_Impact.mp3', AudioAttributes(bitrate=256, duration=6)),
+        ],
+    )
+    def test_the_tags_are_not_read(self, path: str, expected: AudioAttributes, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(mutagen, 'File', None)
+
+        assert mutagen_extractor(SHARED / path) == expected
+
+    def test_a_large_picture_is_skipped(self, mp3: Path, monkeypatch: pytest.MonkeyPatch):
+        tags = ID3(mp3)
+        tags.add(APIC(mime='image/png', type=3, data=b'\xff\xfb\x90\x00' * 500_000))
+        tags.save(mp3)
+        monkeypatch.setattr(mutagen, 'File', None)
+
+        assert mutagen_extractor(mp3) == AudioAttributes(bitrate=128, duration=15, vbr=False)
+
+    def test_a_file_that_is_something_else(self, mp3: Path):
+        """Its name is wrong, and what is in it looks like the frames of an MP3"""
+        with wave.open(str(mp3), 'wb') as file:
+            file.setparams((1, 2, 8000, 0, 'NONE', ''))
+            file.writeframes((b'\xff\xfb\x90\x00' + bytes(413)) * 100)
+
+        assert mutagen_extractor(mp3) == AudioAttributes(duration=2, sample_rate=8000, bit_depth=16)
+
+    @pytest.mark.parametrize('data', [b'', b'ID3', b'\xff\xfb' + bytes(5000)])
+    def test_a_file_that_is_broken(self, mp3: Path, data: bytes):
+        mp3.write_bytes(data)
+
+        with pytest.raises(mutagen.MutagenError):
+            mutagen_extractor(mp3)
+
+    def test_a_file_that_is_gone(self, tmp_path: Path):
+        with pytest.raises(mutagen.MutagenError):
+            mutagen_extractor(tmp_path / 'a.mp3')
 
 
 def test_a_wave_file_without_tags(tmp_path: Path):
