@@ -9,7 +9,7 @@ Starting the client
 
    The server bans an address that connects and disconnects too quickly. Be careful with a
    program that starts the client again by itself: the client already connects again when the
-   connection is lost
+   connection is lost. Use the mock server while you are developing, see :doc:`./EXAMPLES`
 
 
 Everything that can be set is in a :class:`.Config`, only the account is required. Entering the

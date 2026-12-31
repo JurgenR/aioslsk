@@ -12,10 +12,37 @@ They read the account from the environment:
    export SOULSEEK_USERNAME=my_user
    export SOULSEEK_PASSWORD=Secret123
 
-A username that does not exist yet is registered by the first login. The server bans an address that
-connects too often in a short time, so leave some time between two runs
+A username that does not exist yet is registered by the first login. Only one program at a time can use
+an account, a second login disconnects the first
 
-Only one program at a time can use an account. A second login disconnects the first
+.. warning::
+
+   The server bans an address that connects and disconnects too quickly. Leave some time between two
+   runs, and use the mock server while you are changing a program
+
+
+Using the mock server
+=====================
+
+The repository has a mock server that you can connect to as often as you like. Start it from the root of
+the repository:
+
+.. code-block:: shell
+
+   uv run python -m tests.e2e.mock.server
+
+Then give the :class:`.Config` of the program these network settings:
+
+.. code-block:: python
+   :name: mock-server
+
+   from aioslsk.config import NetworkConfig
+
+   network = NetworkConfig(server_host='localhost', listening_port=0, obfuscated_port=0, upnp=False)
+
+
+With ``0`` every program gets a free port, so several can run on one computer. There is nobody else on
+the mock server: to have something to find, share a directory with another username first
 
 
 Search and download

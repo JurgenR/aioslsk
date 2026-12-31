@@ -266,6 +266,7 @@ DONE: Mapping[str, Done] = {
     'logging-filter': Done(check=only_shows_alice),
     'logging-fields': Done(check=writes_fields),
     'settings': Done(check=lambda w: w.names['config'].transfers.upload_slots == 4),
+    'mock-server': Done(check=lambda w: w.names['network'].server_host == 'localhost'),
     'version-2': Done(check=lambda w: downloaded(w) and w.heard == ['Done']),
     'convert-settings': Done(check=lambda w: w.names['config'].data_dir == w.root / 'aioslsk' and w.printed),
     'import-data': Done(('0 files 0 transfers',)),
