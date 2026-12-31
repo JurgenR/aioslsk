@@ -398,7 +398,15 @@ class DistributedNetwork(BaseManager):
         await self._network.send_server_messages(AcceptChildren.Request(self._accept_children))
 
     async def _check_if_new_child(self, peer: DistributedPeer):
-        """Potentially adds a distributed connection to our list of children."""
+        """Potentially adds a distributed connection to our list of children. If
+        the peer is already our child then the new connection replaces the
+        previous one
+        """
+        for child in self.children:
+            if child.username == peer.username:
+                await self._replace_child(child, peer)
+                return
+
         if peer.username in self.potential_parents:
             return
 
@@ -419,14 +427,7 @@ class DistributedNetwork(BaseManager):
             return
 
         self.children.append(peer)
-        # Let the child know where we are in the distributed tree
-        root, level = self._get_advertised_branch_values()
-
-        # Always send the branch root, even if we are the root ourselves.
-        # SoulSeekQt does not derive it from the branch level and would report an
-        # empty branch root to the server
-        await peer.connection.send_message(DistributedBranchLevel.Request(level))
-        await peer.connection.send_message(DistributedBranchRoot.Request(root))
+        await self._send_branch_values(peer)
 
         logger.debug(
             "added distributed connection as child (%d / %d children) : %s",
@@ -437,6 +438,33 @@ class DistributedNetwork(BaseManager):
 
         if self._has_room_for_children() != self._accept_children:
             await self._advertise_accept_children()
+
+    async def _replace_child(self, previous_peer: DistributedPeer, peer: DistributedPeer):
+        """Replaces the connection of a child. This happens when both the direct
+        and indirect connection of the child succeed
+
+        :param previous_peer: current child, its connection will be disconnected
+        :param peer: new connection of the same child
+        """
+        logger.debug("replacing connection of child : %s", peer)
+        # The child only sends its depth again when it changes
+        peer.child_depth = previous_peer.child_depth
+        self.children[self.children.index(previous_peer)] = peer
+
+        # Send the values before disconnecting, this allows the child to continue
+        # on the new connection without losing its parent
+        await self._send_branch_values(peer)
+        await previous_peer.connection.disconnect(CloseReason.REQUESTED)
+
+    async def _send_branch_values(self, peer: DistributedPeer):
+        """Lets a child know where we are in the distributed tree"""
+        root, level = self._get_advertised_branch_values()
+
+        # Always send the branch root, even if we are the root ourselves.
+        # SoulSeekQt does not derive it from the branch level and would report an
+        # empty branch root to the server
+        await peer.connection.send_message(DistributedBranchLevel.Request(level))
+        await peer.connection.send_message(DistributedBranchRoot.Request(root))
 
     def _remove_child(self, peer: DistributedPeer):
         logger.info("removing child : %r", peer)
@@ -542,6 +570,7 @@ class DistributedNetwork(BaseManager):
             if entry.username in connected_users:
                 continue
 
+            connected_users.add(entry.username)
             self.potential_parents.append(entry.username)
             task = asyncio.create_task(
                 self._network.create_peer_connection(
