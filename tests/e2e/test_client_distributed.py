@@ -9,7 +9,7 @@ from dataclasses import replace
 import pytest
 
 from aioslsk import DistributedSnapshot
-from aioslsk._core.distributed import Distributed, Position
+from aioslsk._core.distributed import Distributed, Position, _Role
 from aioslsk._transport.types import PeerKind
 from aioslsk.config import Config, NetworkConfig
 from aioslsk.events import SearchRequestReceived
@@ -41,9 +41,21 @@ async def start(world: World, server: MockServer, *names: str) -> list[StrictCli
     return clients
 
 
+def knows_the_place_of(client: StrictClient, name: str) -> bool:
+    return any(
+        peer.role is _Role.CANDIDATE and peer.username == name and peer.level is not None and peer.root is not None
+        for peer in network(client)._peers.values()
+    )
+
+
 async def join(server: MockServer, child: StrictClient, child_name: str, parent_name: str, place: Position) -> None:
     """Make one client the child of another"""
     await server.send_potential_parents(child_name, [parent_name])
+    await eventually(lambda: knows_the_place_of(child, parent_name))
+    assert network(child).parent is None
+
+    # The first search makes it the parent
+    await server.send_search_request(place.root, sender='first', query='first', ticket=0)
     await eventually(lambda: network(child).parent == parent_name)
     assert network(child).position == place
     values = server.distributed_tree
@@ -145,6 +157,20 @@ class TestDistributed:
         assert list(network(alice)._children) == [connection]
         assert network(alice).children == ('bob',)
         assert network(bob).parent == 'alice'
+
+    async def test_the_first_that_gives_a_search_is_the_parent(self, world: World, mock_server):
+        server, _ = mock_server
+        alice, bob, carol = await start(world, server, 'alice', 'bob', 'carol')
+        await server.send_potential_parents('carol', ['alice', 'bob'])
+        await eventually(lambda: knows_the_place_of(carol, 'alice') and knows_the_place_of(carol, 'bob'))
+        assert network(carol).parent is None
+        assert (network(alice).children, network(bob).children) == (('carol',), ('carol',))
+
+        await server.send_search_request('bob', sender='searcher', query='bogus', ticket=1)
+
+        await eventually(lambda: network(carol).parent == 'bob')
+        await eventually(lambda: network(alice).children == ())
+        assert network(bob).children == ('carol',)
 
     async def test_a_parent_that_cannot_be_connected_to(self, world: World, mock_server):
         """The parent connects to the child, because the server asks it to"""

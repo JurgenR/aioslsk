@@ -9,6 +9,9 @@ Searches are only taken from the parent and from the server. A user whose
 branch starts with us is never taken as parent: it is below us, and searches
 would go round for ever
 
+The first user that gives us a search becomes the parent, telling its place is
+not enough. A parent that gives none for a while is left
+
 The parent and the children stay when the session ends, they do not need the
 server
 """
@@ -50,19 +53,24 @@ MAX_CHILDREN: int = 100
 """However fast we are"""
 MAX_TRIES: int = 20
 """Users that are tried as a parent at the same time"""
-CANDIDATE_TIMEOUT: float = 30
-"""Seconds that a user has to tell its place, after connecting to it"""
+CANDIDATE_TIMEOUT: float = 60
+"""Seconds that a user has to tell its place and give a search, after connecting
+to it. The server names it again when it is not too late
+"""
+PARENT_SEARCH_TIMEOUT: float = 60
+"""Seconds without a search after which the parent is left"""
+MAX_CONNECTIONS: int = 2
+"""Connections that a child can have, the oldest is closed for a newer one. A
+child that connects in two ways at once closes the one that it does not use:
+some do so when we tell our place, others when they get a search. We do not
+choose for it, it would lose us when we close the one that it uses
+"""
 MAX_LEVEL: int = 10_000
 """No branch is this long, whoever says so is not a parent"""
 MAX_DEPTH: int = 2**32 - 1
 MAX_SEARCH_SIZE: int = 16 * 1024
 """Bytes of a search that is passed on. The server can send more than a child
 accepts, and a query of a user is nowhere near it
-"""
-MAX_CONNECTIONS: int = 2
-"""Connections that a child can have. One that connects in two ways at once
-has two until it closes the one that it does not use, and only the child knows
-which one that is
 """
 SEARCH_CODE: int = 0x03
 """The only message that is known to be embedded in one of the server"""
@@ -72,7 +80,7 @@ CODE_OFFSET: int = 4
 
 class _Role(enum.Enum):
     CANDIDATE = 'candidate'
-    """We connected to it, it did not tell its place yet"""
+    """We connected to it, it did not give a search yet"""
     PARENT = 'parent'
     CHILD = 'child'
     GONE = 'gone'
@@ -158,6 +166,8 @@ class Distributed:
         self._tries: dict[str, asyncio.Task[None]] = {}
         """The connects to users that can be a parent"""
         self._max_children: int = DEFAULT_MAX_CHILDREN
+        self._last_search: float = 0.0
+        """When the last search of the parent or the server came"""
         self._told_server: Position | None = None
         self._told_looking: bool | None = None
         self._told_children: Position | None = None
@@ -363,9 +373,9 @@ class Distributed:
         await self._read(peer)
 
     def _give_up(self, peer: _Peer) -> None:
-        """A user that can be a parent did not tell its place in time"""
+        """A user that can be a parent did not give a search in time"""
         logger.debug(
-            "rejected distributed parent %s : no branch position after %d seconds",
+            "rejected distributed parent %s : no search after %d seconds",
             peer.username,
             CANDIDATE_TIMEOUT,
             extra={'username': peer.username},
@@ -418,20 +428,39 @@ class Distributed:
             self._drop(peer)
             return
 
-        if peer.role is _Role.CANDIDATE:
-            logger.info(
-                "distributed parent connected : %s (root=%s, level=%d)",
-                peer.username,
-                peer.root,
-                peer.level,
-                extra={'username': peer.username},
-            )
-            peer.role = _Role.PARENT
-            self._cancel_timer(peer)
-            self._parent = peer
-            self._stop_looking()
+        if peer is self._parent:
+            self._tell_position()
 
+    def _adopt(self, peer: _Peer) -> None:
+        """Make a candidate our parent"""
+        logger.info(
+            "distributed parent connected : %s (root=%s, level=%d)",
+            peer.username,
+            peer.root,
+            peer.level,
+            extra={'username': peer.username},
+        )
+        peer.role = _Role.PARENT
+        self._cancel_timer(peer)
+        self._parent = peer
+        peer.timer = self._clock.call_later(PARENT_SEARCH_TIMEOUT, self._check_searches, peer)
+        self._stop_looking()
         self._tell_position()
+
+    def _check_searches(self, peer: _Peer) -> None:
+        """Leave a parent that gives no searches, whatever else it sends"""
+        remaining = self._last_search + PARENT_SEARCH_TIMEOUT - self._clock.monotonic()
+        if remaining > 0:
+            peer.timer = self._clock.call_later(remaining, self._check_searches, peer)
+            return
+
+        logger.debug(
+            "distributed parent %s gave no search for %d seconds",
+            peer.username,
+            PARENT_SEARCH_TIMEOUT,
+            extra={'username': peer.username},
+        )
+        self._drop(peer, CloseReason.TIMEOUT)
 
     # Our place
 
@@ -512,9 +541,9 @@ class Distributed:
             connection.abort()
             return
 
+        others = [peer for peer in self._children.values() if peer.username == username]
         children = self.children
-        connections = sum(peer.username == username for peer in self._children.values())
-        if connections >= MAX_CONNECTIONS or (not connections and len(children) >= self._max_children):
+        if not others and len(children) >= self._max_children:
             logger.debug(
                 "rejected distributed child %s : limit reached (%d connected)",
                 username,
@@ -534,7 +563,11 @@ class Distributed:
             return
 
         self._children[connection] = peer
-        if not connections:
+        if others:
+            # It only tells its depth again when that changes
+            peer.depth = others[-1].depth
+
+        else:
             logger.info(
                 "distributed child connected : %s (%d/%d)",
                 username,
@@ -544,11 +577,14 @@ class Distributed:
             )
 
         self._told_children = position
-        messages: list[MessageDataclass] = [m.DistributedBranchLevel.Request(position.level)]
-        if position.level:
-            messages.append(m.DistributedBranchRoot.Request(position.root))
+        # Also the root when that is us: some clients do not derive it from the
+        # level and tell the server that they have none
+        self._send(
+            peer, m.DistributedBranchLevel.Request(position.level), m.DistributedBranchRoot.Request(position.root)
+        )
+        if len(others) >= MAX_CONNECTIONS:
+            self._drop(others[0])
 
-        self._send(peer, *messages)
         self._children_changed()
 
     def _children_changed(self) -> None:
@@ -563,7 +599,10 @@ class Distributed:
         if peer is None or peer.role is not _Role.CHILD:
             return
 
-        peer.depth = message.depth
+        for child in self._children.values():
+            if child.username == peer.username:
+                child.depth = message.depth
+
         self._tell_depth()
 
     def _depth(self) -> int:
@@ -608,18 +647,19 @@ class Distributed:
             logger.debug("failed to decode embedded search : %s", exc)
             return
 
+        self._last_search = self._clock.monotonic()
         self._answer(search, SearchSource.SERVER)
 
     def _on_packed_search(
         self, message: m.DistributedServerSearchRequest.Request, connection: MessageConnection
     ) -> None:
         """Older clients pass on the whole message of the server"""
-        parent = self._parent
-        if parent is None or parent.connection is not connection:
-            return
-
         if message.distributed_code != SEARCH_CODE:
             logger.debug("ignored embedded message with unsupported code %d", message.distributed_code)
+            return
+
+        parent = self._searching_parent(connection)
+        if parent is None:
             return
 
         # Same contents as the message of the server
@@ -628,10 +668,30 @@ class Distributed:
         self._answer(message, SearchSource.DISTRIBUTED)
 
     def _on_search(self, message: m.DistributedSearchRequest.Request, connection: MessageConnection) -> None:
-        parent = self._parent
-        if parent is not None and parent.connection is connection:
+        parent = self._searching_parent(connection)
+        if parent is not None:
             self._pass_on(parent.frame)
             self._answer(message, SearchSource.DISTRIBUTED)
+
+    def _searching_parent(self, connection: MessageConnection) -> _Peer | None:
+        """The parent, when a search came over its connection
+
+        The first candidate that gives a search becomes the parent: one that
+        only tells its place can be without searches itself. Its place has to
+        be known, otherwise we wait for its next search
+        """
+        peer = self._peers.get(connection)
+        if peer is None:
+            return None
+
+        if peer.role is _Role.CANDIDATE and peer.level is not None and peer.root is not None:
+            self._adopt(peer)
+
+        if peer is not self._parent:
+            return None
+
+        self._last_search = self._clock.monotonic()
+        return peer
 
     def _pass_on(self, frame: bytes) -> None:
         """Give a message to the children as it was received. The text in it is
@@ -644,7 +704,9 @@ class Distributed:
             logger.debug("distributed message not forwarded : too large (%d bytes)", len(frame))
             return
 
-        self._send_to_children(frame)
+        # The newest connection of each child, or it gets the search twice
+        for peer in {peer.username: peer for peer in self._children.values()}.values():
+            self._send(peer, frame)
 
     def _answer(
         self,
@@ -656,7 +718,7 @@ class Distributed:
 
     # The connections
 
-    def _send_to_children(self, *messages: MessageDataclass | bytes) -> None:
+    def _send_to_children(self, *messages: MessageDataclass) -> None:
         for peer in list(self._children.values()):
             self._send(peer, *messages)
 

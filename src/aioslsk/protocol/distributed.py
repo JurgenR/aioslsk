@@ -115,9 +115,9 @@ class DistributedBranchRoot(DistributedMessage):
     """Sent to a child to let it know the username of the branch root. The child
     passes on this ``username`` to its own children as-is
 
-    Sent when a child connects to us and when our branch root changes. The
-    message can be omitted if our level is 0 as we are the branch root in that
-    case. The :ref:`BranchRoot` message is used to notify the server
+    Sent when a child connects to us and when our branch root changes, also when
+    we are the branch root ourselves. Some clients omit the message if their
+    level is 0. The :ref:`BranchRoot` message is used to notify the server
 
     :status: USED
     """
