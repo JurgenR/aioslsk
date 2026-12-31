@@ -1018,7 +1018,9 @@ this case: :class:`aioslsk.log_utils.DistributedSearchMessageFilter` :
 
     A filter can be applied to a logger and on a handler. When using the logger method the filters
     should be applied to the logger of the :mod:`aioslsk.network.connection` module, applying it to
-    the root ``aioslsk`` logger will not work as filters do not get propagated to child loggers
+    the root ``aioslsk`` logger will not work as filters do not get propagated to child loggers.
+    To filter out distributed search messages the filter should be applied to the logger of the
+    :mod:`aioslsk.distributed` module as well
 
 
 Truncating Messages

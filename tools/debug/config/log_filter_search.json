@@ -45,6 +45,16 @@
             ],
             "propagate": false
         },
+        "aioslsk.distributed": {
+            "level": "DEBUG",
+            "handlers": [
+                "file_handler"
+            ],
+            "filters": [
+                "filter_search"
+            ],
+            "propagate": false
+        },
         "asyncio": {
             "level": "DEBUG",
             "handlers": [

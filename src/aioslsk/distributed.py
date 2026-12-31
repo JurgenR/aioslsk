@@ -479,6 +479,11 @@ class DistributedNetwork(BaseManager):
             logger.warning("failed to deserialize embedded distributed message : %r", exc)
             return
 
+        logger.debug(
+            "embedded distributed message : %s",
+            distributed_message,
+            extra={'message_type': distributed_message.__class__},
+        )
         await self._event_bus.emit(MessageReceivedEvent(distributed_message, connection))
 
     @on_message(ResetDistributed.Response)
