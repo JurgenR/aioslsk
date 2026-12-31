@@ -17,38 +17,31 @@ example, refuses what was found before and is read again
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Collection, Coroutine, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import timedelta
-import json
 from pathlib import Path
 import threading
-from typing import Any, TypeVar
+from typing import Protocol, TypeVar
 
-from ..._model.config import (
-    DownloadConfig,
-    ExcludeRules,
-    SharedDirectoryConfig,
-    SharesConfig,
-    incomplete_directory,
-)
 from ..._model.enums import ShareStatus
 from ..._model.events import Event, ScanFinished, ScanProgressed, ScanStarted
 from ..._model.hooks import AttributeExtractor
 from ..._model.shares import ScanIssue, ScanResult, ShareScanResult
 from ..._model.types import ShareId
-from ..._store.shares_index import FileAttributes, ScannedFile, SharesIndex, StoredFile, StoredShare
+from ..._store.shares_index import FileAttributes, ScannedFile, SharesIndex, StoredFile
 from ..._util.clock import Clock, epoch_to_datetime
 from ..._util.log import FieldLogger
 from ..._util.tasks import TaskScope, run_to_completion, run_uninterruptible
 from ..._util.text import on_one_line
+from .catalog import ScanState
 from .exclude import Exclusions
-from .layout import SEPARATOR, local_path, remote_name
+from .layout import SEPARATOR, ScanTarget, local_path, remote_name
 from .metadata import encode_attributes
 from .walk import WalkedFolder, is_unmounted, mount_of, name_key, walk
 
-__all__ = ['STORE_FILES', 'ScanTarget', 'Scanner', 'scan_target']
+__all__ = ['ScanCatalog', 'Scanner']
 
 logger = FieldLogger(__name__)
 
@@ -71,103 +64,6 @@ class _ChangedError(Exception):
 
 class _UnavailableError(Exception):
     """The shared directory itself cannot be read, or its disk is not there"""
-
-
-@dataclass(frozen=True, slots=True)
-class ScanTarget:
-    """A share and everything that decides which files of it are shared
-
-    :param exclude: directories inside it that are not shared
-    :param others: the other shared directories
-    :param incomplete: the directory of the unfinished downloads
-    :param data_directory: where the database is
-    :param install_id: the start of the names of our unfinished downloads
-    """
-
-    share_id: int
-    path: Path
-    exclude: tuple[Path, ...]
-    rules: ExcludeRules
-    follow_symlinks: bool
-    others: frozenset[Path]
-    incomplete: Path | None
-    data_directory: Path | None = None
-    install_id: str | None = None
-
-    @property
-    def fingerprint(self) -> str:
-        """The same for the same rules, to compare with an earlier scan"""
-        rules = self.rules
-        return json.dumps(
-            [
-                sorted(map(str, self.exclude)),
-                rules.hidden,
-                sorted(rules.names),
-                sorted([isinstance(path, Path), str(path)] for path in rules.paths),
-                self.follow_symlinks,
-                sorted(map(str, self.others)),
-                None if self.incomplete is None else str(self.incomplete),
-                None if self.data_directory is None else str(self.data_directory),
-            ]
-        )
-
-    def is_stricter(self, before: ScanTarget) -> bool:
-        """Whether the path of a file can be excluded now and was not before"""
-        now, then = self.rules, before.rules
-        return (
-            not set(self.exclude) <= set(before.exclude)
-            or not set(now.names) <= set(then.names)
-            or not set(now.paths) <= set(then.paths)
-            or (now.hidden and not then.hidden)
-            or self.incomplete not in (None, before.incomplete)
-        )
-
-    def exclusions(self, *, follow: bool = True) -> Exclusions:
-        """The rules, made in a thread because it looks at the disk
-
-        :param follow: ``False`` does not look at the disk, and leaves out the
-            places that excluded links lead to
-        """
-        internal = [] if self.incomplete is None else [self.incomplete]
-        directory = SharedDirectoryConfig(self.path, exclude=self.exclude)
-        return Exclusions(
-            self.rules,
-            directory,
-            internal,
-            data_directory=self.data_directory,
-            install_id=self.install_id,
-            follow=follow,
-        )
-
-
-def scan_target(
-    share_id: int,
-    directory: SharedDirectoryConfig,
-    paths: Iterable[Path],
-    config: SharesConfig,
-    downloads: DownloadConfig,
-    index: SharesIndex,
-) -> ScanTarget:
-    """How a shared directory is scanned with a configuration
-
-    :param paths: all shared directories
-    """
-    path = Path(directory.path)
-    # A link can lead to any of the others
-    others = frozenset(
-        other for other in paths if other != path and (config.follow_symlinks or other.is_relative_to(path))
-    )
-    return ScanTarget(
-        share_id,
-        path,
-        tuple(Path(excluded) for excluded in directory.exclude),
-        config.exclude,
-        config.follow_symlinks,
-        others,
-        incomplete_directory(downloads),
-        index.data_directory,
-        index.install_id,
-    )
 
 
 @dataclass(slots=True)
@@ -193,7 +89,9 @@ class _Request:
         if self.shares is None or share_id in self.shares:
             return None
 
-        return frozenset(self.parts.get(share_id, ()))
+        # What is in another part is looked at with that one
+        wanted = self.parts.get(share_id, set())
+        return frozenset(path for path in wanted if not any(path[:i] in wanted for i in range(1, len(path))))
 
 
 @dataclass(slots=True)
@@ -201,6 +99,10 @@ class _Tally:
     """What the scan of one share found until now"""
 
     target: ScanTarget
+    state: ScanState
+    """Of the shared directory when the scan began. Another one means that it
+    was removed and added again
+    """
     only: frozenset[Parts] | None
     """The part of the share to look at, ``None`` is all of it"""
     generation: int | None = None
@@ -246,75 +148,67 @@ class _Tally:
         )
 
 
-class Scanner:
-    """Scans the shared directories
+class ScanCatalog(Protocol):
+    """What the scanner needs from :class:`.Catalog`"""
 
-    :param targets: gives what there is to scan at this moment
+    @property
+    def targets(self) -> Mapping[int, ScanTarget]: ...
+    def scan_state(self, share_id: int) -> ScanState | None: ...
+    async def ready_target(self, share_id: int) -> ScanTarget | None: ...
+    async def refresh_counts(self, *, may_wait: bool) -> None: ...
+    def attributes_changed(self) -> None: ...
+
+
+class Scanner:
+    """Scans the shared directories. The files of all of them are found before
+    the attributes of any are read
+
     :param extractor: reads the attributes of a file, in a thread
-    :param files_changed: called when the files of a share changed, with whether
-        that can be shown to others later: only some files came
-    :param attributes_changed: called when only more is known about them
     """
 
     def __init__(
         self,
         index: SharesIndex,
-        targets: Callable[[], dict[int, ScanTarget]],
+        catalog: ScanCatalog,
         extractor: AttributeExtractor,
-        files_changed: Callable[[bool], Coroutine[Any, Any, None]],
-        attributes_changed: Callable[[], None],
         publish: Callable[[Event], None],
         scope: TaskScope,
         clock: Clock,
     ) -> None:
         self._index: SharesIndex = index
-        self._targets: Callable[[], dict[int, ScanTarget]] = targets
+        self._catalog: ScanCatalog = catalog
         self._extractor: AttributeExtractor = extractor
-        self._files_changed: Callable[[bool], Coroutine[Any, Any, None]] = files_changed
-        self._attributes_changed: Callable[[], None] = attributes_changed
         self._publish: Callable[[Event], None] = publish
         self._scope: TaskScope = scope
         self._clock: Clock = clock
 
         self._waiting: _Request | None = None
+        self._changed: set[int] = set()
+        """The shares that are to be scanned again because their rules changed"""
+        self._taken: set[int] = set()
+        """The ones of those that the scan that is running does as well"""
         self._worker: asyncio.Task[None] | None = None
         self._stop: threading.Event = threading.Event()
         """Tells the thread of the scan that is running to stop"""
         self._executor: ThreadPoolExecutor | None = None
-        self._scanning: set[int] = set()
-        self._errors: dict[int, str] = {}
-        """Why a share could not be read the last time"""
-        self._scanned: dict[int, float] = {}
-        """When a scan got to the end of the shares"""
-        self._on_status: Callable[[], None] = lambda: None
+        self._on_status: Callable[[int], None] = lambda share_id: None
         self._told_at: float = -PROGRESS_INTERVAL
 
     @property
     def running(self) -> bool:
         return self._worker is not None
 
-    @property
-    def scanning(self) -> frozenset[int]:
-        """The shares that the scan is not done with"""
-        return frozenset(self._scanning)
-
-    def set_status_listener(self, listener: Callable[[], None]) -> None:
+    def set_status_listener(self, listener: Callable[[int], None]) -> None:
         """Set what is told that a share is being scanned, or not any more"""
         self._on_status = listener
 
-    def load(self, shares: Iterable[StoredShare]) -> None:
-        """Take over what the index knows about the scans before"""
-        for share in shares:
-            if share.scanned_at is not None:
-                self._scanned[share.id] = share.scanned_at
-
-    def scanned_at(self, share_id: int) -> float | None:
-        """When a scan got to the end of a share"""
-        return self._scanned.get(share_id)
-
-    def error(self, share_id: int) -> str | None:
-        """Why the last scan could not read a share, ``None`` when it could"""
-        return self._errors.get(share_id)
+    def rescan(self, share_ids: Iterable[int]) -> None:
+        """Scan shares again because their rules changed. A scan that is running
+        does it when it still has to begin with them or starts over, otherwise
+        there is another one after it
+        """
+        self._changed.update(share_ids)
+        self._start()
 
     def request(
         self,
@@ -377,12 +271,19 @@ class Scanner:
     # The scan
 
     def _start(self) -> None:
-        if self._worker is None and self._waiting is not None:
+        if self._worker is None and (self._waiting is not None or self._changed):
             self._worker = self._scope.spawn(self._work(), name='scan the shares', owning=True)
 
     async def _work(self) -> None:
         try:
-            while self._waiting is not None:
+            while True:
+                if self._changed:
+                    self.request(self._changed)
+                    self._changed.clear()
+
+                if self._waiting is None:
+                    return
+
                 request, self._waiting = self._waiting, None
                 await self._run(request)
 
@@ -399,6 +300,7 @@ class Scanner:
             self._start()
 
     def _drop_waiting(self) -> None:
+        self._changed.clear()
         waiting, self._waiting = self._waiting, None
         if waiting is not None:
             waiting.done.set_result(self._result([], self._clock.monotonic(), cancelled=True))
@@ -406,7 +308,8 @@ class Scanner:
     async def _run(self, request: _Request) -> None:
         """Do one scan and give its result to whoever asked"""
         self._stop = threading.Event()
-        targets = self._targets()
+        self._taken.clear()
+        targets = self._catalog.targets
         wanted = [
             share_id
             for share_id in targets
@@ -420,38 +323,45 @@ class Scanner:
         try:
             version = getattr(self._extractor, 'version', None)
             if isinstance(version, str) and await self._index.use_extractor(version):
-                self._attributes_changed()
+                self._catalog.attributes_changed()
 
             for share_id in wanted:
-                tally = _Tally(targets[share_id], request.only(share_id))
+                state = self._catalog.scan_state(share_id)
+                if state is None:
+                    # Not shared any more
+                    continue
+
+                tally = _Tally(targets[share_id], state, request.only(share_id))
                 tallies.append(tally)
                 if tally.only is None:
-                    self._set_scanning(share_id, True)
+                    self._set_scanning(tally, True)
                     if request.full is None or share_id in request.full:
                         try:
                             await self._index.forget_attributes(share_id)
 
                         finally:
-                            self._attributes_changed()
+                            self._catalog.attributes_changed()
 
                 await self._walk_share(tally)
                 if tally.generation is None:
-                    self._set_scanning(share_id, False)
+                    self._set_scanning(tally, False)
 
             for tally in tallies:
                 if tally.generation is not None:
                     await self._read_share(tally)
-                    self._set_scanning(tally.target.share_id, False)
+                    self._set_scanning(tally, False)
 
             await self._index.tidy()
 
         except asyncio.CancelledError:
-            self._stop_scanning()
+            self._stop_scanning(tallies)
             self._finish(request, self._result(tallies, started, cancelled=True))
             raise
 
         except Exception as exc:
-            self._stop_scanning()
+            self._stop_scanning(tallies)
+            # Nothing else asks for these
+            self._changed |= self._taken
             logger.warning("share scan failed", exc_info=exc)
             self._publish(ScanFinished(self._result(tallies, started, cancelled=True)))
             request.done.set_exception(exc)
@@ -459,19 +369,14 @@ class Scanner:
         else:
             self._finish(request, self._result(tallies, started, cancelled=False))
 
-    def _stop_scanning(self) -> None:
-        if self._scanning:
-            self._scanning.clear()
-            self._on_status()
+    def _stop_scanning(self, tallies: list[_Tally]) -> None:
+        for tally in tallies:
+            if tally.state.active:
+                self._set_scanning(tally, False)
 
-    def _set_scanning(self, share_id: int, scanning: bool) -> None:
-        if scanning:
-            self._scanning.add(share_id)
-
-        else:
-            self._scanning.discard(share_id)
-
-        self._on_status()
+    def _set_scanning(self, tally: _Tally, scanning: bool) -> None:
+        tally.state.active = scanning
+        self._on_status(tally.target.share_id)
 
     def _finish(self, request: _Request, result: ScanResult) -> None:
         logger.info(
@@ -502,6 +407,11 @@ class Scanner:
             cancelled=cancelled,
         )
 
+    def _current(self, tally: _Tally) -> bool:
+        """Whether a share is still the one that is scanned, with the same rules"""
+        share_id = tally.target.share_id
+        return self._catalog.scan_state(share_id) is tally.state and self._catalog.targets.get(share_id) == tally.target
+
     async def _walk_share(self, tally: _Tally) -> None:
         """The first stage for one share. ``tally.generation`` is ``None`` after
         it when there is nothing to go on with
@@ -509,13 +419,23 @@ class Scanner:
         share_id = tally.target.share_id
         while True:
             tally.generation = None
-            generation = await self._index.next_generation(share_id)
-            target = self._targets().get(share_id)
-            if generation is None or target is None:
-                # Not shared any more
+            target = await self._catalog.ready_target(share_id)
+            if target is None or self._catalog.scan_state(share_id) is not tally.state:
+                # Not shared any more, or added again and scanned for that
                 return
 
             tally.target = target
+            generation = await self._index.next_generation(share_id)
+            if generation is None:
+                return
+
+            if not self._current(tally):
+                continue
+
+            if tally.only is None and share_id in self._changed:
+                self._changed.discard(share_id)
+                self._taken.add(share_id)
+
             try:
                 await self._store_share(tally, generation)
 
@@ -526,12 +446,12 @@ class Scanner:
 
             except _UnavailableError as exc:
                 logger.warning("shared directory %s is unavailable : %s", target.path, exc)
-                self._errors[share_id] = str(exc)
+                tally.state.error = str(exc)
                 tally.status = ShareStatus.UNAVAILABLE
                 tally.add_issues([ScanIssue(target.path, str(exc))])
                 return
 
-            self._errors.pop(share_id, None)
+            tally.state.error = None
             tally.generation = generation
             return
 
@@ -546,7 +466,7 @@ class Scanner:
         finally:
             if tally.added + tally.updated + tally.removed != before:
                 may_wait = tally.only is not None and tally.removed == removed
-                await run_to_completion(self._files_changed(may_wait))
+                await run_to_completion(self._catalog.refresh_counts(may_wait=may_wait))
 
     async def _read_share(self, tally: _Tally) -> None:
         """The second stage for one share, with the first one again when the
@@ -557,6 +477,16 @@ class Scanner:
             read = tally.read + tally.failed
             try:
                 await self._read_new(tally, tally.generation, tally.only)
+                if not self._current(tally):
+                    raise _ChangedError
+
+                if tally.only is None:
+                    moment = self._clock.time()
+                    stored = await self._index.set_scanned(share_id, tally.generation, moment, tally.target.fingerprint)
+                    if not stored or not self._current(tally):
+                        raise _ChangedError
+
+                    tally.state.scanned_at = moment
 
             except _ChangedError:
                 logger.debug("%s changed during the scan, restarting it", tally.target.path)
@@ -566,18 +496,10 @@ class Scanner:
 
             finally:
                 if tally.read + tally.failed != read:
-                    self._attributes_changed()
+                    self._catalog.attributes_changed()
 
-            if tally.only is not None:
-                # Nothing is known about the rest of it
-                known = share_id in self._scanned
-                tally.status = ShareStatus.READY if known else ShareStatus.PENDING_SCAN
-                return
-
-            moment = self._clock.time()
-            await self._index.set_scanned(share_id, moment, tally.target.fingerprint)
-            self._scanned[share_id] = moment
-            tally.status = ShareStatus.READY
+            # After the scan of a part, nothing is known about the rest of it
+            tally.status = ShareStatus.PENDING_SCAN if tally.state.scanned_at is None else ShareStatus.READY
             return
 
     async def _read_new(self, tally: _Tally, generation: int, only: frozenset[Parts] | None) -> None:

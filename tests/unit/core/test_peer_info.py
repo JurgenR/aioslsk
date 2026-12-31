@@ -44,7 +44,7 @@ async def next_message(reader: asyncio.StreamReader) -> bytes:
 async def test_a_friend_who_is_removed_while_the_reply_waits(h: Harness, clock: ManualClock, question: str):
     await h.open(shared('/Private', access=ShareAccess.FRIENDS))
     await h.add('/Private', 'song')
-    info = PeerInfo(h.shares, INFO, lambda: STATS, Pool(), h.scope)
+    info = PeerInfo(h.queries, INFO, lambda: STATS, Pool(), h.scope)
     async with socket_pair() as (a, b):
         conn = connection(a, clock, username=FRIEND)
         # As when another large message is sent
@@ -75,15 +75,15 @@ async def test_a_friend_who_is_removed_while_the_reply_waits(h: Harness, clock: 
 async def test_one_reply_at_a_time_for_a_connection(h: Harness, clock: ManualClock, monkeypatch: pytest.MonkeyPatch):
     await h.open(shared('/Music'))
     await h.add('/Music', 'song')
-    info = PeerInfo(h.shares, INFO, lambda: STATS, Pool(), h.scope)
+    info = PeerInfo(h.queries, INFO, lambda: STATS, Pool(), h.scope)
     made: list[int] = []
-    make = h.shares.directory_reply
+    make = h.queries.directory_reply
 
     async def counted(username: str, ticket: int, directory: str):
         made.append(ticket)
         return await make(username, ticket, directory)
 
-    monkeypatch.setattr(h.shares, 'directory_reply', counted)
+    monkeypatch.setattr(h.queries, 'directory_reply', counted)
     async with socket_pair() as (a, b):
         conn = connection(a, clock, username=FRIEND)
         await conn._large.acquire()
@@ -108,20 +108,20 @@ async def test_one_reply_at_a_time_for_a_connection(h: Harness, clock: ManualClo
 
 async def test_a_connection_that_closes(h: Harness, clock: ManualClock):
     await h.open(shared('/Music'))
-    info = PeerInfo(h.shares, INFO, lambda: STATS, Pool(), h.scope)
+    info = PeerInfo(h.queries, INFO, lambda: STATS, Pool(), h.scope)
     async with socket_pair() as (a, _):
         conn = connection(a, clock, username=FRIEND)
         await conn.close()
         info._on_shares_request(m.PeerSharesRequest.Request(), conn)
         await h.settle()
 
-        assert h.shares.replies.misses == 0
+        assert h.queries.replies.misses == 0
 
 
 @pytest.mark.parametrize('picture', [b'image', None])
 async def test_who_we_are(h: Harness, clock: ManualClock, picture: bytes | None):
     config = ConfigView.fixed(UserInfoConfig('hello', picture))
-    info = PeerInfo(h.shares, config, lambda: STATS, Pool(), h.scope)
+    info = PeerInfo(h.queries, config, lambda: STATS, Pool(), h.scope)
     async with socket_pair() as (a, b):
         conn = connection(a, clock, username=FRIEND)
         info._on_info_request(m.PeerUserInfoRequest.Request(), conn)
@@ -135,7 +135,7 @@ async def test_the_same_question_over_and_over(h: Harness, clock: ManualClock, m
     await h.open(shared('/Music'))
     await h.add('/Music', 'song')
     monkeypatch.setitem(MAX_WAITING, 'directory', 3)
-    info = PeerInfo(h.shares, INFO, lambda: STATS, Pool(), h.scope)
+    info = PeerInfo(h.queries, INFO, lambda: STATS, Pool(), h.scope)
     async with socket_pair() as (a, b):
         conn = connection(a, clock, username=FRIEND)
         await conn._large.acquire()

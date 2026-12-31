@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, BinaryIO
 
 from aioslsk._util.fileops import FileOps
-from aioslsk._core.shares.service import LocatedFile
+from aioslsk._core.shares.catalog import LocatedFile
 from aioslsk._core.transfers.runtime import TransferRuntime
 from aioslsk._core.transfers.uploads.workflow import UploadPorts
 from aioslsk._core.transfers.progress import ProgressReporter

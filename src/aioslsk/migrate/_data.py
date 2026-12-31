@@ -26,9 +26,8 @@ from pathlib import Path
 
 from .._core.remote_files import audio_attributes
 from .._core.shares.exclude import Exclusions
-from .._core.shares.layout import SEPARATOR, login_name, plan_layout, remote_name
+from .._core.shares.layout import SEPARATOR, ScanTarget, login_name, plan_layout, remote_name, scan_target
 from .._core.shares.metadata import EXTRACTOR_VERSION, encode_attributes
-from .._core.shares.scanner import ScanTarget, scan_target
 from .._core.shares.walk import mount_of, walk
 from .._core.storage.filesystem import partial_name
 from .._core.transfers.reasons import failure_for_reason

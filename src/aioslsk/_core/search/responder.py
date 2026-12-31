@@ -32,7 +32,7 @@ from ..._util.tasks import TaskScope
 from ...protocol import messages as m
 from ..session import SessionInfo
 from ..shares.replies import FoundFiles, Reply, UploadLoad
-from ..shares.service import VisibleShares
+from ..shares.catalog import VisibleShares
 
 __all__ = ['IncomingSearch', 'SearchOutcome', 'SearchResponder', 'SearchSource']
 
@@ -99,7 +99,7 @@ class _Waiting:
 
 
 class SearchedShares(Protocol):
-    def visible(self, username: str | None) -> VisibleShares: ...
+    def view_for(self, username: str) -> VisibleShares: ...
     async def find_files(
         self, query: SearchQuery, visible: VisibleShares, limit: int, phrases: Collection[str] = ()
     ) -> FoundFiles: ...
@@ -187,7 +187,7 @@ class SearchResponder:
         if self._own_name is None or self._scope.closing or search.username == self._own_name:
             return
 
-        visible = self._shares.visible(search.username)
+        visible = self._shares.view_for(search.username)
         if not visible.open and not visible.locked:
             # Blocked, or there is nothing for this user
             return
@@ -285,7 +285,7 @@ class SearchResponder:
         return self._scope.spawn(self._send(waiting, found, phrases, session), name=f'search-reply-{search.username}')
 
     async def _find(self, waiting: _Waiting, phrases: tuple[str, ...]) -> FoundFiles:
-        visible = self._shares.visible(waiting.search.username)
+        visible = self._shares.view_for(waiting.search.username)
         return await self._shares.find_files(waiting.query, visible, self._config().max_results, phrases=phrases)
 
     async def _send(self, waiting: _Waiting, found: FoundFiles, phrases: tuple[str, ...], session: int) -> None:

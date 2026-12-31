@@ -13,7 +13,7 @@ from ...._model.users import UserSnapshot
 from ...._util.log import FieldLogger
 from ...._util.tasks import run_to_completion, run_uninterruptible
 from ...._util.text import on_one_line
-from ...shares.service import LocatedFile
+from ...shares.catalog import LocatedFile
 from ...shares.source import NotSharedError
 
 __all__ = ['DefaultUploadPolicy', 'SharedFiles', 'UploadRules']

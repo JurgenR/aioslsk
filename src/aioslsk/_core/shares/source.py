@@ -13,7 +13,7 @@ import stat
 import sys
 from typing import BinaryIO
 
-from .scanner import ScanTarget
+from .layout import ScanTarget
 from .walk import is_hidden, is_link
 
 __all__ = ['NotSharedError', 'open_shared', 'why_excluded']

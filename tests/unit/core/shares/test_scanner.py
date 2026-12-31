@@ -13,8 +13,10 @@ import pytest
 import pytest_asyncio
 
 from aioslsk._core.shares import scanner as scanner_module
+from aioslsk._core.shares.catalog import ScanState
+from aioslsk._core.shares.layout import ScanTarget
 from aioslsk._core.shares.metadata import decode_attributes
-from aioslsk._core.shares.scanner import Scanner, ScanTarget
+from aioslsk._core.shares.scanner import Scanner
 from aioslsk._model.config import ExcludeRules
 from aioslsk._model.enums import ShareStatus
 from aioslsk._model.errors import StoreError
@@ -68,6 +70,7 @@ class Harness:
         self.index = index
         self.clock = clock
         self.targets: dict[int, ScanTarget] = {}
+        self.states: dict[int, ScanState] = {}
         self.extractor = Extractor()
         self.events: list[Event] = []
         self.changes = 0
@@ -78,20 +81,31 @@ class Harness:
     def make(self) -> Scanner:
         return Scanner(
             self.index,
-            lambda: self.targets,
+            self,
             self.extractor,
-            self.count,
-            self.read,
             self.events.append,
             self.scope,
             self.clock,
         )
 
-    async def count(self, may_wait: bool) -> None:
+    def scan_state(self, share_id: int) -> ScanState | None:
+        return self.states.get(share_id)
+
+    @property
+    def scanning(self) -> frozenset[int]:
+        return frozenset(key for key, state in self.states.items() if state.active)
+
+    async def reload(self) -> None:
+        self.states = {row.id: ScanState(scanned_at=row.scanned_at) for row in await self.index.shares()}
+
+    async def ready_target(self, share_id: int) -> ScanTarget | None:
+        return self.targets.get(share_id)
+
+    async def refresh_counts(self, *, may_wait: bool) -> None:
         self.changes += 1
         self.may_wait = may_wait
 
-    def read(self) -> None:
+    def attributes_changed(self) -> None:
         self.reads += 1
 
     async def share(self, name: str, **fields) -> int:
@@ -100,6 +114,7 @@ class Harness:
         share_id = await self.index.add_share(str(path))
         target = ScanTarget(share_id, path, (), ExcludeRules(), True, frozenset(), None)
         self.targets[share_id] = replace(target, **fields)
+        self.states[share_id] = ScanState()
         return share_id
 
     def write(self, path: str, text: str = 'x', modified: int = 1) -> Path:
@@ -338,7 +353,7 @@ class TestParts:
         result = await self.refresh(h, other, '1')
 
         assert result.shares[0].status is ShareStatus.PENDING_SCAN
-        assert h.scanner.scanned_at(other) is None
+        assert h.states[other].scanned_at is None
         assert await h.files(other) == {'1': 1}
 
     async def test_with_a_scan_of_all_of_it(self, h: Harness, music: int):
@@ -359,13 +374,13 @@ class TestWhatCannotBeRead:
         result = await h.scanner.scan()
 
         assert result.shares[0].status is ShareStatus.UNAVAILABLE
-        assert h.scanner.error(music) is not None
+        assert h.states[music].error is not None
         assert await h.files(music) == {'a': 1}
 
         (h.root / 'away').rename(h.root / 'music')
         h.extractor.read.clear()
         assert (await h.scanner.scan()).shares[0].status is ShareStatus.READY
-        assert h.scanner.error(music) is None
+        assert h.states[music].error is None
         assert h.extractor.read == []
 
     @pytest.fixture
@@ -401,7 +416,7 @@ class TestWhatCannotBeRead:
         if restarted:
             await h.scanner.close()
             h.scanner = h.make()
-            h.scanner.load(await h.index.shares())
+            await h.reload()
 
         for _ in range(2):
             if part:
@@ -412,14 +427,14 @@ class TestWhatCannotBeRead:
 
             status = {share.share_id: share.status for share in result.shares}
             assert status == {music: ShareStatus.UNAVAILABLE} | ({} if part else {other: ShareStatus.READY})
-            assert 'nothing is mounted' in (h.scanner.error(music) or '')
-            assert h.scanner.error(other) is None
+            assert 'nothing is mounted' in (h.states[music].error or '')
+            assert h.states[other].error is None
             assert (await h.files(music), await h.files(other)) == ({'a\\1': 1}, {'2': 1})
 
         self.mount(h, mounts)
         h.extractor.read.clear()
         await h.scanner.scan()
-        assert h.scanner.error(music) is None
+        assert h.states[music].error is None
         assert (await h.files(music), h.extractor.read) == ({'a\\1': 1}, [])
 
     async def test_a_directory_on_a_disk_that_is_not_mounted(self, h: Harness, mounts: set[str]):
@@ -469,7 +484,7 @@ class TestWhatCannotBeRead:
 
         for _ in range(2):
             assert (await h.scanner.scan()).shares[0].status is ShareStatus.READY
-            assert (await h.files(music), h.scanner.error(music)) == ({}, None)
+            assert (await h.files(music), h.states[music].error) == ({}, None)
 
     @pytest.mark.parametrize('there', ['a file', 'a hidden file', 'a folder'])
     async def test_what_the_disk_covered(self, h: Harness, music: int, mounts: set[str], there: str):
@@ -483,7 +498,7 @@ class TestWhatCannotBeRead:
 
         for _ in range(2):
             assert (await h.scanner.scan()).shares[0].status is ShareStatus.UNAVAILABLE
-            assert 'nothing is mounted' in (h.scanner.error(music) or '')
+            assert 'nothing is mounted' in (h.states[music].error or '')
             assert await h.files(music) == {'1': 1}
 
         below.rmdir() if there == 'a folder' else below.unlink()
@@ -728,14 +743,14 @@ class TestStages:
         gate = Gate()
         h.extractor.before = gate
         statuses: list[frozenset[int]] = []
-        h.scanner.set_status_listener(lambda: statuses.append(h.scanner.scanning))
+        h.scanner.set_status_listener(lambda share_id: statuses.append(h.scanning))
 
         running = asyncio.ensure_future(h.scanner.scan())
         await eventually(gate.reached.is_set)
 
         assert await h.files(photos) == {'b': None}
         assert h.changes == 2
-        assert h.scanner.scanning == {music, photos}
+        assert h.scanning == {music, photos}
         h.extractor.before = lambda path: None
         gate.release.set()
         result = await running
@@ -754,8 +769,8 @@ class TestStages:
 
         running = asyncio.ensure_future(h.scanner.scan())
         await eventually(gate.reached.is_set)
-        assert h.scanner.scanning == {music}
-        assert h.scanner.error(photos) is not None
+        assert h.scanning == {music}
+        assert h.states[photos].error is not None
         gate.release.set()
 
         assert [share.status for share in (await running).shares] == [ShareStatus.READY, ShareStatus.UNAVAILABLE]
@@ -775,7 +790,7 @@ class TestStages:
         await cancelling
 
         assert (await running).cancelled
-        assert h.scanner.scanning == frozenset()
+        assert h.scanning == frozenset()
         assert (await h.scanner.scan()).metadata_read >= 1
         assert (await h.files(music), await h.files(photos)) == ({'a': 1}, {'b': 1})
 
@@ -855,6 +870,130 @@ class TestStoppedWhileStoring:
 
 
 class TestChanges:
+    async def test_a_readded_root_has_its_own_scan(self, h: Harness, music: int):
+        gate = Gate()
+        h.write('music/a')
+        h.extractor.before = gate
+        first = h.scanner.request()
+        try:
+            await eventually(gate.reached.is_set)
+            old = h.states[music]
+            h.states[music] = ScanState()
+            await h.index.next_generation(music)
+            h.scanner.rescan([music])
+
+        finally:
+            gate.release.set()
+
+        assert (await first).shares[0].status is ShareStatus.PENDING_SCAN
+        await eventually(lambda: not h.scanner.running)
+        assert old.scanned_at is None
+        assert h.states[music].status is ShareStatus.READY
+
+    async def test_completion_checks_generation_even_without_files(
+        self, h: Harness, music: int, monkeypatch: pytest.MonkeyPatch
+    ):
+        commit = h.index.set_scanned
+        accepted = []
+
+        async def change(share_id, generation, moment, rules):
+            if not accepted:
+                await h.index.next_generation(share_id)
+
+            accepted.append(await commit(share_id, generation, moment, rules))
+            if not accepted[-1]:
+                assert (await h.index.shares())[0].scanned_at is None
+                assert h.states[music].scanned_at is None
+
+            return accepted[-1]
+
+        monkeypatch.setattr(h.index, 'set_scanned', change)
+        result = await h.scanner.scan()
+
+        assert accepted == [False, True]
+        assert result.shares[0].status is ShareStatus.READY
+
+    async def test_a_target_changes_during_the_completion_write(
+        self, h: Harness, music: int, monkeypatch: pytest.MonkeyPatch
+    ):
+        commit = h.index.set_scanned
+        targets = []
+
+        async def change(share_id, generation, moment, rules):
+            result = await commit(share_id, generation, moment, rules)
+            targets.append(rules)
+            if len(targets) == 1:
+                h.targets[music] = replace(h.targets[music], exclude=(h.root / 'music' / 'secret',))
+                h.scanner.rescan([music])
+
+            return result
+
+        monkeypatch.setattr(h.index, 'set_scanned', change)
+        h.write('music/secret/a')
+        await h.scanner.scan()
+
+        assert len(targets) == 2 and targets[0] != targets[1]
+        assert (await h.index.shares())[0].scanned_with == targets[1]
+        assert await h.files(music) == {}
+        assert not h.scanner.running
+
+    async def test_new_rules_are_scanned_when_the_scan_that_took_them_fails(
+        self, h: Harness, music: int, monkeypatch: pytest.MonkeyPatch
+    ):
+        store, failures = h.index.store_files, [StoreError("the disk is full")]
+
+        async def fail_once(*args, **options):
+            if failures:
+                raise failures.pop()
+
+            return await store(*args, **options)
+
+        h.write('music/a')
+        gate = Gate()
+        h.extractor.before = gate
+        first = h.scanner.request()
+        try:
+            await eventually(gate.reached.is_set)
+            await h.index.next_generation(music)
+            h.targets[music] = replace(h.targets[music], exclude=(h.root / 'music' / 'secret',))
+            h.scanner.rescan([music])
+            h.write('music/b')
+            monkeypatch.setattr(h.index, 'store_files', fail_once)
+
+        finally:
+            gate.release.set()
+
+        with pytest.raises(StoreError):
+            await first
+
+        await eventually(lambda: not h.scanner.running)
+        assert (await h.index.shares())[0].scanned_with == h.targets[music].fingerprint
+        assert set(await h.files(music)) == {'a', 'b'}
+
+    @pytest.mark.parametrize('request_kind', ['full', 'refresh'])
+    async def test_a_retry_preserves_explicit_requests(self, h: Harness, music: int, request_kind: str):
+        h.write('music/a')
+        gate = Gate()
+        h.extractor.before = gate
+        first = h.scanner.request()
+        try:
+            await eventually(gate.reached.is_set)
+            await h.index.next_generation(music)
+            h.scanner.rescan([music])
+            if request_kind == 'full':
+                second = h.scanner.request([music], full=True)
+
+            else:
+                second = h.scanner.request([], parts={music: {('a',)}})
+
+        finally:
+            gate.release.set()
+
+        assert (await first).metadata_read == 1
+        assert (await second).metadata_read == (1 if request_kind == 'full' else 0)
+        assert len([e for e in h.events if isinstance(e, ScanStarted)]) == 2
+        assert not h.scanner.running
+
     async def test_new_rules_while_it_scans(self, h: Harness, music: int):
         h.write('music/a')
         h.write('music/secret/b')
@@ -878,13 +1017,13 @@ class TestChanges:
         await h.scanner.scan()
         await h.scanner.close()
         h.scanner = h.make()
-        h.scanner.load(await h.index.shares())
+        await h.reload()
         h.targets[music] = replace(h.targets[music], rules=ExcludeRules(names=('*.nfo',)))
         monkeypatch.setattr(scanner_module, '_next_folders', lambda folders: [])
 
         await h.scanner.scan()
 
-        assert h.scanner.scanned_at(music) == h.clock.time()
+        assert h.states[music].scanned_at == h.clock.time()
         assert 'a.nfo' not in await h.files(music)
 
     async def test_a_share_that_is_removed_while_it_scans(self, h: Harness, music: int):

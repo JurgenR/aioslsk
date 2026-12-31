@@ -138,25 +138,26 @@ class Sharer:
 
     async def fill(self, files: int) -> None:
         """Store made up files as if a scan had found them"""
-        service = self.run.shares.service
+        catalog = self.run.shares.catalog
         names = Names(1)
-        targets = service.scan_targets()
+        targets = catalog.plan.targets
         for name, wanted in (('Large', files * 9 // 10), ('Tenth', files // 10)):
-            path = next(root.path for root in service.roots if root.path.name == name)
-            share_id = service.id_of(path)
-            generation = await service._index.next_generation(share_id)
+            path = next(root.path for root in catalog.plan.roots if root.path.name == name)
+            share_id = catalog.plan.ids[path]
+            generation = await catalog._index.next_generation(share_id)
             done = 0
             while done < wanted:
                 chunk: list[Any] = []
                 while len(chunk) < CHUNK and done + len(chunk) < wanted:
                     chunk += names.directory()
 
-                assert await service._index.store_files(share_id, generation, chunk) is not None
+                assert await catalog._index.store_files(share_id, generation, chunk) is not None
                 done += len(chunk)
 
-            await service._index.set_scanned(share_id, time.time(), targets[share_id].fingerprint)
+            if not await catalog._index.set_scanned(share_id, generation, time.time(), targets[share_id].fingerprint):
+                raise RuntimeError(f"share {share_id} changed while loading test data")
 
-        await service.refresh_counts()
+        await catalog.refresh_counts()
 
     def _watch_searches(self) -> None:
         responder = self.run.search_responder
@@ -186,10 +187,10 @@ class Sharer:
         tasks = [asyncio.ensure_future(job) for job in jobs]
         report: Report = {}
         if load.browse:
-            reply = await self.run.shares.service.shares_reply(GIVER)
+            reply = await self.run.shares.queries.shares_reply(GIVER)
             report['list, s'] = time.perf_counter() - began
             report['list, MB'] = len(reply.data) / 1e6
-            report['list kept, MB'] = self.run.shares.service.replies.size / 1e6
+            report['list kept, MB'] = self.run.shares.queries.replies.size / 1e6
 
         await asyncio.sleep(max(0.0, seconds - (time.perf_counter() - began)))
         taken, sent = time.perf_counter() - began, self._sent() - before
@@ -287,8 +288,8 @@ async def be_sharer(arguments: Report) -> None:
         tell('filled', seconds=time.perf_counter() - before)
 
     else:
-        service = sharer.run.shares.service
-        while len(service.visible(GIVER).open) < len(service.roots):  # ruff: ignore[async-busy-wait]
+        catalog = sharer.run.shares.catalog
+        while len(catalog.view_for(GIVER).open) < len(catalog.plan.roots):  # ruff: ignore[async-busy-wait]
             await asyncio.sleep(0.01)
 
         tell('ready', files=client.shares.stats().files, starting=started, visible=time.perf_counter() - before)

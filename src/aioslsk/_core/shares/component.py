@@ -35,12 +35,15 @@ from ..._store.shares_index import SharesIndex
 from ..._util.clock import Clock, TimerHandle, epoch_to_datetime
 from ..._util.config_view import ConfigView
 from ..._util.tasks import TaskScope, run_uninterruptible
-from ..ask import ServerSender
+from ...protocol import messages as m
+from ..ask import ServerSender, send_if_connected
 from ..remote_files import extension_of
+from ..session import SessionInfo
+from .catalog import Catalog, VisibleShares
 from .layout import SharedRoot
 from .metadata import decode_attributes
+from .queries import ShareQueries
 from .scanner import Scanner
-from .service import Shares, VisibleShares
 from .source import why_excluded
 
 __all__ = ['SharedDirectories']
@@ -53,6 +56,7 @@ class SharedDirectories:
     :param users: the part with the friends and the blocked users
     :param downloads: the part with the directory of the unfinished downloads
     :param search: the part about searching
+    :param login: the name of the user of this computer, for the tests
     """
 
     def __init__(
@@ -67,8 +71,10 @@ class SharedDirectories:
         publish: Callable[[Event], None],
         scope: TaskScope,
         clock: Clock,
+        *,
+        login: str | None = None,
     ) -> None:
-        self._index: SharesIndex = index
+        self._link: ServerSender = link
         self._config: ConfigView[SharesConfig] = config
         self._downloads: ConfigView[DownloadConfig] = downloads
         self._publish: Callable[[Event], None] = publish
@@ -82,30 +88,31 @@ class SharedDirectories:
         self._timer: TimerHandle | None = None
         self._open: bool = False
         self._closing: bool = False
+        self._online: bool = False
+        self._announced: m.SharedFoldersFiles.Request | None = None
+        """What the server was told in this session"""
 
-        self.service: Shares = Shares(index, link, config, users, downloads, search, scope, clock)
+        self.catalog: Catalog = Catalog(index, config, users, downloads, scope, self._announce, login=login)
+        self.queries: ShareQueries = ShareQueries(self.catalog, index, search, scope, clock)
         self.scanner: Scanner = Scanner(
             index,
-            self.service.scan_targets,
+            self.catalog,
             extractor,
-            lambda may_wait: self.service.refresh_counts(may_wait=may_wait),
-            self.service.attributes_changed,
             publish,
             scope,
             clock,
         )
-        self.service.set_rescan_listener(self._scan_changed)
-        self.service.set_update_listener(self._changed)
+        self.catalog.set_rescan_listener(self._scan_changed)
+        self.catalog.set_update_listener(self._changed)
         self._on_change: Callable[[], None] = lambda: None
-        self.scanner.set_status_listener(self._changed)
+        self.scanner.set_status_listener(self._status_changed)
 
     async def start(self) -> None:
         """Open the index and start the scan of the start
 
         :raise ShareError: an alias is in use by another directory
         """
-        to_scan = await self.service.open()
-        self.scanner.load(await self._index.shares())
+        to_scan = await self.catalog.open()
         self._told = {directory.id: directory for directory in self.directories()}
         self._open = True
         if self._config().scan_on_start and self._told:
@@ -126,6 +133,25 @@ class SharedDirectories:
         self._cancel_timer()
         await self.scanner.close()
 
+    def session_started(self, info: SessionInfo) -> None:
+        self._online = True
+        self._announced = None
+        self._announce()
+
+    def session_ended(self) -> None:
+        self._online = False
+
+    def _announce(self) -> None:
+        """Tell the server how much is shared, when that is different"""
+        if not self._online:
+            return
+
+        counts = self.catalog.counts()
+        message = m.SharedFoldersFiles.Request(counts.folders, counts.files)
+        if message != self._announced:
+            self._announced = message
+            send_if_connected(self._link, message, what="shared file count")
+
     # The configuration
 
     def check_config(self, config: Config) -> None:
@@ -133,10 +159,10 @@ class SharedDirectories:
 
         :raise ShareError: an alias is in use by another directory
         """
-        self.service.check_config(config)
+        self.catalog.check_config(config)
 
     def config_changed(self, old: Config, new: Config) -> None:
-        self.service.config_changed(old, new)
+        self.catalog.config_changed(old, new)
         if self._open and not self._closing and old.shares.rescan_interval != new.shares.rescan_interval:
             self._set_timer()
 
@@ -177,7 +203,7 @@ class SharedDirectories:
 
         :raise ClientStoppedError: the client was stopped meanwhile
         """
-        await self.service.updated()
+        await self.catalog.updated()
 
     # Scanning
 
@@ -198,7 +224,7 @@ class SharedDirectories:
         if self._closing:
             raise ClientStoppedError("the client is stopping")
 
-        shares, parts = self._places(paths)
+        shares, parts = self.catalog.plan.places(paths)
         return await asyncio.shield(self.scanner.request(shares, parts=parts))
 
     def file_added(self, path: Path) -> None:
@@ -212,33 +238,18 @@ class SharedDirectories:
             self._finished.append(path)
             return
 
-        shares, parts = self._places([path])
+        shares, parts = self.catalog.plan.places([path])
         if shares or parts:
             self.scanner.request(shares, parts=parts)
-
-    def _places(self, paths: Iterable[Path]) -> tuple[set[int], dict[int, set[tuple[str, ...]]]]:
-        """The shares that paths are or contain, and what they are in others"""
-        targets = self.service.scan_targets().values()
-        shares: set[int] = set()
-        parts: dict[int, set[tuple[str, ...]]] = {}
-        for path in paths:
-            shares.update(target.share_id for target in targets if target.path.is_relative_to(path))
-            around = [target for target in targets if path != target.path and path.is_relative_to(target.path)]
-            target = max(around, key=lambda target: len(target.path.parts), default=None)
-            # A shared directory in another one is not a part of that one
-            if target is not None and all(path != other.path for other in targets):
-                parts.setdefault(target.share_id, set()).add(path.relative_to(target.path).parts)
-
-        return shares, parts
 
     async def cancel_scan(self) -> None:
         await self.scanner.cancel()
 
     def _scan_changed(self, share_ids: frozenset[int]) -> None:
-        skipped = {self.service.id_of(path) for path in self._not_scanned}
+        skipped = {self.catalog.plan.ids.get(path) for path in self._not_scanned}
         wanted = share_ids - skipped
         if wanted and not self._closing:
-            self.scanner.request(wanted)
+            self.scanner.rescan(wanted)
 
     def _set_timer(self) -> None:
         self._cancel_timer()
@@ -265,8 +276,8 @@ class SharedDirectories:
         was just added is in it when it is in the index
         """
         snapshots = []
-        for root in self.service.roots:
-            share_id = self.service.id_of(root.path)
+        for root in self.catalog.plan.roots:
+            share_id = self.catalog.plan.ids.get(root.path)
             if share_id is not None:
                 snapshots.append(self._snapshot(root, ShareId(share_id)))
 
@@ -274,18 +285,9 @@ class SharedDirectories:
 
     def _snapshot(self, root: SharedRoot, share_id: ShareId) -> SharedDirectorySnapshot:
         directory = root.directory
-        counts = self.service.counts_of(share_id)
-        error = self.scanner.error(share_id)
-        scanned_at = self.scanner.scanned_at(share_id)
-        if share_id in self.scanner.scanning:
-            status = ShareStatus.SCANNING
-
-        elif error is not None:
-            status = ShareStatus.UNAVAILABLE
-
-        else:
-            status = ShareStatus.PENDING_SCAN if scanned_at is None else ShareStatus.READY
-
+        counts = self.catalog.counts_of(share_id)
+        scan = self.catalog.scan_state(share_id)
+        assert scan is not None
         return SharedDirectorySnapshot(
             id=share_id,
             path=root.path,
@@ -294,17 +296,17 @@ class SharedDirectories:
             access=directory.access,
             users=directory.users,
             exclude=tuple(Path(path) for path in directory.exclude),
-            status=status,
+            status=scan.status,
             folders=counts.folders,
             files=counts.files,
             size=counts.size,
-            last_scan=None if scanned_at is None else epoch_to_datetime(scanned_at),
-            last_error=error,
+            last_scan=None if scan.scanned_at is None else epoch_to_datetime(scan.scanned_at),
+            last_error=scan.error,
         )
 
     def stats(self) -> ShareStats:
         directories = self.directories()
-        public = self.service.counts()
+        public = self.catalog.counts()
         return ShareStats(
             folders=sum(directory.folders for directory in directories),
             files=sum(directory.files for directory in directories),
@@ -314,7 +316,7 @@ class SharedDirectories:
         )
 
     def get_file(self, remote_path: str) -> SharedFile | None:
-        found = self.service.locate(remote_path)
+        found = self.catalog.locate(remote_path)
         if found is None:
             return None
 
@@ -330,19 +332,17 @@ class SharedDirectories:
         )
 
     async def list_directory(self, remote_directory: str, as_user: str | None) -> DirectoryListing:
-        return await self.service.list_directory(remote_directory, self._seen_by(as_user))
+        return await self.queries.list_directory(remote_directory, self._seen_by(as_user))
 
     async def search(self, query: str, as_user: str | None, limit: int) -> SearchMatches:
-        return await self.service.search(query, self._seen_by(as_user), limit)
+        return await self.queries.search(query, self._seen_by(as_user), limit)
 
     def _seen_by(self, username: str | None) -> VisibleShares:
-        return self.service.everything() if username is None else self.service.visible(username)
+        return self.catalog.owner_view() if username is None else self.catalog.view_for(username)
 
     async def why_excluded(self, path: Path) -> str | None:
         """Why a path is not shared, ``None`` when no rule excludes it"""
-        # The deepest one, the rules of the others do not count for it
-        around = [target for target in self.service.scan_targets().values() if path.is_relative_to(target.path)]
-        target = max(around, key=lambda target: len(target.path.parts), default=None)
+        target = self.catalog.plan.owner(path)
         if target is None:
             return "it is not in a shared directory"
 
@@ -355,6 +355,24 @@ class SharedDirectories:
         often during a scan and does not raise
         """
         self._on_change = listener
+
+    def _status_changed(self, share_id: int) -> None:
+        """Tell what a scan changed of one shared directory"""
+        self._on_change()
+        key = ShareId(share_id)
+        previous = self._told.get(key)
+        plan = self.catalog.plan
+        if previous is None or key not in plan.targets:
+            return
+
+        current = self._snapshot(plan.by_path[previous.path], key)
+        if _settings(previous) != _settings(current):
+            # The index is not up to date yet, both are told after that
+            return
+
+        self._told[key] = current
+        if previous.status is not current.status:
+            self._publish(SharedDirectoryStatusChanged(current, previous.status))
 
     def _changed(self) -> None:
         self._on_change()

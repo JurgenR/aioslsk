@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from aioslsk._core.shares import source
-from aioslsk._core.shares.scanner import ScanTarget
+from aioslsk._core.shares.layout import ScanTarget
 from aioslsk._core.shares.source import NotSharedError, open_shared, why_excluded
 from aioslsk._core.shares.walk import walk
 from aioslsk._model.config import ExcludeRules

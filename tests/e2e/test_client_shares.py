@@ -15,7 +15,7 @@ from dirty_equals import IsPositiveInt
 import pytest
 import pytest_asyncio
 
-from aioslsk._core.shares import scanner
+from aioslsk._core.shares import layout, scanner
 from aioslsk import (
     AudioAttributes,
     Client,
@@ -356,6 +356,82 @@ class TestChanging:
 
 
 class TestScanning:
+    async def test_a_nested_share_becomes_private_during_a_scan(self, make, music: Path):
+        reached, release = threading.Event(), threading.Event()
+
+        def extractor(path: Path) -> None:
+            reached.set()
+            assert release.wait(10)
+
+        alice = make(SharedDirectoryConfig(music), extractor=extractor)
+        await alice.client.start()
+        try:
+            await eventually(reached.is_set)
+            shares = alice.client._run.shares
+            await shares.updated()
+            reply = await shares.queries.shares_reply('bob')
+            assert reply is not None and reply.is_current()
+            assert shares.catalog.resolve(r'Music\album\song.mp3', 'bob') is not None
+
+            await alice.client.shares.add_directory(music / 'album', alias='Private', access=ShareAccess.FRIENDS)
+            assert not reply.is_current()
+            assert shares.catalog.resolve(r'Music\album\song.mp3', 'bob') is None
+            assert shares.catalog.resolve(r'Music\loose.mp3', 'bob') is not None
+
+        finally:
+            release.set()
+
+        await alice.idle()
+        assert shares.catalog.resolve(r'Private\song.mp3', 'bob') is None
+        assert shares.catalog.resolve(r'Music\album\song.mp3', 'bob') is None
+        assert alice.client.shares.stats().public_files == 1
+        assert alice.client.shares.stats().files == 2
+
+    async def test_an_empty_root_changes_rules_while_another_is_read(self, make, music: Path, tmp_path: Path):
+        """One retry completes the original scan, with no second automatic scan."""
+        reached, release = threading.Event(), threading.Event()
+
+        def extractor(path: Path) -> None:
+            reached.set()
+            assert release.wait(10)
+
+        empty = tmp_path / 'empty'
+        empty.mkdir()
+        alice = make(SharedDirectoryConfig(music), SharedDirectoryConfig(empty), extractor=extractor)
+        await alice.client.start()
+        try:
+            await eventually(reached.is_set)
+            shares = alice.client._run.shares
+            before = shares.catalog.plan
+            root = before.ids[empty]
+            await alice.client.shares.update_directory(empty, exclude=[empty / 'private'])
+            after = shares.catalog.plan
+            assert before.targets[root] != after.targets[root]
+            marker = next(row for row in await shares.catalog._index.shares() if row.id == root)
+            assert marker.scanned_at is None
+
+        finally:
+            release.set()
+
+        await alice.idle()
+        marker = next(row for row in await shares.catalog._index.shares() if row.id == root)
+        assert marker.scanned_with == after.targets[root].fingerprint
+        assert len(alice.of(ScanStarted)) == len(alice.of(ScanFinished)) == 1
+        assert alice.client.shares.get_directory(empty).status is ShareStatus.READY
+
+    async def test_unchanged_scans_reuse_the_plan(self, make, music: Path, monkeypatch):
+        alice = make(SharedDirectoryConfig(music))
+        await alice.client.start()
+        await alice.idle()
+
+        def unexpected(*args):
+            pytest.fail('a stable scan rebuilt its target')
+
+        monkeypatch.setattr(layout, 'scan_target', unexpected)
+        await alice.client.shares.scan()
+        await alice.client.shares.refresh(music / 'album')
+        await alice.client.shares.why_excluded(music / 'loose.mp3')
+
     async def test_cancelling(self, make, music: Path):
         reached, release = threading.Event(), threading.Event()
 
@@ -514,7 +590,7 @@ class TestScanning:
             rules = replace(config.shares.exclude, names=('*song*',))
             await alice.client.update_config(replace(config, shares=replace(config.shares, exclude=rules)))
             await eventually(reached.is_set)
-            await alice.client._run.shares.service.updated()
+            await alice.client._run.shares.updated()
 
             assert (await shares.search('song')).files == ()
 
@@ -988,7 +1064,7 @@ async def test_how_soon_others_see_a_change_when_they_browse(make, music: Path, 
     shares = alice.client._run.shares
 
     async def browse() -> list[str]:
-        reply = await shares.service.shares_reply('bob')
+        reply = await shares.queries.shares_reply('bob')
         assert reply is not None
         message = m.PeerSharesReply.Request.deserialize(0, reply.data)
         return sorted(file.filename for directory in message.directories for file in directory.files)

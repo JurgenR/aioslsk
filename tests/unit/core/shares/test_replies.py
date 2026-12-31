@@ -28,13 +28,13 @@ def data(name: str, extension: str = '', attributes: list[Attribute] | None = No
 
 
 async def browse(h: Harness, username: str) -> m.PeerSharesReply.Request:
-    reply = await h.shares.shares_reply(username)
+    reply = await h.queries.shares_reply(username)
     assert reply is not None
     return m.PeerSharesReply.Request.deserialize(0, reply.data)
 
 
 async def folder(h: Harness, username: str, directory: str) -> m.PeerDirectoryContentsReply.Request:
-    reply = await h.shares.directory_reply(username, 7, directory)
+    reply = await h.queries.directory_reply(username, 7, directory)
     assert reply is not None
     return m.PeerDirectoryContentsReply.Request.deserialize(0, reply.data)
 
@@ -100,17 +100,17 @@ class TestShares:
         await h.open(shared('/Music'))
         h.apply(replace(h.config, users=UsersConfig(blocked={BLOCKED: BlockFlag.SHARES})))
 
-        assert await h.shares.shares_reply(BLOCKED) is None
-        assert await h.shares.directory_reply(BLOCKED, 1, 'Music') is None
+        assert await h.queries.shares_reply(BLOCKED) is None
+        assert await h.queries.directory_reply(BLOCKED, 1, 'Music') is None
 
     async def test_a_reply_is_used_again_until_something_changes(self, h: Harness):
         await h.open(shared('/Music'))
         await h.add('/Music', 'a')
 
-        together = await asyncio.gather(*[h.shares.shares_reply(name) for name in ('x', 'y', 'z')])
+        together = await asyncio.gather(*[h.queries.shares_reply(name) for name in ('x', 'y', 'z')])
         first, second, third = [reply.data for reply in together if reply is not None]
         assert first is second is third
-        again = await h.shares.shares_reply(STRANGER)
+        again = await h.queries.shares_reply(STRANGER)
         assert again is not None and again.data is first
 
         await h.add('/Music', 'b')
@@ -131,7 +131,7 @@ class TestShares:
             return result
 
         monkeypatch.setattr(h.index, 'encode_folders', change)
-        reply = await h.shares.shares_reply(FRIEND)
+        reply = await h.queries.shares_reply(FRIEND)
 
         if blocked:
             assert reply is None
@@ -200,12 +200,12 @@ class TestAge:
     async def test_more_files_are_seen_after_a_while(self, h: Harness, clock: ManualClock):
         await h.open(shared('/Music'))
         await h.add('/Music', 'a')
-        first = await h.shares.shares_reply(STRANGER)
+        first = await h.queries.shares_reply(STRANGER)
         await clock.advance(MAX_REPLY_AGE - 1)
 
         await h.add('/Music', 'b', may_wait=True)
         h.shares.attributes_changed()
-        same = await h.shares.shares_reply(STRANGER)
+        same = await h.queries.shares_reply(STRANGER)
         assert first is not None and same is not None and same.data is first.data
         # A listing of one directory is always made again
         assert len((await folder(h, STRANGER, 'Music')).directories[0].files) == 2
@@ -216,11 +216,11 @@ class TestAge:
     async def test_it_does_not_age_without_a_change(self, h: Harness, clock: ManualClock):
         await h.open(shared('/Music'))
         await h.add('/Music', 'a')
-        first = await h.shares.shares_reply(STRANGER)
+        first = await h.queries.shares_reply(STRANGER)
 
         await clock.advance(MAX_REPLY_AGE * 5)
 
-        same = await h.shares.shares_reply(STRANGER)
+        same = await h.queries.shares_reply(STRANGER)
         assert first is not None and same is not None and same.data is first.data
 
     async def test_a_change_that_cannot_wait_after_one_that_can(self, h: Harness):
