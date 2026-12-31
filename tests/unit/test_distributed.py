@@ -404,9 +404,10 @@ class TestDistributedNetwork:
     async def test_receiveSearchFromParent_shouldPassOnUnchanged(
         self, distributed_network: DistributedNetwork, search: bytes, embedded: bool
     ):
-        parent = DistributedPeer(username='parent', connection=Mock(spec=PeerConnection))
+        parent = DistributedPeer(username='parent', connection=Mock(spec=PeerConnection, username='parent'))
         child = DistributedPeer(username='user2', connection=Mock())
         distributed_network.parent = parent
+        distributed_network.distributed_peers = [parent]
         distributed_network.children = [child]
         content = bytes.fromhex('5d000000') + search if embedded else search
         raw_message = len(content).to_bytes(4, 'little') + content
@@ -433,8 +434,11 @@ class TestDistributedNetwork:
     async def test_receiveSearchFromOtherPeer_shouldNotPassOn(
         self, distributed_network: DistributedNetwork, message, has_parent: bool
     ):
-        children = [DistributedPeer(username=f'user{idx}', connection=Mock()) for idx in range(2, 4)]
+        children = [
+            DistributedPeer(username=username, connection=Mock(username=username)) for username in ['user2', 'user3']
+        ]
         distributed_network.children = children
+        distributed_network.distributed_peers = list(children)
         if has_parent:
             distributed_network.parent = DistributedPeer(username='parent', connection=Mock())
 
@@ -449,9 +453,10 @@ class TestDistributedNetwork:
     async def test_receiveServerSearchFromParent_unknownCode_shouldNotPassOn(
         self, distributed_network: DistributedNetwork
     ):
-        parent = DistributedPeer(username='parent', connection=Mock())
+        parent = DistributedPeer(username='parent', connection=Mock(username='parent'))
         child = DistributedPeer(username='user2', connection=Mock())
         distributed_network.parent = parent
+        distributed_network.distributed_peers = [parent]
         distributed_network.children = [child]
         message = DistributedServerSearchRequest.Request(4, 0x31, 'user0', 1, 'Query')
 
@@ -637,9 +642,14 @@ class TestDistributedNetwork:
         self, distributed_network: DistributedNetwork, message, server_messages: list, values: Optional[tuple]
     ):
         connection = await add_potential_parent(distributed_network, 'parent')
-        parent = distributed_network.get_distributed_peer(connection)
-        parent.branch_level, parent.branch_root = 1, 'root'
-        distributed_network.parent = parent
+        await receive(
+            distributed_network,
+            connection,
+            DistributedBranchLevel.Request(1),
+            DistributedBranchRoot.Request('root'),
+            SEARCH,
+        )
+        distributed_network._network.send_server_messages.reset_mock()
         child = DistributedPeer(username='child', connection=Mock())
         distributed_network.children = [child]
 
@@ -653,6 +663,20 @@ class TestDistributedNetwork:
             if values
             else []
         )
+
+    @pytest.mark.asyncio
+    async def test_parentChangesBranchValues_changesBack_shouldNotifyServer(
+        self, distributed_network: DistributedNetwork
+    ):
+        connection = await add_potential_parent(distributed_network, 'parent')
+        await receive(distributed_network, connection, DistributedBranchLevel.Request(0), SEARCH)
+        send_server_messages = distributed_network._network.send_server_messages
+        send_server_messages.reset_mock()
+
+        await receive(distributed_network, connection, DistributedBranchLevel.Request(3))
+        await receive(distributed_network, connection, DistributedBranchLevel.Request(0))
+
+        assert send_server_messages.await_args_list == [call(BranchLevel.Request(4)), call(BranchLevel.Request(1))]
 
     @pytest.mark.asyncio
     async def test_parentChangesBranchValues_noSession_shouldStore(self, distributed_network: DistributedNetwork):
@@ -714,6 +738,25 @@ class TestDistributedNetwork:
         await distributed_network._parent_timeout_job()
 
         assert parent.disconnect.await_args_list == ([call(CloseReason.TIMEOUT)] if should_disconnect else [])
+
+    @pytest.mark.asyncio
+    async def test_parentTimeout_whileSettingParent_shouldNotDisconnect(self, distributed_network: DistributedNetwork):
+        """The timeout is checked while the other potential parents are being
+        disconnected
+        """
+        distributed_network._last_search_time = time.monotonic() - PARENT_SEARCH_TIMEOUT - 1
+        connection = await add_potential_parent(distributed_network, 'parent')
+        other = await add_potential_parent(distributed_network, 'user2')
+
+        async def disconnect(reason: CloseReason):
+            await distributed_network._parent_timeout_job()
+
+        other.disconnect.side_effect = disconnect
+
+        await receive(distributed_network, connection, DistributedBranchLevel.Request(0), SEARCH)
+
+        other.disconnect.assert_awaited_once()
+        connection.disconnect.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_parentTimeout_noParent_shouldDoNothing(self, distributed_network: DistributedNetwork):

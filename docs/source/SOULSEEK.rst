@@ -336,7 +336,8 @@ will send us search requests.
 
 List of open questions:
 
-* If the parent is disconnected, are the children disconnected as well? If no, are the new branch root/level values re-advertised?
+* If the parent is disconnected, are the new branch root/level values re-advertised to the children? SoulSeekQt keeps its
+  children and only sends them new values after it has found a new parent, the implementation sends them right away
 
 
 Obtaining children
