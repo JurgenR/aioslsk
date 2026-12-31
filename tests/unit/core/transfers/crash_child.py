@@ -12,7 +12,7 @@ import sys
 
 from aioslsk._core.transfers.downloads.destination import DestinationPlanner
 from aioslsk._util.fileops import FileOps
-from tests.unit.core.transfers.helpers import FakeUsers, make_controller
+from tests.unit.core.transfers.helpers import FakeUsers, make_runtime
 from aioslsk._core.transfers.record import snapshot_of
 from aioslsk._core.transfers.service import TransferService
 from aioslsk._core.storage.filesystem import FileSystemDownloadStorage
@@ -38,7 +38,7 @@ async def main(root: Path, point: str, kind: str, across: bool) -> None:
 
     ops: FileOps = CrashOps(point, kind=kind, across=across, code=CRASHED)
     storage = FileSystemDownloadStorage(view, INSTALL, ops=ops, **storage_arguments(kind))
-    controller = make_controller(
+    runtime = make_runtime(
         service,
         storage,
         DestinationPlanner(view),
@@ -61,7 +61,7 @@ async def main(root: Path, point: str, kind: str, across: bool) -> None:
         target = root / 'downloads' / 'track.flac'
         target.write_bytes((root / 'taken').read_bytes())
 
-    await controller.downloads.finalise(record)
+    await runtime.downloads.finalise(record)
 
     # The point was never reached
     await storage.close()

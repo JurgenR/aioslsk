@@ -20,7 +20,7 @@ from tests.waiting import eventually, let_the_loop_run
 
 async def test_refusal_after_ticket_release_before_settlement(clock: ManualClock, scope: TaskScope):
     h = Harness(clock, scope)
-    c = h.controller
+    c = h.runtime
     c.session_started(INFO)
     h.online()
 
@@ -51,7 +51,7 @@ async def test_refusal_after_ticket_release_before_settlement(clock: ManualClock
 
 async def test_status_changes_leave_active_attempt_alone(clock: ManualClock, scope: TaskScope):
     h = Harness(clock, scope)
-    c = h.controller
+    c = h.runtime
     c.session_started(INFO)
     h.online()
 
@@ -82,7 +82,7 @@ async def test_status_changes_leave_active_attempt_alone(clock: ManualClock, sco
 
 async def test_old_send_cannot_displace_resumed_request(clock: ManualClock, scope: TaskScope):
     h = Harness(clock, scope)
-    c = h.controller
+    c = h.runtime
     c.session_started(INFO)
     h.online()
 
@@ -110,7 +110,7 @@ async def test_old_send_cannot_displace_resumed_request(clock: ManualClock, scop
 
 async def test_reconnect_partway_through_scheduling(clock: ManualClock, scope: TaskScope):
     h = Harness(clock, scope)
-    c = h.controller
+    c = h.runtime
     c.session_started(INFO)
 
     count = 3 * BATCH_SIZE + 1
@@ -134,7 +134,7 @@ async def test_reconnect_partway_through_scheduling(clock: ManualClock, scope: T
 async def test_shutdown_waits_for_pending_insert(clock: ManualClock, scope: TaskScope):
     h = Harness(clock, scope)
     h.slots = 0
-    c = h.controller
+    c = h.runtime
 
     shares = FakeShares()
     shares.add('a', Path('/a'), 3)
@@ -170,7 +170,7 @@ async def test_shutdown_waits_for_pending_insert(clock: ManualClock, scope: Task
 
 async def test_failed_insert_leaves_no_reservation(clock: ManualClock, scope: TaskScope):
     h = Harness(clock, scope)
-    c = h.controller
+    c = h.runtime
 
     shares = FakeShares()
     shares.add('a', Path('/a'), 3)
@@ -186,7 +186,7 @@ async def test_failed_insert_leaves_no_reservation(clock: ManualClock, scope: Ta
 
 
 async def test_old_cleanup_cannot_release_replacement(clock: ManualClock, scope: TaskScope):
-    queue = Harness(clock, scope).controller.uploads.queue
+    queue = Harness(clock, scope).runtime.uploads.queue
     old = UploadRequest('alice', 'x', Path('/x'), 3)
     new = UploadRequest('alice', 'x', Path('/x'), 3)
 
@@ -205,7 +205,7 @@ async def test_old_cleanup_cannot_release_replacement(clock: ManualClock, scope:
 
 async def test_insert_cancelled_before_start_releases_place(clock: ManualClock, scope: TaskScope):
     h = Harness(clock, scope)
-    c = h.controller
+    c = h.runtime
 
     shares = FakeShares()
     shares.add('a', Path('/a'), 3)
@@ -238,7 +238,7 @@ async def test_cancelled_observer_cannot_cancel_upload_creation(clock: ManualClo
 async def test_resume_after_retry_exhaustion_keeps_partial_bytes(clock: ManualClock, scope: TaskScope):
     h = Harness(clock, scope)
     h.policy = RetryPolicy(max_failures_without_progress=1)
-    c = h.controller
+    c = h.runtime
 
     c.session_started(INFO)
     h.online()

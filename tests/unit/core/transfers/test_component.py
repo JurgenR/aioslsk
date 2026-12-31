@@ -588,13 +588,13 @@ class TestStop:
 
     async def test_nothing_is_asked_of_the_peers_for_them(self, rig: Rig):
         record = await rig.download(S.TRANSFERRING)
-        controller = rig.transfers.runtime
-        controller.session_started(None)  # type: ignore[arg-type]
+        runtime = rig.transfers.runtime
+        runtime.session_started(None)  # type: ignore[arg-type]
 
         await rig.transfers.stop()
 
-        assert controller.in_flight() == 0
-        assert all(r.attempt is None for r in controller.service)
+        assert runtime.in_flight() == 0
+        assert all(r.attempt is None for r in runtime.service)
 
     async def test_operations_after_it_are_refused(self, rig: Rig):
         record = await rig.download(S.QUEUED, data=None)

@@ -376,7 +376,7 @@ class NoJitter(random.Random):
 
 
 class Hooks:
-    """What an attempt needs of the controller, without any decision"""
+    """What an attempt needs of the runtime, without any decision"""
 
     def __init__(self, service: TransferService, finisher: Finisher) -> None:
         self.service = service
@@ -397,7 +397,7 @@ class Hooks:
 
 
 def start_download(registry: Any, service: Any, record: TransferRecord, ticket: int, size: int, connection: Any) -> Any:
-    """What the controller does with an offer that it accepts"""
+    """What the runtime does with an offer that it accepts"""
     attempt = registry.reserve(record, ticket, size, connection)
     if attempt is None:
         return None
@@ -407,8 +407,8 @@ def start_download(registry: Any, service: Any, record: TransferRecord, ticket: 
     return attempt
 
 
-class RecordingController(TransferRuntime):
-    """A controller that keeps how the attempts ended"""
+class RecordingRuntime(TransferRuntime):
+    """A runtime that keeps how the attempts ended"""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -419,7 +419,7 @@ class RecordingController(TransferRuntime):
         super().attempt_finished(attempt, outcome)
 
 
-def make_controller(
+def make_runtime(
     service: TransferService,
     storage: Any,
     planner: Any,
@@ -432,10 +432,10 @@ def make_controller(
     requests: Any = None,
     uploads: UploadPorts | None = None,
     **limits: Any,
-) -> RecordingController:
-    """A controller around parts that a test brings, with the rest at hand"""
+) -> RecordingRuntime:
+    """A runtime around parts that a test brings, with the rest at hand"""
     progress = ProgressReporter(service, lambda event: None, ConfigView.fixed(1.0), scope, clock)
-    return RecordingController(
+    return RecordingRuntime(
         service,
         storage,
         planner,

@@ -46,7 +46,7 @@ class TestOrder:
                 await release.wait()
 
         s.store.write_through_hook = gate
-        completing = asyncio.ensure_future(s.controller.downloads.finalise(record))
+        completing = asyncio.ensure_future(s.runtime.downloads.finalise(record))
         await until_reached(reached, completing)
 
         # The row is being written: the transfer still is what it was
@@ -63,7 +63,7 @@ class TestOrder:
     async def test_the_row_that_is_written_through_is_the_completed_one(self, s: Setup):
         record = await s.download()
 
-        await s.controller.downloads.finalise(record)
+        await s.runtime.downloads.finalise(record)
 
         row = s.store.durable[-1]
         assert (row.state, row.local_path, row.finalisation) == (S.COMPLETE, str(s.target), None)
@@ -79,7 +79,7 @@ class TestOrder:
         s.store.write_through_hook = fail
 
         with pytest.raises(OSError) as caught:
-            await s.controller.downloads.finalise(record)
+            await s.runtime.downloads.finalise(record)
 
         assert caught.value.errno == errno.EIO
         assert record.state is S.TRANSFERRING
@@ -100,9 +100,9 @@ class TestOrder:
 
         s.store.write_through_hook = fail_once
         with pytest.raises(OSError):
-            await s.controller.downloads.finalise(record)
+            await s.runtime.downloads.finalise(record)
 
-        await s.controller.downloads.finalise(record)
+        await s.runtime.downloads.finalise(record)
 
         assert record.state is S.COMPLETE
         assert record.data.local_path == s.target

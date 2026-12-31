@@ -240,13 +240,13 @@ def test_the_first_comes_and_goes_during_the_search(two: Two, operation: str, mo
         # The peer of the second goes on with its own ticket, and looks at
         # what ended
         ticket = machine.tickets
-        ended, machine.controller.ended = machine.controller.ended, []
+        ended, machine.runtime.ended = machine.runtime.ended, []
         await begin()
         found = await original(fn, *args)
         seen.append(found)
         await machine.command(operation)(first)
         assert told() == []
-        machine.controller.ended = ended
+        machine.runtime.ended = ended
         machine.tickets = ticket
         return found
 

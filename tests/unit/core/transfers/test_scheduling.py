@@ -41,7 +41,7 @@ from tests.unit.core.transfers.helpers import (
     MemoryStorage,
     MemoryStore,
     lost,
-    make_controller,
+    make_runtime,
     make_record,
 )
 from tests.unit.transport.helpers import FakeConnection
@@ -65,7 +65,7 @@ class Harness:
         self.service = TransferService(self.store, self.events.append, clock, scope, self.users)  # type: ignore[arg-type]
         self.peers = FakePeers()
         self.requests = RequestRegistry(clock, strict=True)
-        self.controller = make_controller(
+        self.runtime = make_runtime(
             self.service,
             MemoryStorage(),
             DestinationPlanner(ConfigView.fixed(DownloadConfig())),
@@ -81,10 +81,10 @@ class Harness:
     def online(self, username: str = 'alice', status: UserStatus = UserStatus.ONLINE) -> None:
         previous = self.users.statuses.get(username)
         self.users.statuses[username] = status
-        self.controller.user_status_changed(username, status, previous)
+        self.runtime.user_status_changed(username, status, previous)
 
     async def download(self, username: str = 'alice', filename: str = FILE) -> TransferRecord:
-        return await self.controller.downloads.download(username, filename)
+        return await self.runtime.downloads.download(username, filename)
 
     async def upload(self, state: TransferState = S.QUEUED) -> TransferRecord:
         """An upload to alice that was stored, as it is after a start"""
@@ -100,13 +100,13 @@ class Harness:
 
     def begin_try(self, record: TransferRecord) -> TransferAttempt:
         attempt = TransferAttempt(record, 1, None, asyncio.get_running_loop().create_future(), 0)
-        self.controller.workflow(record).move(record, S.CONNECTING, attempt=attempt)
+        self.runtime.workflow(record).move(record, S.CONNECTING, attempt=attempt)
         return attempt
 
     async def end_try(self, record: TransferRecord, outcome: AttemptOutcome) -> None:
         attempt = record.attempt
         assert isinstance(attempt, TransferAttempt)
-        await self.controller._attempt_ended(attempt, outcome)
+        await self.runtime._attempt_ended(attempt, outcome)
 
     async def fail_try(self, record: TransferRecord, failure: TransferFailure = F.CONNECTION_FAILED, **kwargs) -> None:
         """A try that was started and failed"""
@@ -121,7 +121,7 @@ class Harness:
 @pytest_asyncio.fixture
 async def h(clock: ManualClock, scope: TaskScope) -> Harness:
     harness = Harness(clock, scope)
-    harness.controller.session_started(INFO)
+    harness.runtime.session_started(INFO)
     await harness.settle()
     return harness
 
@@ -143,7 +143,7 @@ class TestAsking:
         await h.settle()
 
         h.online('alice', UserStatus.AWAY)
-        h.controller.session_started(INFO)
+        h.runtime.session_started(INFO)
         await h.clock.advance(SWEEP_INTERVAL * 3)
 
         assert h.peers.asked() == 1
@@ -191,8 +191,8 @@ class TestAsking:
         await h.settle()
         assert h.peers.asked() == 1
 
-        h.controller.session_ended()
-        h.controller.session_started(INFO)
+        h.runtime.session_ended()
+        h.runtime.session_started(INFO)
         await h.settle()
 
         assert h.peers.asked() == 1
@@ -249,7 +249,7 @@ class TestAsking:
         await h.settle()
         assert h.peers.sent == []
 
-        h.controller.session_started(INFO)
+        h.runtime.session_started(INFO)
         await h.settle()
 
         assert h.peers.asked() == 1
@@ -259,19 +259,19 @@ class TestAsking:
         h.peers.hold = asyncio.Event()
         await h.download()
         await h.settle()
-        assert h.controller.in_flight() == 1
+        assert h.runtime.in_flight() == 1
 
-        h.controller.session_ended()
+        h.runtime.session_ended()
         await h.settle()
 
-        assert h.controller.in_flight() == 0
+        assert h.runtime.in_flight() == 0
         h.peers.hold.set()
 
     async def test_a_transfer_that_is_not_queued_is_not_asked(self, h: Harness):
         h.users.statuses['alice'] = UserStatus.ONLINE
         record = await h.download()
         await h.settle()
-        h.controller.workflow(record).move(record, S.PAUSED)
+        h.runtime.workflow(record).move(record, S.PAUSED)
         h.online('alice', UserStatus.AWAY)
         await h.settle()
 
@@ -359,7 +359,7 @@ class TestFailing:
 
         assert record.state is S.FAILED
         assert record.data.failure is not None and record.data.failure.reason is F.ATTEMPTS_EXHAUSTED
-        assert h.controller.in_flight() == 0
+        assert h.runtime.in_flight() == 0
 
     async def test_the_policy_is_read_when_it_is_used(self, h: Harness):
         h.users.statuses['alice'] = UserStatus.ONLINE
@@ -426,9 +426,9 @@ class TestFailing:
         record = await h.download()
         await h.settle()
         attempt = h.begin_try(record)
-        h.controller.workflow(record).move(record, S.ABORTED)
+        h.runtime.workflow(record).move(record, S.ABORTED)
 
-        await h.controller._attempt_ended(attempt, AttemptOutcome.cancelled())
+        await h.runtime._attempt_ended(attempt, AttemptOutcome.cancelled())
 
         assert record.state is S.ABORTED
 
@@ -437,17 +437,17 @@ class TestFailing:
         attempt = h.begin_try(record)
         h.service.remove(record)
 
-        await h.controller._attempt_ended(attempt, AttemptOutcome.failed(F.INTERRUPTED, 'x'))
+        await h.runtime._attempt_ended(attempt, AttemptOutcome.failed(F.INTERRUPTED, 'x'))
 
-        assert h.controller.in_flight() == 0
+        assert h.runtime.in_flight() == 0
 
     async def test_a_try_that_was_completed_decides_nothing(self, h: Harness):
         record = await h.download()
         attempt = h.begin_try(record)
-        h.controller.workflow(record).move(record, S.TRANSFERRING)
-        h.controller.workflow(record).move(record, S.COMPLETE)
+        h.runtime.workflow(record).move(record, S.TRANSFERRING)
+        h.runtime.workflow(record).move(record, S.COMPLETE)
 
-        await h.controller._attempt_ended(attempt, AttemptOutcome.completed())
+        await h.runtime._attempt_ended(attempt, AttemptOutcome.completed())
 
         assert record.state is S.COMPLETE
 
@@ -456,21 +456,21 @@ class TestFailing:
         h.peers.error = lost()
         record = await h.download()
         await h.settle()
-        assert h.controller.in_flight() == 1
+        assert h.runtime.in_flight() == 1
 
-        h.controller.workflow(record).move(record, S.PAUSED)
+        h.runtime.workflow(record).move(record, S.PAUSED)
 
-        assert h.controller.in_flight() == 0
+        assert h.runtime.in_flight() == 0
 
     async def test_resuming_after_a_pause_asks_without_waiting_for_the_delay(self, h: Harness):
         h.users.statuses['alice'] = UserStatus.ONLINE
         h.peers.error = lost()
         record = await h.download()
         await h.settle()
-        h.controller.workflow(record).move(record, S.PAUSED)
+        h.runtime.workflow(record).move(record, S.PAUSED)
         h.peers.error = None
 
-        h.controller.workflow(record).move(record, S.QUEUED)
+        h.runtime.workflow(record).move(record, S.QUEUED)
         await h.settle()
 
         assert h.peers.asked() == 1
@@ -496,9 +496,9 @@ class TestFailing:
         await h.settle()
         h.peers.error = None
 
-        h.controller.session_ended()
+        h.runtime.session_ended()
         h.users.statuses.clear()
-        h.controller.session_started(INFO)
+        h.runtime.session_started(INFO)
         await h.settle()
         assert h.peers.asked() == 0
 
@@ -516,7 +516,7 @@ class TestFailing:
         await h.service.load()
         [record] = h.service
 
-        h.controller.session_started(INFO)
+        h.runtime.session_started(INFO)
         h.online(record.username)
         await h.settle()
 
@@ -530,7 +530,7 @@ class TestWhatThePeerSays:
         record = await h.download()
         await h.settle()
 
-        h.controller.downloads.peer_refused(record, 'File not shared.')
+        h.runtime.downloads.peer_refused(record, 'File not shared.')
 
         assert record.state is S.FAILED
         assert record.data.failure is not None
@@ -539,9 +539,9 @@ class TestWhatThePeerSays:
 
     async def test_the_refusal_of_a_transfer_that_is_not_queued_is_ignored(self, h: Harness):
         record = await h.download()
-        h.controller.workflow(record).move(record, S.PAUSED)
+        h.runtime.workflow(record).move(record, S.PAUSED)
 
-        h.controller.downloads.peer_refused(record, 'Banned')
+        h.runtime.downloads.peer_refused(record, 'Banned')
 
         assert record.state is S.PAUSED
 
@@ -553,9 +553,9 @@ class TestWhatThePeerSays:
         await h.settle()
         h.begin_try(record)
         if state is S.TRANSFERRING:
-            h.controller.workflow(record).move(record, S.TRANSFERRING)
+            h.runtime.workflow(record).move(record, S.TRANSFERRING)
 
-        h.controller.downloads.peer_refused(record, 'File read error.')
+        h.runtime.downloads.peer_refused(record, 'File read error.')
         assert record.state is state
 
         await h.end_try(record, AttemptOutcome.failed(F.INTERRUPTED, 'it ended', progressed=True))
@@ -568,7 +568,7 @@ class TestWhatThePeerSays:
     async def test_a_refusal_does_not_hide_what_went_wrong_here(self, h: Harness):
         record = await h.download()
         h.begin_try(record)
-        h.controller.downloads.peer_refused(record, 'Cancelled')
+        h.runtime.downloads.peer_refused(record, 'Cancelled')
 
         await h.end_try(record, AttemptOutcome.failed(F.INSUFFICIENT_SPACE, 'the disk is full'))
 
@@ -578,9 +578,9 @@ class TestWhatThePeerSays:
     async def test_a_refusal_is_forgotten_with_its_try(self, h: Harness):
         record = await h.download()
         h.begin_try(record)
-        h.controller.downloads.peer_refused(record, 'Cancelled')
-        h.controller.workflow(record).move(record, S.PAUSED)
-        h.controller.workflow(record).move(record, S.QUEUED)
+        h.runtime.downloads.peer_refused(record, 'Cancelled')
+        h.runtime.workflow(record).move(record, S.PAUSED)
+        h.runtime.workflow(record).move(record, S.QUEUED)
 
         await h.fail_try(record, F.INTERRUPTED)
 
@@ -593,7 +593,7 @@ class TestWhatThePeerSays:
         await h.fail_try(record, F.INTERRUPTED)
         delay = record.data.retry
 
-        h.controller.downloads.peer_upload_failed(record)
+        h.runtime.downloads.peer_upload_failed(record)
 
         assert record.data.retry == delay
         assert delay.attempts == 1
@@ -603,7 +603,7 @@ class TestWhatThePeerSays:
         record = await h.download()
         await h.settle()
 
-        h.controller.downloads.peer_upload_failed(record)
+        h.runtime.downloads.peer_upload_failed(record)
         await h.clock.advance(10)
         await h.settle()
 
@@ -615,7 +615,7 @@ class TestWhatThePeerSays:
         record = await h.download()
         await h.settle()
 
-        h.controller.downloads.peer_told_place(record, 7)
+        h.runtime.downloads.peer_told_place(record, 7)
 
         assert record.queue is not None
         assert (record.queue.where, record.queue.position) == (QueueLocation.REMOTE, 7)
@@ -630,7 +630,7 @@ class TestWhatThePeerSays:
             h.requests.resolve(message, connection)  # type: ignore[arg-type]
 
         task = h.scope.spawn(reply(), name='reply')
-        place = await h.controller.downloads.requester.request_place_in_queue(record)
+        place = await h.runtime.downloads.requester.request_place_in_queue(record)
         await task
 
         assert place == 3
@@ -640,7 +640,7 @@ class TestWhatThePeerSays:
     async def test_the_peer_that_does_not_answer(self, h: Harness):
         record = await h.download()
 
-        task = asyncio.ensure_future(h.controller.downloads.requester.request_place_in_queue(record))
+        task = asyncio.ensure_future(h.runtime.downloads.requester.request_place_in_queue(record))
         await h.settle()
         await h.clock.advance(30)
 
@@ -653,7 +653,7 @@ class TestWhatThePeerSays:
         h.peers.error = PeerError("cannot connect")
 
         with pytest.raises(PeerError):
-            await h.controller.downloads.requester.request_place_in_queue(record)
+            await h.runtime.downloads.requester.request_place_in_queue(record)
 
         assert len(h.requests) == 0
 
@@ -668,7 +668,7 @@ class TestRefusedForNow:
         records = [await h.download(filename=f'f{number}') for number in range(count)]
         await h.settle()
         for record in records:
-            h.controller.downloads.peer_refused(record, reason)
+            h.runtime.downloads.peer_refused(record, reason)
 
         h.peers.sent.clear()
         return records
@@ -702,12 +702,12 @@ class TestRefusedForNow:
         accepted = await h.download(filename='accepted')
         await self.refused(h, 1)
 
-        h.controller.workflow(accepted).move(accepted, S.CONNECTING)
-        h.controller.workflow(accepted).move(accepted, S.TRANSFERRING)
+        h.runtime.workflow(accepted).move(accepted, S.CONNECTING)
+        h.runtime.workflow(accepted).move(accepted, S.TRANSFERRING)
         await h.settle()
         assert h.peers.asked() == 0
 
-        h.controller.workflow(accepted).move(accepted, S.COMPLETE)
+        h.runtime.workflow(accepted).move(accepted, S.COMPLETE)
         await h.settle()
         assert h.peers.asked() == 1
 
@@ -717,7 +717,7 @@ class TestRefusedForNow:
         h.online('alice', UserStatus.OFFLINE)
         await h.settle()
         assert record.queue == QueueInfo(QueueLocation.LOCAL, waiting_for=QueueWait.PEER_ONLINE)
-        assert h.controller.in_flight() == 0
+        assert h.runtime.in_flight() == 0
 
         h.online()
         await h.settle()
@@ -725,11 +725,11 @@ class TestRefusedForNow:
 
     async def test_a_new_session_asks_at_once(self, h: Harness):
         [record] = await self.refused(h, 1)
-        h.controller.session_ended()
+        h.runtime.session_ended()
         assert record.queue == QueueInfo(QueueLocation.LOCAL)
-        h.controller.downloads.peer_refused(record, 'Too many files')  # was on its way
+        h.runtime.downloads.peer_refused(record, 'Too many files')  # was on its way
 
-        h.controller.session_started(INFO)
+        h.runtime.session_started(INFO)
         await h.settle()
 
         assert h.peers.asked() == 1
@@ -749,7 +749,7 @@ class TestRefusedForNow:
 
         h.begin_try(record)
 
-        assert h.controller.in_flight() == 0
+        assert h.runtime.in_flight() == 0
 
     @pytest.mark.parametrize('progressed', [False, True])
     async def test_during_a_try(self, h: Harness, progressed: bool):
@@ -758,7 +758,7 @@ class TestRefusedForNow:
         await h.settle()
         h.service.set_retry(record, RetryInfo(attempts=2))
         h.begin_try(record)
-        h.controller.downloads.peer_refused(record, 'Pending shutdown.')
+        h.runtime.downloads.peer_refused(record, 'Pending shutdown.')
         assert record.state is S.CONNECTING
 
         await h.end_try(record, AttemptOutcome.failed(F.INTERRUPTED, 'it failed', progressed=progressed))
@@ -774,9 +774,9 @@ class TestRefusedForNow:
     async def test_pausing_it_leaves_no_timer(self, h: Harness):
         [record] = await self.refused(h, 1)
 
-        await h.controller.pause(record)
+        await h.runtime.pause(record)
 
-        assert h.controller.in_flight() == 0
+        assert h.runtime.in_flight() == 0
 
 
 class TestUnreachableUser:
@@ -805,7 +805,7 @@ class TestUnreachableUser:
 
         assert h.peers.asked() == 2
         assert first.data.retry.next_attempt_at is None
-        assert h.controller.in_flight() == 0
+        assert h.runtime.in_flight() == 0
 
     async def test_an_interrupted_download_keeps_its_own_delay(self, h: Harness):
         h.users.statuses['alice'] = UserStatus.ONLINE
@@ -819,7 +819,7 @@ class TestUnreachableUser:
         await h.settle()
 
         assert interrupted.data.retry.next_attempt_at == next_at
-        assert h.controller.in_flight() == 1
+        assert h.runtime.in_flight() == 1
 
 
 class TestSweep:
@@ -906,11 +906,11 @@ class TestSweep:
         assert h.peers.asked() == 2
 
     async def test_it_stops_with_the_session(self, h: Harness):
-        h.controller.session_ended()
+        h.runtime.session_ended()
 
         await h.clock.advance(SWEEP_INTERVAL * 2)
 
-        assert h.controller.in_flight() == 0
+        assert h.runtime.in_flight() == 0
 
 
 class TestStaleRequests:
@@ -924,8 +924,8 @@ class TestStaleRequests:
         await h.settle()
         assert h.peers.asked() == 1
 
-        h.controller.workflow(record).move(record, S.PAUSED)
-        h.controller.workflow(record).move(record, S.QUEUED)
+        h.runtime.workflow(record).move(record, S.PAUSED)
+        h.runtime.workflow(record).move(record, S.QUEUED)
         await h.settle()
 
         assert h.peers.asked() == 2
@@ -935,8 +935,8 @@ class TestStaleRequests:
         record = await h.download()
         await h.settle()
 
-        h.controller.workflow(record).move(record, S.ABORTED)
-        h.controller.workflow(record).move(record, S.QUEUED)
+        h.runtime.workflow(record).move(record, S.ABORTED)
+        h.runtime.workflow(record).move(record, S.QUEUED)
         await h.settle()
 
         assert h.peers.asked() == 2
@@ -945,11 +945,11 @@ class TestStaleRequests:
         h.users.statuses['alice'] = UserStatus.ONLINE
         record = await h.download()
         await h.settle()
-        h.controller.workflow(record).move(record, S.PAUSED)
+        h.runtime.workflow(record).move(record, S.PAUSED)
 
         h.online('alice', UserStatus.OFFLINE)
         h.online('alice', UserStatus.ONLINE)
-        h.controller.workflow(record).move(record, S.QUEUED)
+        h.runtime.workflow(record).move(record, S.QUEUED)
         await h.settle()
 
         assert h.peers.asked() == 2
@@ -958,8 +958,8 @@ class TestStaleRequests:
         h.users.statuses['alice'] = UserStatus.ONLINE
         record = await h.download()
         await h.settle()
-        h.controller.workflow(record).move(record, S.PAUSED)
-        h.controller.workflow(record).move(record, S.QUEUED)
+        h.runtime.workflow(record).move(record, S.PAUSED)
+        h.runtime.workflow(record).move(record, S.QUEUED)
         await h.settle()
 
         await h.clock.advance(SWEEP_INTERVAL * 2)
@@ -971,8 +971,8 @@ class TestStaleRequests:
         await h.download()
         await h.settle()
 
-        h.controller.session_ended()
-        h.controller.session_started(INFO)
+        h.runtime.session_ended()
+        h.runtime.session_started(INFO)
         await h.settle()
 
         assert h.peers.asked() == 2
@@ -990,14 +990,14 @@ class TestRequestsOnTheirWay:
         await h.settle()
 
         # The peer answers before our send has drained
-        h.controller.downloads.peer_upload_failed(record)
+        h.runtime.downloads.peer_upload_failed(record)
         h.peers.hold.set()
         await h.settle()
 
         assert record.data.retry.attempts == 1
         assert record.data.retry.next_attempt_at is not None
-        assert not h.controller.downloads._requested(record)
-        assert h.controller.in_flight() == 1  # the retry timer
+        assert not h.runtime.downloads._requested(record)
+        assert h.runtime.in_flight() == 1  # the retry timer
 
         # And the timer asks again
         await h.clock.advance(12)
@@ -1014,8 +1014,8 @@ class TestRequestsOnTheirWay:
         h.peers.hold.set()
         await h.settle()
 
-        assert not h.controller.downloads._requested(record)
-        assert h.controller.in_flight() == 0
+        assert not h.runtime.downloads._requested(record)
+        assert h.runtime.in_flight() == 0
 
     async def test_a_send_that_fails_after_the_transfer_moved_on_counts_for_nothing(self, h: Harness):
         h.users.statuses['alice'] = UserStatus.ONLINE
@@ -1024,7 +1024,7 @@ class TestRequestsOnTheirWay:
         record = await h.download()
         await h.settle()
 
-        h.controller.workflow(record).move(record, S.PAUSED)
+        h.runtime.workflow(record).move(record, S.PAUSED)
         h.peers.hold.set()
         await h.settle()
 
@@ -1033,7 +1033,7 @@ class TestRequestsOnTheirWay:
 
     async def test_the_limit_on_requests_holds_the_others_back(self, clock: ManualClock, scope: TaskScope):
         h = Harness(clock, scope, max_requests=1)
-        h.controller.session_started(INFO)
+        h.runtime.session_started(INFO)
         h.users.statuses['alice'] = UserStatus.ONLINE
         h.peers.hold = asyncio.Event()
 
@@ -1041,13 +1041,13 @@ class TestRequestsOnTheirWay:
         await h.download(filename='b')
         await h.settle()
         assert h.peers.sent == []
-        assert len(h.controller.downloads.requester) == 2
+        assert len(h.runtime.downloads.requester) == 2
 
         h.peers.hold.set()
         await h.settle()
 
         assert h.peers.asked() == 2
-        h.controller.session_ended()
+        h.runtime.session_ended()
 
 
 class TestOutcomeOfAnOlderTry:
@@ -1063,11 +1063,11 @@ class TestOutcomeOfAnOlderTry:
         attempt = h.begin_try(record)
 
         async with h.service.lock(record):
-            pausing = asyncio.ensure_future(h.controller.pause(record))
-            resuming = asyncio.ensure_future(h.controller.downloads.resume(record))
+            pausing = asyncio.ensure_future(h.runtime.pause(record))
+            resuming = asyncio.ensure_future(h.runtime.downloads.resume(record))
             await h.settle()  # both wait for the lock, the outcome comes after them
             ending = asyncio.ensure_future(
-                h.controller._attempt_ended(attempt, AttemptOutcome.failed(F.CONNECTION_FAILED, 'x'))
+                h.runtime._attempt_ended(attempt, AttemptOutcome.failed(F.CONNECTION_FAILED, 'x'))
             )
             await h.settle()
 
@@ -1075,7 +1075,7 @@ class TestOutcomeOfAnOlderTry:
         await h.settle()
 
         assert record.state is S.QUEUED
-        assert h.controller.downloads._requested(record)
+        assert h.runtime.downloads._requested(record)
         assert record.queue == QueueInfo(QueueLocation.LOCAL)
         assert h.peers.asked() == 0
         h.peers.hold.set()
@@ -1090,8 +1090,8 @@ class TestOutcomeOfAnOlderTry:
         await h.settle()
         attempt = h.begin_try(record)
 
-        h.controller.workflow(record).move(record, S.PAUSED)
-        await h.controller._attempt_ended(attempt, AttemptOutcome.failed(F.CONNECTION_FAILED, 'x'))
+        h.runtime.workflow(record).move(record, S.PAUSED)
+        await h.runtime._attempt_ended(attempt, AttemptOutcome.failed(F.CONNECTION_FAILED, 'x'))
 
         assert record.state is S.PAUSED
         assert record.data.retry.attempts == 0
@@ -1121,7 +1121,7 @@ class TestWhatTheEventsShow:
         h.begin_try(record)
         h.events.clear()
 
-        h.controller.workflow(record).move(record, S.QUEUED)
+        h.runtime.workflow(record).move(record, S.QUEUED)
 
         event = next(e for e in h.events if isinstance(e, TransferStateChanged)).snapshot
         assert event.queue is not None and event.queue.waiting_for is QueueWait.PEER_ONLINE
@@ -1130,10 +1130,10 @@ class TestWhatTheEventsShow:
         h.users.statuses['alice'] = UserStatus.ONLINE
         record = await h.download()
         await h.settle()
-        h.controller.downloads.peer_told_place(record, 7)
+        h.runtime.downloads.peer_told_place(record, 7)
         assert record.queue is not None and record.queue.position == 7
 
-        h.controller.session_ended()
+        h.runtime.session_ended()
 
         assert record.queue is not None and record.queue.position is None
 
@@ -1141,7 +1141,7 @@ class TestWhatTheEventsShow:
         h.users.statuses['alice'] = UserStatus.ONLINE
         record = await h.download()
         await h.settle()
-        h.controller.downloads.peer_told_place(record, 7)
+        h.runtime.downloads.peer_told_place(record, 7)
 
         h.online('alice', UserStatus.OFFLINE)
 
@@ -1188,15 +1188,15 @@ class TestRemotelyQueued:
         if end == 'offline':
             h.online(status=UserStatus.OFFLINE)
         elif end == 'session':
-            h.controller.session_ended()
+            h.runtime.session_ended()
         elif end == 'refused':
-            h.controller.downloads.peer_refused(record, 'Too many files')
+            h.runtime.downloads.peer_refused(record, 'Too many files')
         elif end == 'failed':
-            h.controller.downloads.peer_upload_failed(record)
+            h.runtime.downloads.peer_upload_failed(record)
         else:
             h.peers.hold = asyncio.Event()
-            await h.controller.pause(record)
-            await h.controller.downloads.resume(record)
+            await h.runtime.pause(record)
+            await h.runtime.downloads.resume(record)
 
         await h.settle()
         assert self.where(record) is QueueLocation.LOCAL
@@ -1207,11 +1207,11 @@ class TestLateReplies:
         h.users.statuses['alice'] = UserStatus.ONLINE
         record = await h.download()
         await h.settle()
-        h.controller.downloads.peer_told_place(record, 7)
+        h.runtime.downloads.peer_told_place(record, 7)
         h.online('alice', UserStatus.OFFLINE)
         await h.settle()
 
-        h.controller.downloads.peer_told_place(record, 9)
+        h.runtime.downloads.peer_told_place(record, 9)
 
         assert record.queue is not None
         assert record.queue.position is None
@@ -1221,9 +1221,9 @@ class TestLateReplies:
         h.users.statuses['alice'] = UserStatus.ONLINE
         record = await h.download()
         await h.settle()
-        h.controller.session_ended()
+        h.runtime.session_ended()
 
-        h.controller.downloads.peer_told_place(record, 9)
+        h.runtime.downloads.peer_told_place(record, 9)
 
         assert record.queue is None or record.queue.position is None
 
@@ -1232,7 +1232,7 @@ class TestLateReplies:
         h.peers.hold = asyncio.Event()
         record = await h.download()
         await h.settle()
-        h.controller.downloads.peer_told_place(record, 6)
+        h.runtime.downloads.peer_told_place(record, 6)
         h.peers.hold.set()
         await h.settle()
 
@@ -1245,11 +1245,11 @@ class TestLateReplies:
         await h.settle()
         h.online('alice', UserStatus.OFFLINE)
         await h.settle()
-        h.controller.downloads.peer_told_place(record, 9)
+        h.runtime.downloads.peer_told_place(record, 9)
         h.online('alice', UserStatus.ONLINE)
         await h.settle()
 
-        h.controller.downloads.peer_told_place(record, 3)
+        h.runtime.downloads.peer_told_place(record, 3)
 
         assert record.queue is not None and record.queue.position == 3
 
@@ -1260,7 +1260,7 @@ class TestLateReplies:
         h.online('alice', UserStatus.ONLINE)
         await h.settle()
 
-        h.controller.downloads.peer_told_place(record, 4)
+        h.runtime.downloads.peer_told_place(record, 4)
 
         assert record.queue is not None and record.queue.position == 4
 
@@ -1279,7 +1279,7 @@ class TestPlacesOfAFailedRequest:
         h.users.statuses['alice'] = UserStatus.ONLINE
         record = await h.download()
         await h.settle()
-        h.controller.downloads.peer_told_place(record, 7)
+        h.runtime.downloads.peer_told_place(record, 7)
         assert self.place(record) == 7
         return record
 
@@ -1287,7 +1287,7 @@ class TestPlacesOfAFailedRequest:
         """No place is shown until there is one for the next request"""
         assert record.queue == QueueInfo(QueueLocation.LOCAL, waiting_for=QueueWait.RETRY)
 
-        h.controller.downloads.peer_told_place(record, 9)
+        h.runtime.downloads.peer_told_place(record, 9)
         assert self.place(record) is None
 
         await h.clock.advance(h.policy.initial_backoff.total_seconds() * 2)
@@ -1295,11 +1295,11 @@ class TestPlacesOfAFailedRequest:
         assert h.peers.asked() == 2
         assert record.queue == QueueInfo(QueueLocation.REMOTE)
 
-        h.controller.downloads.peer_told_place(record, 3)
+        h.runtime.downloads.peer_told_place(record, 3)
         assert self.place(record) == 3
 
     async def test_the_peer_says_that_its_upload_failed(self, h: Harness, placed: TransferRecord):
-        h.controller.downloads.peer_upload_failed(placed)
+        h.runtime.downloads.peer_upload_failed(placed)
 
         await self.check_places(h, placed)
 
@@ -1309,17 +1309,17 @@ class TestPlacesOfAFailedRequest:
         await self.check_places(h, placed)
 
     async def test_the_place_that_is_asked_for_while_it_waits(self, h: Harness, placed: TransferRecord):
-        h.controller.downloads.peer_upload_failed(placed)
+        h.runtime.downloads.peer_upload_failed(placed)
 
         async def reply() -> None:
             await h.settle()
             message = m.PeerPlaceInQueueReply.Request(FILE, 4)
             h.requests.resolve(message, FakeConnection(Channel.PEER, 'alice'))  # type: ignore[arg-type]
-            h.controller.downloads.peer_told_place(placed, 4)
+            h.runtime.downloads.peer_told_place(placed, 4)
 
         h.scope.spawn(reply(), name='reply')
 
-        assert await h.controller.downloads.request_place_in_queue(placed) == 4
+        assert await h.runtime.downloads.request_place_in_queue(placed) == 4
         assert self.place(placed) == 4
 
 
@@ -1360,7 +1360,7 @@ class TestStatusesThatCoalesce:
         assert h.peers.asked() == 1
 
         h.online()
-        h.controller.downloads.peer_upload_failed(record)
+        h.runtime.downloads.peer_upload_failed(record)
         next_at = record.data.retry.next_attempt_at
         assert next_at is not None
         await h.settle()
@@ -1385,18 +1385,18 @@ class TestAdmissionThatFails:
         monkeypatch.setattr(h.service._store, 'put', refuse)
         connection = FakePeerConnection()
 
-        h.controller.downloads.peer_offered(record, 5, 100, connection)  # type: ignore[arg-type]
+        h.runtime.downloads.peer_offered(record, 5, 100, connection)  # type: ignore[arg-type]
         await h.settle()
 
         assert record.state is S.QUEUED
-        assert len(h.controller.attempts) == 0
+        assert len(h.runtime.attempts) == 0
         assert len(h.events) == events
 
     async def test_a_failure_after_the_state_changed_queues_the_transfer_again(self, h: Harness, monkeypatch):
         h.users.statuses['alice'] = UserStatus.ONLINE
         record = await h.download()
         await h.settle()
-        original = h.controller._progress.moved
+        original = h.runtime._progress.moved
         calls = 0
 
         def failing(record):  # type: ignore[no-untyped-def]
@@ -1407,13 +1407,13 @@ class TestAdmissionThatFails:
 
             original(record)
 
-        monkeypatch.setattr(h.controller._progress, 'moved', failing)
+        monkeypatch.setattr(h.runtime._progress, 'moved', failing)
 
-        h.controller.downloads.peer_offered(record, 5, 100, FakePeerConnection())  # type: ignore[arg-type]
+        h.runtime.downloads.peer_offered(record, 5, 100, FakePeerConnection())  # type: ignore[arg-type]
         await h.settle()
 
         assert record.state is S.QUEUED
-        assert len(h.controller.attempts) == 0
+        assert len(h.runtime.attempts) == 0
 
 
 class TestUploads:
@@ -1433,7 +1433,7 @@ class TestUploads:
         await h.settle()
 
         assert h.peers.sent == []
-        assert h.controller.in_flight() == 0
+        assert h.runtime.in_flight() == 0
         assert record.state is S.QUEUED
         assert record.queue == QueueInfo(QueueLocation.LOCAL, waiting_for=QueueWait.SLOT)
 
@@ -1453,7 +1453,7 @@ class TestUploads:
         record = await h.upload(S.PAUSED)
 
         with pytest.raises(InvalidTransition, match='only a download'):
-            await h.controller.downloads.resume(record)
+            await h.runtime.downloads.resume(record)
 
         assert record.state is S.PAUSED
         assert h.peers.sent == []
@@ -1463,7 +1463,7 @@ class TestUploads:
         record = await h.upload()
 
         h.begin_try(record)
-        h.controller.workflow(record).move(record, S.QUEUED)
+        h.runtime.workflow(record).move(record, S.QUEUED)
         await h.settle()
 
         assert h.peers.sent == []

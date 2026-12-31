@@ -1,6 +1,6 @@
 """Downloads over a random series of what users, peers and the disk do
 
-The controller, the attempts and the storage are the real ones, on a real
+The runtime, the attempts and the storage are the real ones, on a real
 folder, and a peer sends the bytes over a socket. Hypothesis picks what
 happens: ask for a file, offer it and send all of it or a part, pause, resume,
 restart, abort, remove, choose another place, a peer that goes away, a disk that
@@ -46,8 +46,8 @@ from tests.unit.core.transfers.helpers import (
     FakeUsers,
     FaultyOps,
     MemoryStore,
-    RecordingController,
-    make_controller,
+    RecordingRuntime,
+    make_runtime,
 )
 from tests.unit.core.transfers.test_record import ALLOWED
 from tests.unit.transport.helpers import socket_pair
@@ -72,12 +72,12 @@ index = st.integers(min_value=0, max_value=5)
 class DownloadMachine(RuleBasedStateMachine):
     def command(self, name: str) -> Callable[..., Awaitable[None]]:
         commands: dict[str, Callable[..., Awaitable[None]]] = {
-            'abort': self.controller.abort,
-            'pause': self.controller.pause,
-            'remove': self.controller.remove,
-            'restart': self.controller.downloads.restart,
-            'resume': self.controller.downloads.resume,
-            'set_destination': self.controller.downloads.set_destination,
+            'abort': self.runtime.abort,
+            'pause': self.runtime.pause,
+            'remove': self.runtime.remove,
+            'restart': self.runtime.downloads.restart,
+            'resume': self.runtime.downloads.resume,
+            'set_destination': self.runtime.downloads.set_destination,
         }
         return commands[name]
 
@@ -122,7 +122,7 @@ class DownloadMachine(RuleBasedStateMachine):
             view, INSTALL, ops=self.ops, platform='linux', use_links=self.use_links
         )
         self.service = TransferService(self.store, self._publish, self.clock, self.scope, self.users)  # type: ignore[arg-type]
-        self.controller: RecordingController = make_controller(
+        self.runtime: RecordingRuntime = make_runtime(
             self.service,
             self.storage,
             DestinationPlanner(view),
@@ -132,22 +132,22 @@ class DownloadMachine(RuleBasedStateMachine):
             users=self.users,
         )
         self.readers = Readers(
-            self.service, self.storage, self.controller, self.clock, self.controller.is_removing
+            self.service, self.storage, self.runtime, self.clock, self.runtime.is_removing
         )
         self.reading: dict[int, tuple[DownloadData, bytearray]] = {}
         """What one reader of each download was given so far"""
         await self.service.load()
-        await self.controller.start()
-        self.controller.session_started(INFO)
+        await self.runtime.start()
+        self.runtime.session_started(INFO)
         await self._settle()
 
     async def _stop(self) -> None:
         self.readers.stop()
-        await self.controller.stop()
+        await self.runtime.stop()
         await self.storage.close()
 
     async def _settle(self) -> None:
-        await self.controller._quiesce()
+        await self.runtime._quiesce()
         await let_the_loop_run()
 
     def _publish(self, event: Event) -> None:
@@ -169,7 +169,7 @@ class DownloadMachine(RuleBasedStateMachine):
                     self.wrong.append(f"{path} has the content of something else")
 
     def teardown(self) -> None:
-        if hasattr(self, 'controller'):
+        if hasattr(self, 'runtime'):
             self.run(self._stop())
 
         self.run(self.scope.close(timeout=1))
@@ -186,7 +186,7 @@ class DownloadMachine(RuleBasedStateMachine):
     def download(self, path: str) -> None:
         known = {record.id for record in self.service} | self.over
         self.events.clear()
-        record = self.run(self.controller.downloads.download('alice', path))
+        record = self.run(self.runtime.downloads.download('alice', path))
         self.run(self._settle())
         if any(isinstance(event, TransferAdded) for event in self.events):
             assert record.id not in known, "an id was given out again"
@@ -221,7 +221,7 @@ class DownloadMachine(RuleBasedStateMachine):
     def choose_a_place(self, number: int, directory: str | None, filename: str | None) -> None:
         record = self._pick(number)
         try:
-            self.run(self.controller.downloads.set_destination(record, directory, filename))
+            self.run(self.runtime.downloads.set_destination(record, directory, filename))
 
         except InvalidTransition:
             assert record.state is S.COMPLETE
@@ -266,19 +266,19 @@ class DownloadMachine(RuleBasedStateMachine):
     async def _offer(self, record: TransferRecord, part: int | None) -> None:
         self.tickets += 1
         content = CONTENT[record.remote_path]
-        self.controller.ended.clear()
-        self.controller.downloads.peer_offered(record, self.tickets, len(content), FakePeerConnection())  # type: ignore[arg-type]
+        self.runtime.ended.clear()
+        self.runtime.downloads.peer_offered(record, self.tickets, len(content), FakePeerConnection())  # type: ignore[arg-type]
         if record.state is not S.CONNECTING:
             return
 
-        ended = self.controller.ended
+        ended = self.runtime.ended
         async with socket_pair() as (ours, theirs):
             await eventually(lambda: ended or record.step is AttemptStep.AWAITING_CONNECTION)
             if not ended:
                 connection = FileConnection(
                     ours.reader, ours.writer, username='alice', limits=self.limits, clock=self.clock
                 )
-                self.controller.attempts.accept_file_connection(
+                self.runtime.attempts.accept_file_connection(
                     IncomingPeer('alice', PeerKind.FILE, connection, 0, indirect=False)
                 )
                 theirs.writer.write(struct.pack('<I', self.tickets))
@@ -301,7 +301,7 @@ class DownloadMachine(RuleBasedStateMachine):
         async def change() -> None:
             previous = self.users.statuses['alice']
             self.users.statuses['alice'] = status
-            self.controller.user_status_changed('alice', status, previous)
+            self.runtime.user_status_changed('alice', status, previous)
             await self._settle()
 
         self.run(change())

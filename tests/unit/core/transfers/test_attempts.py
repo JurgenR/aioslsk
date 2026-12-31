@@ -856,7 +856,7 @@ class TestEndsOnce:
             await eventually(lambda: world.ended)
 
         world.peer.hold = None
-        world.service.move(record, S.QUEUED)  # what the controller does with the outcome
+        world.service.move(record, S.QUEUED)  # what the runtime does with the outcome
         assert world.start(record, ticket=TICKET + 1) is not None
 
     async def test_a_close_that_fails_aborts_the_connection_and_releases(self, world: World):
