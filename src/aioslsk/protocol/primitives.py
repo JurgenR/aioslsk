@@ -642,6 +642,8 @@ T = TypeVar('T', bound=Deserializable)
 
 @dataclass(frozen=True, order=True, slots=True)
 class Attribute(ProtocolDataclass):
+    """For more information on attributes see: :ref:`attribute-information`"""
+
     key: int = field(metadata={'type': uint32})
     value: int = field(metadata={'type': uint32})
 

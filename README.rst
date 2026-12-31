@@ -147,6 +147,18 @@ run the tests as follows:
     uv run pytest tests/ -o log_cli=true
 
 
+Interoperability Tests
+~~~~~~~~~~~~~~~~~~~~~~
+
+The tests in ``tests/interop`` run against Nicotine+, using the mock server. They are skipped unless
+the ``NICOTINE_PATH`` environment variable is set to the directory in which Nicotine+ is installed:
+
+.. code-block:: shell
+
+    uv pip install --no-deps --target build/nicotine -r tests/interop/requirements.txt
+    NICOTINE_PATH=build/nicotine uv run pytest tests/interop
+
+
 Mock Server
 ~~~~~~~~~~~
 
