@@ -1,4 +1,6 @@
 from aioslsk.client import SoulSeekClient
+from aioslsk.events import MessageReceivedEvent
+from aioslsk.protocol.messages import DistributedSearchRequest, EmbeddedDistributedMessage
 from .mock.server import MockServer
 from .fixtures import mock_server, clients
 from .utils import (
@@ -160,6 +162,46 @@ class TestE2EDistributed:
             rec_search = client.searches.received_searches.pop()
             assert rec_search.username == searching_user
             assert rec_search.query == 'bogus'
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("clients", [3], indirect=True)
+    async def test_level2_sendSearchRequest_notUTF8(
+        self,
+        mock_server: MockServer,
+        clients: list[SoulSeekClient],
+    ):
+        """Tests if every level receives the bytes that were sent by the server,
+        also if the username and query are not encoded in UTF-8
+        """
+        await set_upload_speed_for_clients(mock_server, clients)
+        await wait_until_clients_initialized(mock_server, amount=len(clients))
+
+        client1, client2, client3 = clients
+        users = [client.settings.credentials.username for client in clients]
+
+        await mock_server.send_potential_parents(users[1], [users[0]])
+        await wait_until_client_has_parent(client2)
+        await wait_until_peer_has_parent(mock_server, users[1], 1, users[0])
+
+        await mock_server.send_potential_parents(users[2], [users[1]])
+        await wait_until_client_has_parent(client3)
+        await wait_until_peer_has_parent(mock_server, users[2], 2, users[0])
+
+        received: list[bytes | None] = []
+
+        def on_message_received(event: MessageReceivedEvent):
+            if isinstance(event.message, DistributedSearchRequest.Request):
+                received.append(event.raw_message)
+
+        client2.events.register(MessageReceivedEvent, on_message_received)
+        client3.events.register(MessageReceivedEvent, on_message_received)
+
+        search = bytes.fromhex('0331000000040000007573e9720100000001000000e9')
+        await mock_server.find_peer_by_name(users[0]).send_message(EmbeddedDistributedMessage.Response(search))
+
+        await wait_for_search_request(client3)
+
+        assert received == [len(search).to_bytes(4, 'little') + search] * 2
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("clients", [2], indirect=True)

@@ -665,6 +665,11 @@ class MessageReceivedEvent(InternalEvent):
 
     message: MessageDataclass
     connection: Connection
+    raw_message: Optional[bytes] = None
+    """Message as it was received, including the length and without obfuscation.
+    Not set when the message was not directly received on the connection, for
+    example when it was embedded in another message
+    """
 
 
 @dataclass(frozen=True, slots=True)

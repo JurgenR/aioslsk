@@ -218,6 +218,23 @@ class TestDataConnection:
         actual_message = await connection.receive_message()
         assert expected_message == actual_message
 
+    @pytest.mark.parametrize('obfuscated', [False, True])
+    @pytest.mark.asyncio
+    async def test_messageReaderLoop_shouldPassMessageWithoutObfuscation(self, network: Network, obfuscated: bool):
+        network.on_message_received = AsyncMock()
+        message = PeerInit.Request('user', 'P', 1)
+        data = message.serialize()
+
+        connection = self._create_connection(network)
+        connection.obfuscated = obfuscated
+        connection.receive_message = AsyncMock(side_effect=[encode(data) if obfuscated else data, None])
+        connection.deserialize_message = Mock(return_value=message)
+
+        await connection._message_reader_loop()
+
+        connection.deserialize_message.assert_called_once_with(data)
+        network.on_message_received.assert_awaited_once_with(message, connection, data)
+
     @pytest.mark.parametrize('size', [0, 1, READ_CHUNK_SIZE, READ_CHUNK_SIZE + 1, 3 * READ_CHUNK_SIZE])
     @pytest.mark.asyncio
     async def test_receiveMessage_shouldReadAllChunks(self, network: Network, size: int):

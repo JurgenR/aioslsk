@@ -1255,11 +1255,13 @@ class Network:
         self,
         message: MessageDataclass,
         connection: DataConnection,
+        raw_message: Optional[bytes] = None,
     ):
         """Method called by ``connection`` instances when a message is received
 
         :param message: Received message instance
         :param connection: Connection on which the message was received
+        :param raw_message: The message as it was received, without obfuscation
         """
         # Call the message callbacks for this object
         if message.__class__ in self._MESSAGE_MAP:
@@ -1267,7 +1269,7 @@ class Network:
 
         # Emit on the message bus. Event handling has priority over completing
         # the future responses
-        await self._event_bus.emit(MessageReceivedEvent(message, connection))
+        await self._event_bus.emit(MessageReceivedEvent(message, connection, raw_message))
 
         # Complete expected response futures
         for expected_response in self._expected_response_futures:

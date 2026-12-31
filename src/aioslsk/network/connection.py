@@ -329,7 +329,8 @@ class DataConnection(Connection, abc.ABC):
         """
         while not self._is_closing:
             try:
-                message = await self.receive_message_object()
+                raw_message = await self._receive_raw_message()
+                message = self._deserialize_raw_message(raw_message) if raw_message else None
 
             except ConnectionReadError:
                 adapter.warning("read error", extra=self.__dict__)
@@ -342,7 +343,7 @@ class DataConnection(Connection, abc.ABC):
                 )
 
             else:
-                if not message:
+                if not raw_message or not message:
                     return
 
                 # Do not handle messages when closing/closed
@@ -351,7 +352,7 @@ class DataConnection(Connection, abc.ABC):
                         "connection is closing, skipping handling message : %s", message, extra=self.__dict__
                     )
                 else:
-                    await self._perform_message_callback(message)
+                    await self._perform_message_callback(message, raw_message)
 
     async def _read(
         self,
@@ -462,16 +463,34 @@ class DataConnection(Connection, abc.ABC):
 
         :return: The parsed message, ``None`` if the connection returned EOF
         """
-        message_data = await self.receive_message()
+        raw_message = await self._receive_raw_message()
 
-        if message_data:
-            message = self.decode_message_data(message_data)
-            adapter.debug(
-                "received message : %s", message, extra={**self.__dict__, **{'message_type': message.__class__}}
-            )
-            return message
+        if raw_message:
+            return self._deserialize_raw_message(raw_message)
 
         return None
+
+    async def _receive_raw_message(self) -> Optional[bytes]:
+        """Receives a single raw message and de-obfuscates it"""
+        data = await self.receive_message()
+
+        if data and self.obfuscated:
+            return obfuscation.decode(data)
+
+        return data
+
+    def _deserialize_raw_message(self, raw_message: bytes) -> MessageDataclass:
+        """Deserializes and logs a message that is not obfuscated
+
+        :raise MessageDeserializationError: raised when deserialization failed
+        """
+        try:
+            message = self.deserialize_message(raw_message)
+        except Exception as exc:
+            raise MessageDeserializationError(raw_message, "failed to deserialize message") from exc
+
+        adapter.debug("received message : %s", message, extra={**self.__dict__, **{'message_type': message.__class__}})
+        return message
 
     async def receive_until_eof(
         self,
@@ -584,12 +603,7 @@ class DataConnection(Connection, abc.ABC):
         if self.obfuscated:
             data = obfuscation.decode(data)
 
-        try:
-            message = self.deserialize_message(data)
-        except Exception as exc:
-            raise MessageDeserializationError(data, "failed to deserialize message") from exc
-
-        return message
+        return self._deserialize_raw_message(data)
 
     @abc.abstractmethod
     def deserialize_message(self, message_data: bytes) -> MessageDataclass:
@@ -618,9 +632,9 @@ class DataConnection(Connection, abc.ABC):
                 # Possible if the timeout has already expired
                 pass
 
-    async def _perform_message_callback(self, message: MessageDataclass):
+    async def _perform_message_callback(self, message: MessageDataclass, raw_message: bytes):
         try:
-            await self.network.on_message_received(message, self)
+            await self.network.on_message_received(message, self, raw_message)
         except Exception:
             adapter.exception("error during callback : %s", message, extra=self.__dict__)
 

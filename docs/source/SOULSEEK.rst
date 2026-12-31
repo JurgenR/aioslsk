@@ -445,9 +445,11 @@ Searches on the distributed network
 The branch root (level = 0) receives searches from the server in the form of an
 :ref:`EmbeddedDistributedMessage`: a distributed message, in this case a
 :ref:`DistributedSearchRequest`, inside of a server message. The branch root should pass on the
-distributed message as-is to all its children, and they pass it on to their children. It is up to
-the peer to perform the query on the local filesystem and report the results to the peer making the
-query. This includes the searches made by the branch root itself: its children only receive those
+distributed message as-is to all its children, and they pass it on as-is to their children. Clients
+should not decode and encode the message before passing it on: the username and query are not always
+encoded in UTF-8, and the results can't be delivered if the username changes. It is up to the peer
+to perform the query on the local filesystem and report the results to the peer making the query.
+This includes the searches made by the branch root itself: its children only receive those
 from the branch root
 
 .. note::
