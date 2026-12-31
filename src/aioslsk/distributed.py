@@ -31,8 +31,10 @@ from .protocol.messages import (
     DistributedBranchLevel,
     DistributedBranchRoot,
     DistributedChildDepth,
+    DistributedMessage,
     DistributedSearchRequest,
     DistributedServerSearchRequest,
+    EmbeddedDistributedMessage,
     GetUserStats,
     MessageDataclass,
     MinParentsInCache,
@@ -41,7 +43,6 @@ from .protocol.messages import (
     ParentSpeedRatio,
     PotentialParents,
     ResetDistributed,
-    ServerSearchRequest,
     ToggleParentSearch,
 )
 from .network.connection import (
@@ -152,7 +153,7 @@ class DistributedNetwork(BaseManager):
 
     def get_distributed_peer(
         self,
-        connection: PeerConnection,
+        connection: PeerConnection | ServerConnection,
     ) -> Optional[DistributedPeer]:
         """Get the distributed peer object related to the given connection.
 
@@ -160,7 +161,8 @@ class DistributedNetwork(BaseManager):
         initialized (no username set on the connection) or if there is no peer
         object associated with the connection
         """
-        if connection.username is None:
+        # The server can send distributed messages as well
+        if isinstance(connection, ServerConnection) or connection.username is None:
             return None
 
         for peer in self.distributed_peers:
@@ -453,26 +455,36 @@ class DistributedNetwork(BaseManager):
             task.add_done_callback(partial(self._potential_parent_task_callback, entry.username))
             self._potential_parent_tasks.append(task)
 
-    @on_message(ServerSearchRequest.Response)
-    async def _on_server_search_request(
+    @on_message(EmbeddedDistributedMessage.Response)
+    async def _on_embedded_distributed_message(
         self,
-        message: ServerSearchRequest.Response,
-        connection,
+        message: EmbeddedDistributedMessage.Response,
+        connection: ServerConnection,
     ):
+        """Passes on the message to the children as-is, including the messages
+        we don't know and the searches we made ourselves. Afterwards the message
+        is emitted as if it was received by itself
+        """
+        if not message.distrib_message:
+            logger.warning("ignoring empty embedded distributed message")
+            return
 
-        if not self._session:
-            logger.warning("got server search request without a valid session")
+        distributed_data = message.to_distributed_message()
+        await self.send_messages_to_children(distributed_data)
 
-        else:
-            username = self._session.user.name
-            if message.username == username:
-                return
+        try:
+            distributed_message = DistributedMessage.deserialize_request(distributed_data)
 
-        await self.send_messages_to_children(
-            DistributedSearchRequest.Request(
-                unknown=message.unknown, username=message.username, ticket=message.ticket, query=message.query
-            )
+        except Exception as exc:
+            logger.warning("failed to deserialize embedded distributed message : %r", exc)
+            return
+
+        logger.debug(
+            "embedded distributed message : %s",
+            distributed_message,
+            extra={'message_type': distributed_message.__class__},
         )
+        await self._event_bus.emit(MessageReceivedEvent(distributed_message, connection))
 
     @on_message(ResetDistributed.Response)
     async def _on_reset_distributed(
@@ -561,8 +573,12 @@ class DistributedNetwork(BaseManager):
     async def _on_distributed_search_request(
         self,
         message: DistributedSearchRequest.Request,
-        connection: PeerConnection,
+        connection: PeerConnection | ServerConnection,
     ):
+
+        # Embedded messages from the server are already passed on
+        if isinstance(connection, ServerConnection):
+            return
 
         await self.send_messages_to_children(message)
 
@@ -570,8 +586,12 @@ class DistributedNetwork(BaseManager):
     async def _on_distributed_server_search_request(
         self,
         message: DistributedServerSearchRequest.Request,
-        connection: PeerConnection,
+        connection: PeerConnection | ServerConnection,
     ):
+
+        # Embedded messages from the server are already passed on
+        if isinstance(connection, ServerConnection):
+            return
 
         if message.distributed_code != DistributedSearchRequest.Request.MESSAGE_ID:
             logger.warning("no handling for server search request with code : %d", message.distributed_code)

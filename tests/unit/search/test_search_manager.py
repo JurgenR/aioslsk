@@ -1,6 +1,8 @@
-from aioslsk.events import SearchResultEvent
+from aioslsk.events import MessageReceivedEvent, SearchResultEvent
 from aioslsk.protocol.primitives import FileData
 from aioslsk.protocol.messages import (
+    DistributedSearchRequest,
+    DistributedServerSearchRequest,
     UserSearch,
     FileSearch,
     RoomSearch,
@@ -8,7 +10,9 @@ from aioslsk.protocol.messages import (
 )
 from aioslsk.search.manager import SearchManager
 from aioslsk.search.model import SearchType, SearchRequest
+from aioslsk.session import Session
 from aioslsk.settings import Settings
+from aioslsk.user.model import User
 
 import pytest
 from unittest.mock import AsyncMock, Mock, call
@@ -105,3 +109,24 @@ class TestSearchManager:
         manager._event_bus.emit.assert_has_awaits(
             [call(SearchResultEvent(manager.requests[TICKET], manager.requests[TICKET].results[0]))]
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'message_class_args',
+        [(DistributedSearchRequest.Request, ()), (DistributedServerSearchRequest.Request, (3,))],
+    )
+    @pytest.mark.parametrize(('username', 'should_reply'), [('user0', True), (DEFAULT_USER, False)])
+    async def test_receiveDistributedSearch_shouldNotReplyToOurselves(
+        self, manager: SearchManager, message_class_args, username: str, should_reply: bool
+    ):
+        manager._session = Session(
+            user=User(name=DEFAULT_USER), ip_address='1.1.1.1', greeting='', client_version=100, minor_version=10
+        )
+        manager._query_shares_and_reply = AsyncMock()
+        message_class, args = message_class_args
+
+        await manager._on_message_received(
+            MessageReceivedEvent(message_class(*args, 0x31, username, 1, 'Query'), connection=Mock())
+        )
+
+        assert manager._query_shares_and_reply.await_args_list == ([call(1, username, 'Query')] if should_reply else [])

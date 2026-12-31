@@ -21,6 +21,8 @@ from aioslsk.protocol.messages import (
     DistributedBranchLevel,
     DistributedBranchRoot,
     DistributedChildDepth,
+    DistributedSearchRequest,
+    EmbeddedDistributedMessage,
     GetUserStats,
     MinParentsInCache,
     ParentInactivityTimeout,
@@ -38,7 +40,7 @@ from aioslsk.user.model import User
 import asyncio
 import pytest
 from typing import Optional
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, Mock, call
 
 
 DEFAULT_USERNAME = 'user1'
@@ -301,6 +303,79 @@ class TestDistributedNetwork:
             call(DistributedBranchLevel.Request(0)),
             call(DistributedBranchRoot.Request(DEFAULT_USERNAME)),
         ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('username', ['user0', DEFAULT_USERNAME])
+    async def test_receiveEmbeddedMessage_shouldPassOnAndEmit(
+        self, distributed_network: DistributedNetwork, username: str
+    ):
+        """The children also need to receive the searches we made ourselves"""
+        child = DistributedPeer(username='user2', connection=Mock())
+        distributed_network.children = [child]
+        events: list[MessageReceivedEvent] = []
+
+        def on_message_received(event: MessageReceivedEvent):
+            events.append(event)
+
+        distributed_network._event_bus.register(MessageReceivedEvent, on_message_received)
+        server = Mock(spec=ServerConnection)
+        search = DistributedSearchRequest.Request(unknown=0x31, username=username, ticket=1, query='Query')
+        embedded = EmbeddedDistributedMessage.Response(search.serialize()[4:])
+
+        await distributed_network._event_bus.emit(MessageReceivedEvent(message=embedded, connection=server))
+
+        child.connection.queue_messages.assert_called_once_with(search.serialize())
+        assert [(event.message, event.connection) for event in events if event.message != embedded] == [
+            (search, server)
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'distrib_message',
+        [
+            # Text that is not the same after decoding and encoding it again
+            bytes.fromhex('03310000000500000075736572300100000002000000fffe'),
+            # More data than expected
+            bytes.fromhex('0331000000050000007573657230010000000100000061ffff'),
+            # Unknown message
+            bytes.fromhex('fe01020304'),
+            # Incomplete message
+            bytes.fromhex('0331'),
+            # Embedded twice
+            bytes.fromhex('5d0000000331000000050000007573657230010000000100000061'),
+            # Not meant for us, but for the children
+            bytes.fromhex('0401000000'),
+        ],
+    )
+    async def test_receiveEmbeddedMessage_shouldPassOnUnchanged(
+        self, distributed_network: DistributedNetwork, distrib_message: bytes
+    ):
+        child = DistributedPeer(username='user2', connection=Mock())
+        distributed_network.children = [child]
+
+        await distributed_network._event_bus.emit(
+            MessageReceivedEvent(
+                message=EmbeddedDistributedMessage.Response(distrib_message), connection=Mock(spec=ServerConnection)
+            )
+        )
+
+        child.connection.queue_messages.assert_called_once_with(
+            len(distrib_message).to_bytes(4, 'little') + distrib_message
+        )
+        assert distributed_network.parent is None
+
+    @pytest.mark.asyncio
+    async def test_receiveEmbeddedMessage_empty_shouldIgnore(self, distributed_network: DistributedNetwork):
+        child = DistributedPeer(username='user2', connection=Mock())
+        distributed_network.children = [child]
+
+        await distributed_network._event_bus.emit(
+            MessageReceivedEvent(
+                message=EmbeddedDistributedMessage.Response(b''), connection=Mock(spec=ServerConnection)
+            )
+        )
+
+        child.connection.queue_messages.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_reset_shouldDisconnectParentAndChildren(

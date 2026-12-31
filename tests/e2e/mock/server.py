@@ -34,6 +34,8 @@ from aioslsk.protocol.messages import (
     ChildDepth,
     ConnectToPeer,
     DisablePublicChat,
+    DistributedSearchRequest,
+    EmbeddedDistributedMessage,
     EnablePublicChat,
     ExactFileSearch,
     ExcludedSearchPhrases,
@@ -86,7 +88,6 @@ from aioslsk.protocol.messages import (
     RoomTickerRemoved,
     RoomTickers,
     SendUploadSpeed,
-    ServerSearchRequest,
     SetListenPort,
     SetRoomTicker,
     SetStatus,
@@ -144,6 +145,12 @@ def remove_0_values(counter: Counter[str]):
     recommendations_to_remove = [key for key, value in counter.items() if value == 0]
     for to_remove in recommendations_to_remove:
         del counter[to_remove]
+
+
+def create_embedded_search_request(sender: str, ticket: int, query: str) -> EmbeddedDistributedMessage.Response:
+    message = DistributedSearchRequest.Request(unknown=0x31, username=sender, ticket=ticket, query=query)
+    # The length is not part of the embedded message
+    return EmbeddedDistributedMessage.Response(message.serialize()[4:])
 
 
 def on_message(
@@ -383,7 +390,8 @@ class MockServer:
         ticket: int,
     ):
         """This is a utility method for testing. This sends a
-        :class:`.ServerSearchRequest` to a specific user
+        :class:`.DistributedSearchRequest` embedded in an
+        :class:`.EmbeddedDistributedMessage` to a specific user
 
         :param username: Username to send the query to
         :param query: The query to send
@@ -392,13 +400,11 @@ class MockServer:
         """
         peer = self.find_peer_by_name(username)
 
-        message = ServerSearchRequest.Response(0x03, 0x31, sender, ticket, query)
-
-        await peer.send_message(message)
+        await peer.send_message(create_embedded_search_request(sender, ticket, query))
 
     async def send_distributed_search_request(self, sender: str, ticket: int, query: str):
         """Sends a search request to all roots of the distributed network"""
-        message = ServerSearchRequest.Response(0x03, 0x31, sender, ticket, query)
+        message = create_embedded_search_request(sender, ticket, query)
 
         await asyncio.gather(
             *[peer.send_message(message) for peer in self.distributed_strategy.get_roots()], return_exceptions=True

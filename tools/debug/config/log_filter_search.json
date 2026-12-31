@@ -7,12 +7,7 @@
     },
     "filters": {
         "filter_search": {
-            "()": "aioslsk.log_utils.MessageFilter",
-            "message_types": [
-                "ServerSearchRequest.Response",
-                "DistributedSearchRequest.Request",
-                "DistributedServerSearchRequest.Request"
-            ]
+            "()": "aioslsk.log_utils.DistributedSearchMessageFilter"
         }
     },
     "handlers": {
@@ -41,6 +36,16 @@
             "propagate": false
         },
         "aioslsk.network.connection": {
+            "level": "DEBUG",
+            "handlers": [
+                "file_handler"
+            ],
+            "filters": [
+                "filter_search"
+            ],
+            "propagate": false
+        },
+        "aioslsk.distributed": {
             "level": "DEBUG",
             "handlers": [
                 "file_handler"

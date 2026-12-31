@@ -70,6 +70,7 @@ from aioslsk.protocol.messages import (
     CannotCreateRoom,
     PrivateChatMessageAck,
     DisablePublicChat,
+    EmbeddedDistributedMessage,
     EnablePublicChat,
     LeaveRoom,
     PrivateChatMessageUsers,
@@ -172,7 +173,7 @@ from aioslsk.protocol.messages import (
     SendDownloadSpeed,
     SendUploadSpeed,
     ServerMessage,
-    ServerSearchRequest,
+    SerializedDistributedMessage,
     SetListenPort,
     SetStatus,
     SharedFoldersFiles,
@@ -1437,20 +1438,31 @@ class TestCheckPrivileges:
         assert CheckPrivileges.Response.deserialize(0, data) == message
 
 
-class TestServerSearchRequest:
-    def test_ServerSearchRequest_Response_serialize(self):
-        message = ServerSearchRequest.Response(
-            distributed_code=3, unknown=0, username='user0', ticket=1234, query='Query'
+class TestEmbeddedDistributedMessage:
+    def test_EmbeddedDistributedMessage_Response_serialize(self):
+        message = EmbeddedDistributedMessage.Response(
+            bytes.fromhex('0300000000050000007573657230d2040000050000005175657279')
         )
         data = bytes.fromhex('1f0000005d0000000300000000050000007573657230d2040000050000005175657279')
         assert message.serialize() == data
 
-    def test_ServerSearchRequest_Response_deserialize(self):
-        message = ServerSearchRequest.Response(
-            distributed_code=3, unknown=0, username='user0', ticket=1234, query='Query'
+    def test_EmbeddedDistributedMessage_Response_deserialize(self):
+        message = EmbeddedDistributedMessage.Response(
+            bytes.fromhex('0300000000050000007573657230d2040000050000005175657279')
         )
         data = bytes.fromhex('1f0000005d0000000300000000050000007573657230d2040000050000005175657279')
-        assert ServerSearchRequest.Response.deserialize(0, data) == message
+        assert EmbeddedDistributedMessage.Response.deserialize(0, data) == message
+
+    def test_EmbeddedDistributedMessage_toDistributedMessage(self):
+        distributed_message = DistributedSearchRequest.Request(
+            unknown=0x31, username='user0', ticket=1234, query='Query'
+        ).serialize()
+        message = EmbeddedDistributedMessage.Response(distributed_message[4:])
+
+        data = message.to_distributed_message()
+
+        assert isinstance(data, SerializedDistributedMessage)
+        assert data == distributed_message
 
 
 class TestAcceptChildren:

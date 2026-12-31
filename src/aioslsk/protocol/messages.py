@@ -1507,9 +1507,20 @@ class CheckPrivileges(ServerMessage):
         time_left: int = field(metadata={'type': uint32})
 
 
-class ServerSearchRequest(ServerMessage):
-    """Search request sent by another user through the server. Upon receiving
-    this the message should be passed on to the distributed children
+class SerializedDistributedMessage(bytes):
+    """Distributed message, including the length, that is passed on without
+    changing it
+    """
+
+
+class EmbeddedDistributedMessage(ServerMessage):
+    """Distributed message sent by the server to the branch root. The branch
+    root handles the message itself and passes it on to its children. The only
+    message the server is known to send is :ref:`DistributedSearchRequest`
+
+    The ``distrib_message`` contains the distributed message, starting from the
+    message code. The length of the distributed message is not included and
+    should be added before passing it on
 
     :status: USED
     """
@@ -1517,11 +1528,11 @@ class ServerSearchRequest(ServerMessage):
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
         MESSAGE_ID = uint32(0x5D)
-        distributed_code: int = field(metadata={'type': uint8})
-        unknown: int = field(metadata={'type': uint32})
-        username: str = field(metadata={'type': string})
-        ticket: int = field(metadata={'type': uint32})
-        query: str = field(metadata={'type': string})
+        distrib_message: bytes = field(metadata={'type': rawbytes})
+
+        def to_distributed_message(self) -> SerializedDistributedMessage:
+            """Returns the message that should be sent to the children"""
+            return SerializedDistributedMessage(uint32(len(self.distrib_message)).serialize() + self.distrib_message)
 
 
 class AcceptChildren(ServerMessage):
@@ -3097,7 +3108,7 @@ class DistributedChildDepth(DistributedMessage):
 
 class DistributedServerSearchRequest(DistributedMessage):
     """Deprecated message that was used to circumvent a bug in the SoulSeek
-    client: the branch root used to pass the ServerSearchRequest as-is to
+    client: the branch root used to pass the EmbeddedDistributedMessage as-is to
     all its children instead of unpacking it first; meaning we used to get this
     message if we were at level 1. If we get this message we should translate it
     to a proper DistributedSearchRequest message

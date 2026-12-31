@@ -270,7 +270,7 @@ Delivering Search Results
 Delivery of search results is the same process for all kinds of search messages:
 
 * :ref:`FileSearch` from the server in case the searcher used :ref:`UserSearch` or :ref:`RoomSearch`
-* :ref:`ServerSearchRequest` from the server in case we are branch root
+* :ref:`EmbeddedDistributedMessage` from the server in case we are branch root
 * :ref:`DistributedSearchRequest` from the distributed parent
 
 1. Receive search request. All messages contain:
@@ -442,22 +442,22 @@ none of the remaining children have advertised a depth
 Searches on the distributed network
 -----------------------------------
 
-Searches for the branch root (level = 0) will be received from the server in the form of a
-:ref:`ServerSearchRequest` message. The client implementation should converted the message into a
-:ref:`DistributedSearchRequest` message and passed on to all its children. It is up to the peer to
-perform the query on the local filesystem and report the results the peer making the query.
+The branch root (level = 0) receives searches from the server in the form of an
+:ref:`EmbeddedDistributedMessage`: a distributed message, in this case a
+:ref:`DistributedSearchRequest`, inside of a server message. The branch root should pass on the
+distributed message as-is to all its children, and they pass it on to their children. It is up to
+the peer to perform the query on the local filesystem and report the results to the peer making the
+query. This includes the searches made by the branch root itself: its children only receive those
+from the branch root
 
 .. note::
-   In older versions of the SoulSeek client the branch root would forward the
-   :ref:`ServerSearchRequest` directly as-is to its children without converting it to a
-   :ref:`DistributedSearchRequest`. It is possible to still see this message coming from older or
-   implementations that implemented this bug as is. In the library this is implemented as the
+   Older versions of SoulSeekQt pass on the whole :ref:`EmbeddedDistributedMessage` instead of the
+   distributed message inside of it. In the library this is implemented as the
    :ref:`DistributedServerSearchRequest` and is still handled
 
 .. note::
-   The naming of these messages is probably incorrect as the ``distributed_code`` parameter of the
-   :ref:`ServerSearchRequest` holds the distributed message ID. Possibly the server could send any
-   distributed command through this that needs to be broadcast over the distributed network.
+   The server could send any distributed message this way, but it is only known to send
+   :ref:`DistributedSearchRequest`
 
 
 Transfer Flows
@@ -1323,7 +1323,7 @@ Perform a search query to everyone on the network.
 
 1. Foreach user who is a distributed root:
 
-   :ref:`ServerSearchRequest`
+   :ref:`EmbeddedDistributedMessage`
 
 
 Room Search
