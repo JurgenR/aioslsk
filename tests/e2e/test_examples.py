@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from importlib.util import find_spec
 from pathlib import Path
 import sys
-import tkinter
 from typing import Any
 
 import pytest
@@ -22,6 +22,8 @@ DEADLINE = 30
 REMOTE_PATH = 'Music\\Artist\\01 - Track.flac'
 SAVE_INPUT = 'import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.read())'
 """A player that writes what it gets to a file"""
+HAS_TKINTER = find_spec('_tkinter') is not None
+"""Some systems have tkinter in a package of its own, which may not be there"""
 
 
 def load(world: World, name: str) -> dict[str, Any]:
@@ -39,6 +41,11 @@ def has_screen() -> bool:
     connection for the windows that follow. So this is called before the tests,
     which would otherwise see a file that is left open
     """
+    if not HAS_TKINTER:
+        return False
+
+    import tkinter
+
     try:
         tkinter.Tk().destroy()
 
@@ -48,7 +55,7 @@ def has_screen() -> bool:
     return True
 
 
-needs_screen = pytest.mark.skipif(not has_screen(), reason="there is no screen to open a window on")
+needs_screen = pytest.mark.skipif(not has_screen(), reason="a window cannot be opened here")
 
 
 @asynccontextmanager
@@ -193,6 +200,32 @@ async def test_gui_searches_and_downloads(world: World):
 
 
 @needs_screen
+async def test_gui_downloads_with_a_double_click(world: World):
+    await world.start_friend()
+
+    async with opened_window(world) as window:
+        window.query.insert(0, 'artist track')
+        window.search_button.invoke()
+        await eventually(lambda: bool(window.files.get_children()))
+        (row,) = window.files.get_children()
+        await eventually(lambda: bool(window.files.bbox(row)))
+        x, y, _, height = window.files.bbox(row)
+
+        def double_click(y: int) -> None:
+            for _ in range(2):
+                window.files.event_generate('<ButtonPress-1>', x=x + 5, y=y)
+                window.files.event_generate('<ButtonRelease-1>', x=x + 5, y=y)
+
+        window.files.selection_set(row)
+        double_click(y - height // 2)
+        assert not window.client.transfers.list()
+
+        window.files.selection_set(())
+        double_click(y + height // 2)
+        await eventually(lambda: window.files.set(row, 'download') == 'complete')
+
+
+@needs_screen
 async def test_gui_starts_over_with_another_search(world: World):
     await world.start_friend()
 
@@ -219,6 +252,9 @@ async def test_gui_shows_what_went_wrong(world: World):
 
 @pytest.mark.parametrize('path', sorted(EXAMPLES.glob('*.py')), ids=lambda path: path.name)
 async def test_the_command_explains_itself(path: Path):
+    if path.name == 'gui.py' and not HAS_TKINTER:
+        pytest.skip("tkinter is not installed")
+
     process = await asyncio.create_subprocess_exec(
         sys.executable, path, '--help', stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
     )

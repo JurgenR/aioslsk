@@ -56,6 +56,7 @@ class Window:
 
         self.files = ttk.Treeview(self.root, columns=tuple(COLUMNS), show='headings')
         self.files.grid(row=1, column=0, columnspan=2, sticky='nsew')
+        self.files.bind('<Double-1>', self.on_double_click)
         for name, width in COLUMNS.items():
             self.files.heading(name, text=name.capitalize())
             self.files.column(name, width=width)
@@ -126,6 +127,11 @@ class Window:
         for file in result.files:
             values = (result.username, file.remote_path, f"{file.size / 1024**2:.1f} MB", '')
             self.rows[result.username, file.remote_path] = self.files.insert('', 'end', values=values)
+
+    def on_double_click(self, event: tk.Event) -> None:
+        # The names of the columns can be clicked too, they are not a row
+        if self.files.identify_row(event.y):
+            self.download()
 
     def download(self) -> None:
         selected = self.files.selection()
