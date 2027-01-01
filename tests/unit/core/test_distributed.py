@@ -8,7 +8,13 @@ from collections.abc import Awaitable
 import pytest
 
 from aioslsk._core import distributed as module
-from aioslsk._core.distributed import CANDIDATE_TIMEOUT, Distributed, ParentParameters, Position
+from aioslsk._core.distributed import (
+    CANDIDATE_TIMEOUT,
+    PARENT_SEARCH_TIMEOUT,
+    Distributed,
+    ParentParameters,
+    Position,
+)
 from aioslsk._core.search.responder import IncomingSearch, SearchSource
 from aioslsk._core.session import SessionInfo
 from aioslsk._model.distributed import DistributedSnapshot
@@ -149,8 +155,9 @@ class Harness:
     async def parent(self, name: str = 'parent', level: int = 1, root: str = 'root') -> Peer:
         await self.offer(name)
         peer = await self.connected(name)
-        await self.say(peer, LEVEL(level), ROOT(root))
+        await self.say(peer, LEVEL(level), ROOT(root), SEARCH)
         assert self.distributed.parent == name
+        self.log.clear()
         return peer
 
     async def child(self, name: str = 'child') -> Peer:
@@ -196,28 +203,59 @@ class TestParent:
 
         assert [call[0] for call in h.connector.calls] == ['a', 'b', 'c']
 
-    async def test_the_first_that_tells_its_place_is_the_parent(self, h: Harness):
+    @pytest.mark.parametrize(
+        'search', [SEARCH, m.DistributedServerSearchRequest.Request(3, 0x31, 'searcher', 7, 'some song')]
+    )
+    async def test_the_first_that_gives_a_search_is_the_parent(self, h: Harness, search: object):
         child = await h.child()
         await h.offer('alice', 'bob', 'carol')
         alice, bob = await h.connected('alice'), await h.connected('bob')
         h.told()
         child.take()
 
-        await h.say(alice, LEVEL(2))
-        assert h.distributed.parent is None
+        await h.say(alice, LEVEL(2), ROOT('root'))
         await h.say(bob, LEVEL(4), ROOT('root'))
+        assert h.distributed.parent is None
+        assert h.told() == child.take() == []
+        assert not alice.closed.done()
+
+        await h.say(bob, search)
 
         assert h.distributed.parent == 'bob'
         assert h.distributed.position == Position('root', 5)
         assert h.told() == place(5, 'root', False)
-        assert child.take() == [LEVEL(5), ROOT('root')]
+        assert child.take() == [LEVEL(5), ROOT('root'), SEARCH]
+        assert h.log == [IncomingSearch('searcher', 7, 'some song', SearchSource.DISTRIBUTED)]
         assert alice.closed.done()
         assert h.connector.peers['carol'].cancelled()
         assert not child.closed.done()
 
+    @pytest.mark.parametrize('known', [[], [LEVEL(1)], [ROOT('root')]])
+    async def test_a_search_before_the_place_is_known_waits_for_the_next(self, h: Harness, known: list[object]):
+        await h.offer('alice')
+        alice = await h.connected('alice')
+
+        await h.say(alice, *known, SEARCH, LEVEL(1), ROOT('root'))
+        assert h.distributed.parent is None
+        assert not alice.closed.done()
+
+        await h.say(alice, SEARCH)
+        assert h.distributed.parent == 'alice'
+
+    async def test_something_else_that_is_packed_does_not_make_a_parent(self, h: Harness):
+        await h.offer('alice')
+
+        await h.say(
+            await h.connected('alice'),
+            LEVEL(0),
+            m.DistributedServerSearchRequest.Request(4, 0x31, 'searcher', 7, 'some song'),
+        )
+
+        assert h.distributed.parent is None
+
     async def test_a_root_only_has_to_tell_its_level(self, h: Harness):
         await h.offer('alice')
-        await h.say(await h.connected('alice'), LEVEL(0))
+        await h.say(await h.connected('alice'), LEVEL(0), SEARCH)
 
         assert h.distributed.position == Position('alice', 1)
 
@@ -249,9 +287,13 @@ class TestParent:
         assert h.distributed.parent is None
         assert alice.closed.done()
 
-    async def test_a_user_that_does_not_tell_its_place_is_left(self, h: Harness, clock: ManualClock):
+    @pytest.mark.parametrize('said', [[], [LEVEL(1), ROOT('root')], [SEARCH]])
+    async def test_a_user_that_does_not_become_the_parent_is_left(
+        self, h: Harness, clock: ManualClock, said: list[object]
+    ):
         await h.offer('alice')
         alice = await h.connected('alice')
+        await h.say(alice, *said)
 
         await clock.advance(CANDIDATE_TIMEOUT)
         await let_the_loop_run()
@@ -259,12 +301,41 @@ class TestParent:
         assert alice.closed.result() is CloseReason.TIMEOUT
         assert len(h.distributed) == 0
 
-    async def test_the_parent_is_not_left_after_that_time(self, h: Harness, clock: ManualClock):
+    @pytest.mark.parametrize('source', ['parent', 'server'])
+    async def test_a_parent_that_gives_searches_stays(self, h: Harness, clock: ManualClock, source: str):
         parent = await h.parent()
 
-        await clock.advance(CANDIDATE_TIMEOUT)
+        for _ in range(3):
+            await clock.advance(PARENT_SEARCH_TIMEOUT - 1)
+            if source == 'parent':
+                await h.say(parent, SEARCH)
+
+            else:
+                await h.wire.receive(embedded(SEARCH))
 
         assert not parent.closed.done()
+
+        await clock.advance(PARENT_SEARCH_TIMEOUT - 1)
+        assert not parent.closed.done()
+        await clock.advance(1)
+        assert parent.closed.result() is CloseReason.TIMEOUT
+
+    async def test_a_parent_without_searches_is_left(self, h: Harness, clock: ManualClock):
+        """Whatever else it sends"""
+        parent = await h.parent()
+        child = await h.child()
+        h.told()
+        await clock.advance(PARENT_SEARCH_TIMEOUT - 1)
+        await h.say(parent, LEVEL(1))
+        await h.say(child, SEARCH)
+
+        await clock.advance(1)
+        await let_the_loop_run()
+
+        assert parent.closed.result() is CloseReason.TIMEOUT
+        assert h.distributed.parent is None
+        assert h.told() == place(0, ME, True)
+        assert not child.closed.done()
 
     async def test_a_user_that_cannot_be_reached_can_be_offered_again(self, h: Harness):
         await h.offer('alice')
@@ -332,11 +403,11 @@ class TestParent:
 
 
 class TestChildren:
-    async def test_a_child_of_a_root_gets_the_level(self, h: Harness):
+    async def test_a_child_of_a_root_gets_our_name(self, h: Harness):
         child = await h.child()
 
         assert h.distributed.children == ('child',)
-        assert child.sent == [LEVEL(0)]
+        assert child.sent == [LEVEL(0), ROOT(ME)]
 
     async def test_a_child_gets_our_place_below_the_parent(self, h: Harness):
         await h.parent(level=1)
@@ -379,18 +450,77 @@ class TestChildren:
         await h.wire.receive(embedded(SEARCH))
         assert both[0].sent == [SEARCH]
 
-    async def test_the_connections_of_a_child_are_limited(self, h: Harness):
-        await h.child()
-        await h.child()
+    async def test_a_child_with_two_connections_gets_everything_once(self, h: Harness):
+        """Version 1.7.6 can close both when it gets our new place on both"""
+        both = [await h.child(), await h.child()]
+        assert [peer.take() for peer in both] == [[LEVEL(0), ROOT(ME)]] * 2
 
-        assert (await h.child()).closed.done()
-        assert not (await h.child('other')).closed.done()
-        assert h.distributed.children == ('child', 'other')
+        await h.wire.receive(embedded(SEARCH))
+        assert [peer.take() for peer in both] == [[], [SEARCH]]
+
+        await h.parent()
+        assert [peer.take() for peer in both] == [[], [LEVEL(2), ROOT('root'), SEARCH]]
+
+    @pytest.mark.parametrize(('closed', 'expected'), [(0, []), (1, [LEVEL(2), ROOT('root')])])
+    async def test_a_child_that_closes_its_newest_connection_gets_our_place(
+        self, h: Harness, closed: int, expected: list[object]
+    ):
+        """It did not get the changes on the connection that is left"""
+        both = [await h.child(), await h.child()]
+        await h.parent()
+        left = both[1 - closed]
+        left.take()
+
+        await h.say(both[closed], None)
+
+        assert left.take() == expected
+        assert h.distributed.children == ('child',)
+
+    async def test_a_newer_connection_replaces_the_oldest(self, h: Harness):
+        """The child can have lost the others without us knowing"""
+        h.distributed.speed_changed(ME, 5 * 1024)
+        first, second = await h.child(), await h.child()
+
+        third = await h.child()
+
+        assert [peer.closed.done() for peer in (first, second, third)] == [True, False, False]
+        assert h.distributed.children == ('child',)
+        assert (await h.child('other')).closed.done()
+        third.take()
+        await h.wire.receive(embedded(SEARCH))
+        assert third.sent == [SEARCH]
+
+    async def test_a_new_connection_of_a_child_is_as_deep(self, h: Harness):
+        """The child tells its depth again when it changes, not when it connects"""
+        first = await h.child()
+        await h.say(first, DEPTH(3))
+        await h.child()
+        h.told()
+
+        await h.say(first, None)
+
+        assert h.told() == []
+
+    @pytest.mark.parametrize('used', [0, 1])
+    async def test_the_depth_of_a_child_is_that_of_all_its_connections(self, h: Harness, used: int):
+        first = await h.child()
+        await h.say(first, DEPTH(3))
+        both = [first, await h.child()]
+        h.told()
+
+        await h.say(both[used], DEPTH(1))
+        assert h.told() == [m.ChildDepth.Request(2)]
+
+        await h.say(both[1 - used], None)
+        assert h.told() == []
+
+        await h.say(both[used], None)
+        assert h.told() == [m.ChildDepth.Request(0)]
 
     async def test_who_is_above_us_or_can_be_is_not_a_child(self, h: Harness):
         await h.offer('trying', 'parent')
         assert (await h.child('trying')).closed.done()
-        await h.say(await h.connected('parent'), LEVEL(0))
+        await h.say(await h.connected('parent'), LEVEL(0), SEARCH)
 
         assert (await h.child('parent')).closed.done()
         assert (await h.child(ME)).closed.done()
@@ -882,7 +1012,7 @@ class TestSession:
         assert alice.closed.done()
         assert before.cancelled()
         assert h.distributed.parent is None
-        await h.say(await h.connected('bob'), LEVEL(0))
+        await h.say(await h.connected('bob'), LEVEL(0), SEARCH)
         assert h.distributed.parent == 'bob'
 
     async def test_the_values_of_the_server_are_kept(self, h: Harness):

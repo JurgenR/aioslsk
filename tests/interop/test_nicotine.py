@@ -273,6 +273,14 @@ async def start_upload(nicotine: Nicotine, client: StrictClient) -> Transfer:
     return uploads(client)[0]
 
 
+def knows_the_place_of(client: Client, username: str) -> bool:
+    """Whether the client can take the user as its parent, after a search"""
+    return any(
+        peer.username == username and peer.level is not None and peer.root is not None
+        for peer in client._run.distributed._peers.values()
+    )
+
+
 async def wait_for_branch(server: MockServer, username: str, level: int, root: str) -> None:
     def branch() -> tuple[int, str]:
         peer = server.distributed_tree[username]
@@ -965,13 +973,14 @@ class TestDistributed:
         await nicotine.wait_for_reply('distributed_search')
 
         await server.send_potential_parents(CLIENT, [USERNAME])
+        await wait_until(lambda: knows_the_place_of(client, USERNAME))
+        assert client.session.distributed.parent is None
 
+        await server.send_search_request(USERNAME, sender='searcher', query='second', ticket=2)
         await wait_until(lambda: client.session.distributed.parent == USERNAME)
         distributed = client.session.distributed
         assert (distributed.branch_level, distributed.branch_root) == (1, USERNAME)
         await wait_for_branch(server, CLIENT, 1, USERNAME)
-
-        await server.send_search_request(USERNAME, sender='searcher', query='second', ticket=2)
         await wait_until(lambda: [(search.username, search.query) for search in searches] == [('searcher', 'second')])
 
         await nicotine.stop()
@@ -1005,8 +1014,9 @@ class TestDistributed:
         await server.send_potential_parents(USERNAME, [CLIENT])
         await wait_for_branch(server, USERNAME, 1, CLIENT)
         await server.send_potential_parents(OTHER_CLIENT, [USERNAME])
-        await wait_for_branch(server, OTHER_CLIENT, 2, CLIENT)
+        await wait_until(lambda: knows_the_place_of(leaf, USERNAME))
         assert root.session.distributed.children == (USERNAME,)
 
         await server.send_search_request(CLIENT, sender='searcher', query='test', ticket=4)
+        await wait_for_branch(server, OTHER_CLIENT, 2, CLIENT)
         await wait_until(lambda: [(search.username, search.query) for search in searches] == [('searcher', 'test')])

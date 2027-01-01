@@ -58,7 +58,9 @@ both methods in parallel and use whichever connection succeeds first (race metho
 
    With the race method the target peer can still make the indirect connection after the direct
    connection succeeded. SoulSeekQt can send its replies over either connection, closing the second
-   peer connection (``P``) can cause a reply to be lost
+   peer connection (``P``) can cause a reply to be lost. It only keeps one distributed connection
+   (``D``) for each child: it closes the first connection and continues on the second one, starting
+   with the branch level and root
 
 
 Direct Connection
@@ -301,29 +303,41 @@ command the client will attempt to open up a connection to each of the IP addres
 find a suitable parent.
 
 After establishing a distributed connection with one of the potential parents the peer will send out
-a :ref:`DistributedBranchLevel` and optionally, if the branch level is non-zero,
-:ref:`DistributedBranchRoot` over the distributed connection. If the peer is selected to be the
-parent the other potential parents are disconnected and the following messages are then send to the
-server to let it know where we are in the hierarchy:
+a :ref:`DistributedBranchLevel` and :ref:`DistributedBranchRoot` over the distributed connection. Some
+clients do not send the :ref:`DistributedBranchRoot` if the branch level is zero, in which case the peer
+itself is the branch root.
+
+These values are only remembered. The first potential parent that sends a search request
+(:ref:`DistributedSearchRequest`) is selected to be the parent: a peer that does not receive search
+requests itself has nothing to pass on. The other potential parents are disconnected and the following
+messages are then send to the server to let it know where we are in the hierarchy:
 
 * :ref:`BranchLevel` : BranchLevel from the parent + 1
 * :ref:`BranchRoot` : The BranchRoot received from the parent as-is
 * :ref:`ToggleParentSearch` : Setting to false disables receiving :ref:`PotentialParents` messages
 * :ref:`AcceptChildren`: See :ref:`max-children` setting
 
-Once the parent is set it will start sending us search requests or if we are branch root the server
+Once the parent is set it will keep sending us search requests or if we are branch root the server
 will send us search requests.
 
 .. note::
-   The implementation currently differs from the original clients. The implementation will make the
-   first peer that sends a :ref:`DistributedBranchLevel` and :ref:`DistributedBranchRoot` (except
-   if level was 0, see above). Others clients decide the parent based on the first search request
-   received.
+   SoulSeekQt never connects to the same potential parent twice until it is restarted. The
+   implementation only skips the potential parents it is still connected or connecting to
+
+.. note::
+   SoulSeekQt checks every 30 seconds when it last received a search request and disconnects the
+   parent if this is more than 60 seconds ago. Branch values do not count
+
+.. note::
+   SoulSeekQt 2018.11.16 does not send the :ref:`DistributedBranchRoot` if its branch level is zero,
+   SoulSeekQt 2026.4.30 does. Neither derives the branch root from the branch level: when the parent
+   does not send it they report an empty branch root to the server
 
 
 List of open questions:
 
-* If the parent is disconnected, are the children disconnected as well? If no, are the new branch root/level values re-advertised?
+* If the parent is disconnected, are the new branch root/level values re-advertised to the children? SoulSeekQt keeps its
+  children and only sends them new values after it has found a new parent, the implementation sends them right away
 
 
 Obtaining children
