@@ -704,9 +704,7 @@ class Distributed:
             logger.debug("distributed message not forwarded : too large (%d bytes)", len(frame))
             return
 
-        # The newest connection of each child, or it gets the search twice
-        for peer in {peer.username: peer for peer in self._children.values()}.values():
-            self._send(peer, frame)
+        self._send_to_children(frame)
 
     def _answer(
         self,
@@ -718,8 +716,15 @@ class Distributed:
 
     # The connections
 
-    def _send_to_children(self, *messages: MessageDataclass) -> None:
-        for peer in list(self._children.values()):
+    def _newest_connections(self) -> dict[str, _Peer]:
+        """The newest connection of each child, by username"""
+        return {peer.username: peer for peer in self._children.values()}
+
+    def _send_to_children(self, *messages: MessageDataclass | bytes) -> None:
+        """Only over the newest connection of each child. It would get a search
+        twice, and version 1.7.6 can close both when it gets our place on both
+        """
+        for peer in self._newest_connections().values():
             self._send(peer, *messages)
 
     def _send(self, peer: _Peer, *messages: MessageDataclass | bytes) -> None:
@@ -770,8 +775,19 @@ class Distributed:
         peer.connection.abort(reason)
         if role is _Role.CHILD:
             depth = self._depth()
+            was_newest = self._newest_connections().get(peer.username) is peer
             self._children.pop(peer.connection, None)
             children = self.children
+            other = self._newest_connections().get(peer.username)
+            position = self._told_children
+            if was_newest and other is not None and position is not None:
+                # Our place can have changed since it was told there
+                self._send(
+                    other,
+                    m.DistributedBranchLevel.Request(position.level),
+                    m.DistributedBranchRoot.Request(position.root),
+                )
+
             if peer.username not in children:
                 logger.info(
                     "distributed child disconnected : %s (%d/%d)",

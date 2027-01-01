@@ -450,8 +450,8 @@ class TestChildren:
         await h.wire.receive(embedded(SEARCH))
         assert both[0].sent == [SEARCH]
 
-    async def test_a_child_with_two_connections_gets_a_search_once(self, h: Harness):
-        """But our place on both, it can use either"""
+    async def test_a_child_with_two_connections_gets_everything_once(self, h: Harness):
+        """Version 1.7.6 can close both when it gets our new place on both"""
         both = [await h.child(), await h.child()]
         assert [peer.take() for peer in both] == [[LEVEL(0), ROOT(ME)]] * 2
 
@@ -459,7 +459,22 @@ class TestChildren:
         assert [peer.take() for peer in both] == [[], [SEARCH]]
 
         await h.parent()
-        assert [peer.take() for peer in both] == [[LEVEL(2), ROOT('root')], [LEVEL(2), ROOT('root'), SEARCH]]
+        assert [peer.take() for peer in both] == [[], [LEVEL(2), ROOT('root'), SEARCH]]
+
+    @pytest.mark.parametrize(('closed', 'expected'), [(0, []), (1, [LEVEL(2), ROOT('root')])])
+    async def test_a_child_that_closes_its_newest_connection_gets_our_place(
+        self, h: Harness, closed: int, expected: list[object]
+    ):
+        """It did not get the changes on the connection that is left"""
+        both = [await h.child(), await h.child()]
+        await h.parent()
+        left = both[1 - closed]
+        left.take()
+
+        await h.say(both[closed], None)
+
+        assert left.take() == expected
+        assert h.distributed.children == ('child',)
 
     async def test_a_newer_connection_replaces_the_oldest(self, h: Harness):
         """The child can have lost the others without us knowing"""
