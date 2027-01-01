@@ -18,80 +18,37 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
 
-from aioslsk import Client, Config, Credentials, SearchResult, TransferSnapshot, TransferState
+from aioslsk import Client, Config, Credentials, SearchResult, TransferId, TransferSnapshot, TransferState
 from aioslsk.config import DownloadConfig, TransferConfig
 from aioslsk.errors import AioSlskError
 from aioslsk.events import TransfersProgressed, TransferStateChanged
 
-COLUMNS = {'user': 120, 'file': 480, 'size': 80, 'download': 100}
-"""The width of every column"""
+SEARCH_COLUMNS = {'user': 120, 'file': 560, 'size': 80}
+DOWNLOAD_COLUMNS = {'user': 120, 'file': 560, 'state': 80}
+"""The names of the columns with their width"""
 SEARCH_TIME = 30
 """Seconds to wait for answers"""
 UPDATE_INTERVAL = 0.02
 """Seconds between two updates of the window"""
 
 
-class Window:
-    """A search box with the files that were found below it"""
+def create_table(parent: tk.Misc, columns: dict[str, int]) -> ttk.Treeview:
+    table = ttk.Treeview(parent, columns=tuple(columns), show='headings')
+    for name, width in columns.items():
+        table.heading(name, text=name.capitalize())
+        table.column(name, width=width)
 
-    def __init__(self, client: Client) -> None:
-        self.client = client
-        self.is_open = True
+    return table
+
+
+class Background:
+    """Does what takes time, because a button cannot wait for it"""
+
+    def __init__(self, status: ttk.Label) -> None:
+        self.status = status
         self.tasks: set[asyncio.Task[None]] = set()
-        self.search_task: asyncio.Task[None] | None = None
-        self.rows: dict[tuple[str, str], str] = {}
-        """The row of a file, by its user and path"""
-
-        self.root = tk.Tk()
-        self.root.title("aioslsk")
-        self.root.protocol('WM_DELETE_WINDOW', self.close)
-        self.root.columnconfigure(0, weight=1)
-        self.root.rowconfigure(1, weight=1)
-
-        self.query = ttk.Entry(self.root)
-        self.query.grid(row=0, column=0, sticky='ew')
-        self.query.bind('<Return>', lambda event: self.search())
-        self.search_button = ttk.Button(self.root, text="Search", command=self.search)
-        self.search_button.grid(row=0, column=1)
-
-        self.files = ttk.Treeview(self.root, columns=tuple(COLUMNS), show='headings')
-        self.files.grid(row=1, column=0, columnspan=2, sticky='nsew')
-        self.files.bind('<Double-1>', self.on_double_click)
-        for name, width in COLUMNS.items():
-            self.files.heading(name, text=name.capitalize())
-            self.files.column(name, width=width)
-
-        self.status = ttk.Label(self.root, text=f"Logged in as {client.session.username}")
-        self.status.grid(row=2, column=0, sticky='w')
-        self.download_button = ttk.Button(self.root, text="Download", command=self.download)
-        self.download_button.grid(row=2, column=1)
-
-    async def run(self) -> None:
-        """Keep the window working until it is closed
-
-        Asyncio and tkinter both want to run the program. Here asyncio does,
-        and it gives tkinter a turn many times per second
-        """
-        try:
-            while self.is_open:
-                self.root.update()
-                await asyncio.sleep(UPDATE_INTERVAL)
-
-        finally:
-            for task in self.tasks:
-                task.cancel()
-
-            # A cancelled task refers to the window. Without this the garbage
-            # collector has to free the window, maybe in another thread, and
-            # tkinter cannot handle that
-            self.search_task = None
-            self.root.destroy()
-
-    def close(self) -> None:
-        self.is_open = False
 
     def start(self, work: Coroutine[None, None, None]) -> asyncio.Task[None]:
-        """Do something that takes time, a button cannot wait for it"""
         task = asyncio.create_task(self.show_error(work))
         # Asyncio does not keep a task alive by itself
         self.tasks.add(task)
@@ -105,45 +62,32 @@ class Window:
         except (AioSlskError, ValueError) as exc:
             self.status['text'] = str(exc)
 
-    # What the buttons do
+    def stop(self) -> None:
+        for task in self.tasks:
+            task.cancel()
 
-    def search(self) -> None:
-        if self.search_task is not None:
-            self.search_task.cancel()
 
-        self.files.delete(*self.files.get_children())
-        self.rows.clear()
-        self.search_task = self.start(self.show_results(self.query.get()))
+class DownloadSection:
+    """The files that are downloaded, with how far they are"""
 
-    async def show_results(self, query: str) -> None:
-        async with await self.client.search.start(query, timeout=SEARCH_TIME) as search:
-            self.status['text'] = "Searching"
-            async for result in search:
-                self.add(result)
+    def __init__(self, parent: tk.Misc, client: Client, background: Background) -> None:
+        self.frame = ttk.LabelFrame(parent, text="Downloads")
+        self.client = client
+        self.background = background
+        self.rows: dict[TransferId, str] = {}
+        """The row of every download"""
 
-        self.status['text'] = f"{len(self.rows)} files found"
+        self.frame.columnconfigure(0, weight=1)
+        self.frame.rowconfigure(0, weight=1)
+        self.files = create_table(self.frame, DOWNLOAD_COLUMNS)
+        self.files.grid(row=0, column=0, sticky='nsew')
 
-    def add(self, result: SearchResult) -> None:
-        for file in result.files:
-            values = (result.username, file.remote_path, f"{file.size / 1024**2:.1f} MB", '')
-            self.rows[result.username, file.remote_path] = self.files.insert('', 'end', values=values)
-
-    def on_double_click(self, event: tk.Event) -> None:
-        # The names of the columns can be clicked too, they are not a row
-        if self.files.identify_row(event.y):
-            self.download()
-
-    def download(self) -> None:
-        selected = self.files.selection()
-        for (username, remote_path), row in self.rows.items():
-            if row in selected:
-                self.start(self.queue(username, remote_path))
+    def download(self, username: str, remote_path: str) -> None:
+        self.background.start(self.queue(username, remote_path))
 
     async def queue(self, username: str, remote_path: str) -> None:
         transfer = await self.client.transfers.download(username, remote_path)
         self.show(transfer.snapshot())
-
-    # What the client tells
 
     def on_state(self, event: TransferStateChanged) -> None:
         self.show(event.snapshot)
@@ -153,13 +97,118 @@ class Window:
             self.show(snapshot)
 
     def show(self, snapshot: TransferSnapshot) -> None:
+        if snapshot.id not in self.rows:
+            values = (snapshot.username, snapshot.remote_path, '')
+            self.rows[snapshot.id] = self.files.insert('', 'end', values=values)
+
         text = str(snapshot.state)
         if snapshot.state is TransferState.TRANSFERRING and snapshot.size is not None and snapshot.size > 0:
             text = f"{snapshot.bytes_transferred / snapshot.size:.0%}"
 
-        row = self.rows.get((snapshot.username, snapshot.remote_path))
-        if row is not None:
-            self.files.set(row, 'download', text)
+        self.files.set(self.rows[snapshot.id], 'state', text)
+
+
+class SearchSection:
+    """A search box with the files that were found below it"""
+
+    def __init__(self, parent: tk.Misc, client: Client, background: Background, downloads: DownloadSection) -> None:
+        self.frame = ttk.LabelFrame(parent, text="Search")
+        self.client = client
+        self.background = background
+        self.downloads = downloads
+        self.task: asyncio.Task[None] | None = None
+        self.found: dict[str, tuple[str, str]] = {}
+        """The user and path of the file in every row"""
+
+        self.frame.columnconfigure(0, weight=1)
+        self.frame.rowconfigure(1, weight=1)
+        self.query = ttk.Entry(self.frame)
+        self.query.grid(row=0, column=0, sticky='ew')
+        self.query.bind('<Return>', lambda event: self.search())
+        self.search_button = ttk.Button(self.frame, text="Search", command=self.search)
+        self.search_button.grid(row=0, column=1)
+        self.files = create_table(self.frame, SEARCH_COLUMNS)
+        self.files.grid(row=1, column=0, columnspan=2, sticky='nsew')
+        self.files.bind('<Double-1>', self.on_double_click)
+        self.download_button = ttk.Button(self.frame, text="Download", command=self.download)
+        self.download_button.grid(row=2, column=1)
+
+    def search(self) -> None:
+        self.stop()
+        self.files.delete(*self.files.get_children())
+        self.found.clear()
+        self.task = self.background.start(self.show_results(self.query.get()))
+
+    def stop(self) -> None:
+        if self.task is not None:
+            self.task.cancel()
+
+        # A cancelled task refers to this section. Without this the garbage
+        # collector has to free the window, maybe in another thread, and
+        # tkinter cannot handle that
+        self.task = None
+
+    async def show_results(self, query: str) -> None:
+        async with await self.client.search.start(query, timeout=SEARCH_TIME) as search:
+            self.background.status['text'] = "Searching"
+            async for result in search:
+                self.add(result)
+
+        self.background.status['text'] = f"{len(self.found)} files found"
+
+    def add(self, result: SearchResult) -> None:
+        for file in result.files:
+            values = (result.username, file.remote_path, f"{file.size / 1024**2:.1f} MB")
+            row = self.files.insert('', 'end', values=values)
+            self.found[row] = (result.username, file.remote_path)
+
+    def on_double_click(self, event: tk.Event) -> None:
+        # The names of the columns can be clicked too, they are not a row
+        if self.files.identify_row(event.y):
+            self.download()
+
+    def download(self) -> None:
+        for row in self.files.selection():
+            self.downloads.download(*self.found[row])
+
+
+class Window:
+    """The sections below each other, with a line that tells what happens"""
+
+    def __init__(self, client: Client) -> None:
+        self.is_open = True
+        self.root = tk.Tk()
+        self.root.title("aioslsk")
+        self.root.protocol('WM_DELETE_WINDOW', self.close)
+        self.root.columnconfigure(0, weight=1)
+        self.root.rowconfigure((0, 1), weight=1)
+
+        self.status = ttk.Label(self.root, text=f"Logged in as {client.session.username}")
+        self.background = Background(self.status)
+        self.downloads = DownloadSection(self.root, client, self.background)
+        self.search = SearchSection(self.root, client, self.background, self.downloads)
+        self.search.frame.grid(row=0, column=0, sticky='nsew')
+        self.downloads.frame.grid(row=1, column=0, sticky='nsew')
+        self.status.grid(row=2, column=0, sticky='w')
+
+    async def run(self) -> None:
+        """Keep the window working until it is closed
+
+        Asyncio and tkinter both want to run the program. Here asyncio does,
+        and it gives tkinter a turn many times per second
+        """
+        try:
+            while self.is_open:
+                self.root.update()
+                await asyncio.sleep(UPDATE_INTERVAL)
+
+        finally:
+            self.search.stop()
+            self.background.stop()
+            self.root.destroy()
+
+    def close(self) -> None:
+        self.is_open = False
 
 
 async def main(directory: Path) -> None:
@@ -170,8 +219,8 @@ async def main(directory: Path) -> None:
     async with Client(config) as client:
         window = Window(client)
         with (
-            client.events.on(TransferStateChanged, window.on_state),
-            client.events.on(TransfersProgressed, window.on_progress),
+            client.events.on(TransferStateChanged, window.downloads.on_state),
+            client.events.on(TransfersProgressed, window.downloads.on_progress),
         ):
             await window.run()
 

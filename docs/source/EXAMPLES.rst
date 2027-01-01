@@ -88,8 +88,8 @@ Shares a directory, and shows which searches find something and which files are 
 A window
 ========
 
-Shows the files that were found in a window. Double click a file to download it, or select several and
-use the button. It uses ``tkinter``, which comes with Python. Some Linux systems have it in a package of
+A window with a section to search in and a section with the downloads. Double click a file to download
+it, or select several and use the button. It uses ``tkinter``, which comes with Python. Some Linux systems have it in a package of
 its own, such as ``python3-tk``:
 
 .. code-block:: shell

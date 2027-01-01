@@ -177,21 +177,26 @@ async def opened_window(world: World) -> AsyncIterator[Any]:
             windows.pop().close()
 
 
+def download_states(window: Any) -> list[str]:
+    files = window.downloads.files
+    return [files.set(row, 'state') for row in files.get_children()]
+
+
 @needs_screen
 async def test_gui_searches_and_downloads(world: World):
     await world.start_friend()
 
     async with opened_window(world) as window:
-        window.query.insert(0, 'artist track')
-        window.search_button.invoke()
-        await eventually(lambda: bool(window.files.get_children()))
-        (row,) = window.files.get_children()
-        assert window.files.set(row, 'user') == 'my_friend'
-        assert window.files.set(row, 'file') == REMOTE_PATH
+        window.search.query.insert(0, 'artist track')
+        window.search.search_button.invoke()
+        await eventually(lambda: bool(window.search.files.get_children()))
+        (row,) = window.search.files.get_children()
+        assert window.search.files.set(row, 'user') == 'my_friend'
+        assert window.search.files.set(row, 'file') == REMOTE_PATH
 
-        window.files.selection_set(row)
-        window.download_button.invoke()
-        await eventually(lambda: window.files.set(row, 'download') == 'complete')
+        window.search.files.selection_set(row)
+        window.search.download_button.invoke()
+        await eventually(lambda: download_states(window) == ['complete'])
 
         await world.clock.advance(31)
         await eventually(lambda: window.status['text'] == '1 files found')
@@ -204,25 +209,25 @@ async def test_gui_downloads_with_a_double_click(world: World):
     await world.start_friend()
 
     async with opened_window(world) as window:
-        window.query.insert(0, 'artist track')
-        window.search_button.invoke()
-        await eventually(lambda: bool(window.files.get_children()))
-        (row,) = window.files.get_children()
-        await eventually(lambda: bool(window.files.bbox(row)))
-        x, y, _, height = window.files.bbox(row)
+        window.search.query.insert(0, 'artist track')
+        window.search.search_button.invoke()
+        await eventually(lambda: bool(window.search.files.get_children()))
+        (row,) = window.search.files.get_children()
+        await eventually(lambda: bool(window.search.files.bbox(row)))
+        x, y, _, height = window.search.files.bbox(row)
 
         def double_click(y: int) -> None:
             for _ in range(2):
-                window.files.event_generate('<ButtonPress-1>', x=x + 5, y=y)
-                window.files.event_generate('<ButtonRelease-1>', x=x + 5, y=y)
+                window.search.files.event_generate('<ButtonPress-1>', x=x + 5, y=y)
+                window.search.files.event_generate('<ButtonRelease-1>', x=x + 5, y=y)
 
-        window.files.selection_set(row)
+        window.search.files.selection_set(row)
         double_click(y - height // 2)
-        assert not window.client.transfers.list()
+        assert not window.search.client.transfers.list()
 
-        window.files.selection_set(())
+        window.search.files.selection_set(())
         double_click(y + height // 2)
-        await eventually(lambda: window.files.set(row, 'download') == 'complete')
+        await eventually(lambda: download_states(window) == ['complete'])
 
 
 @needs_screen
@@ -230,22 +235,26 @@ async def test_gui_starts_over_with_another_search(world: World):
     await world.start_friend()
 
     async with opened_window(world) as window:
-        window.query.insert(0, 'artist track')
-        window.search_button.invoke()
-        await eventually(lambda: bool(window.files.get_children()))
+        window.search.query.insert(0, 'artist track')
+        window.search.search_button.invoke()
+        await eventually(lambda: bool(window.search.files.get_children()))
+        window.search.files.selection_set(window.search.files.get_children())
+        window.search.download_button.invoke()
+        await eventually(lambda: download_states(window) == ['complete'])
 
-        window.query.delete(0, 'end')
-        window.query.insert(0, 'something else')
-        window.search_button.invoke()
-        assert not window.files.get_children()
-        await eventually(lambda: [search.query for search in window.client.search.active] == ['something else'])
+        window.search.query.delete(0, 'end')
+        window.search.query.insert(0, 'something else')
+        window.search.search_button.invoke()
+        assert not window.search.files.get_children()
+        assert download_states(window) == ['complete']
+        await eventually(lambda: [search.query for search in window.search.client.search.active] == ['something else'])
 
 
 @needs_screen
 async def test_gui_shows_what_went_wrong(world: World):
     async with opened_window(world) as window:
-        window.search_button.invoke()
-        await eventually(lambda: not window.tasks)
+        window.search.search_button.invoke()
+        await eventually(lambda: not window.background.tasks)
 
         assert not window.status['text'].startswith(('Logged in', 'Searching'))
 
