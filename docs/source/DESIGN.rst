@@ -88,7 +88,7 @@ Parent
 
 If :ref:`ToggleParentSearch` was enabled on the server the server will periodically send a list of :ref:`PotentialParents`. After getting a list of :ref:`PotentialParents` an attempt should be made to make a distributed connection to all peers in the list. Peers in the list to which we are already connected or connecting are skipped, and the list is ignored if we have a parent. If the connection is successful those peers will send the branch root and branch level (the branch root can be missing if the branch level is 0). These values are stored until one of the peers sends a search request, the first one to do so is selected as the parent if both values are known.
 
-Setting the parent consists of cancelling all pending distributed connections and disconnecting all other distributed connections except the current children and other connections from the parent.
+Setting the parent consists of cancelling all pending distributed connections and disconnecting all other distributed connections except the current children and newer connections from the parent, the parent could be about to continue on those.
 
 Example if we connected to a peer:
 
@@ -118,7 +118,9 @@ Children
 
 When a distributed connection is made and the parent is set the new child will need to receive our branch values. When a distributed connection is initialized and a parent is set the code will look at the cache of potential parents to see if the user can be found there and will not add it as child.
 
-If a user that is already our child makes another connection then that connection replaces the previous one, even if we have reached the maximum amount of children. The branch values are sent on the new connection before the previous connection is disconnected.
+If a user that is already our child makes another connection then both connections are kept, even if we have reached the maximum amount of children. This happens when both the direct and indirect connection of the child succeed. The child closes the connection it does not use, which one this is depends on the client: SoulSeekQt closes the first connection, Nicotine+ 3.3 rejects the second connection as long as it still has the first. If we would close the first connection ourselves then a Nicotine+ child can end up without any connection.
+
+Until one of the connections is closed the user counts as one child. Search requests and new branch values are only sent over the newest connection. If the newest connection is closed the child continues on the older one and the current branch values are sent over it. When a third connection is made the oldest connection is disconnected.
 
 When a child is disconnected the child is simply removed from the list of children and the client will no longer pass search requests or distributed level/root updates
 

@@ -1,7 +1,14 @@
 from aioslsk.client import SoulSeekClient
 from aioslsk.events import MessageReceivedEvent
 from aioslsk.network.network import PeerConnectMode
-from aioslsk.protocol.messages import DistributedSearchRequest, EmbeddedDistributedMessage
+from aioslsk.protocol.messages import (
+    DistributedBranchLevel,
+    DistributedBranchRoot,
+    DistributedMessage,
+    DistributedSearchRequest,
+    EmbeddedDistributedMessage,
+    PeerInit,
+)
 from .mock.server import MockServer
 from .fixtures import mock_server, clients
 from .utils import (
@@ -36,6 +43,14 @@ async def set_upload_speed_for_clients(
     necessary in order for the clients to accept children
     """
     await asyncio.gather(*[set_upload_speed_for_client(mock_server, client, value=value) for client in clients])
+
+
+async def read_distributed_message(reader: asyncio.StreamReader):
+    async with asyncio.timeout(3):
+        header = await reader.readexactly(4)
+        body = await reader.readexactly(int.from_bytes(header, 'little'))
+
+    return DistributedMessage.deserialize_request(header + body)
 
 
 class TestE2EDistributed:
@@ -281,6 +296,60 @@ class TestE2EDistributed:
         assert [child.username for child in client1.distributed_network.children] == [client2_user]
         assert len(client1.network.get_active_peer_connections(client2_user, 'D')) == 1
         assert len(client2.searches.received_searches) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("clients", [1], indirect=True)
+    async def test_child_rejects_second_connection(
+        self,
+        mock_server: MockServer,
+        clients: list[SoulSeekClient],
+    ):
+        """The child connects twice and handles the branch level on the second
+        connection before it looks at the first one again. It still has a parent
+        at that point so it closes the second connection, like Nicotine+ 3.3
+
+        The first connection should still be open, otherwise the child has lost
+        its parent
+        """
+        await set_upload_speed_for_clients(mock_server, clients)
+        await wait_until_clients_initialized(mock_server, amount=len(clients))
+
+        client = clients[0]
+        username = client.settings.credentials.username
+        port = client.settings.network.listening.port
+        writers: list[asyncio.StreamWriter] = []
+
+        async def connect_as_child() -> asyncio.StreamReader:
+            reader, writer = await asyncio.open_connection('127.0.0.1', port)
+            writers.append(writer)
+            writer.write(PeerInit.Request('child', 'D', 0).serialize())
+            assert await read_distributed_message(reader) == DistributedBranchLevel.Request(0)
+            assert await read_distributed_message(reader) == DistributedBranchRoot.Request(username)
+            return reader
+
+        try:
+            first_reader = await connect_as_child()
+            await connect_as_child()
+            assert len(client.distributed_network.children) == 1
+
+            writers[1].close()
+            async with asyncio.timeout(3):
+                while len(client.distributed_network.distributed_peers) > 1:
+                    await asyncio.sleep(0.01)
+
+            assert [child.username for child in client.distributed_network.children] == ['child']
+            await mock_server.send_search_request(username=username, sender='user004', query='bogus', ticket=1)
+
+            # Raises an exception if the connection was closed
+            assert await read_distributed_message(first_reader) == DistributedBranchLevel.Request(0)
+            assert await read_distributed_message(first_reader) == DistributedBranchRoot.Request(username)
+            search = await read_distributed_message(first_reader)
+            assert isinstance(search, DistributedSearchRequest.Request)
+            assert search.query == 'bogus'
+
+        finally:
+            for writer in writers:
+                writer.close()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("clients", [3], indirect=True)
