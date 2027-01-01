@@ -88,9 +88,10 @@ Shares a directory, and shows which searches find something and which files are 
 A window
 ========
 
-A window with a section to search in and a section with the downloads. Double click a file to download
-it, or select several and use the button. It uses ``tkinter``, which comes with Python. Some Linux systems have it in a package of
-its own, such as ``python3-tk``:
+A window with a section to search in and a section with the status, progress, size and speed of the
+downloads. Double click a file to download it, or select several and use the button. It uses
+``tkinter``, which comes with Python. Some Linux systems have it in a package of its own, such as
+``python3-tk``:
 
 .. code-block:: shell
 

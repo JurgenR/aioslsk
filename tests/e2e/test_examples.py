@@ -179,7 +179,7 @@ async def opened_window(world: World) -> AsyncIterator[Any]:
 
 def download_states(window: Any) -> list[str]:
     files = window.downloads.files
-    return [files.set(row, 'state') for row in files.get_children()]
+    return [files.set(row, 'status') for row in files.get_children()]
 
 
 @needs_screen
@@ -197,6 +197,9 @@ async def test_gui_searches_and_downloads(world: World):
         window.search.files.selection_set(row)
         window.search.download_button.invoke()
         await eventually(lambda: download_states(window) == ['complete'])
+        (row,) = window.downloads.files.get_children()
+        values = window.downloads.files.set(row)
+        assert (values['progress'], values['size'], values['speed']) == ('100%', '0.1 MB', '')
 
         await world.clock.advance(31)
         await eventually(lambda: window.status['text'] == '1 files found')

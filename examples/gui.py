@@ -24,7 +24,7 @@ from aioslsk.errors import AioSlskError
 from aioslsk.events import TransfersProgressed, TransferStateChanged
 
 SEARCH_COLUMNS = {'user': 120, 'file': 560, 'size': 80}
-DOWNLOAD_COLUMNS = {'user': 120, 'file': 560, 'state': 80}
+DOWNLOAD_COLUMNS = {'user': 120, 'file': 320, 'status': 100, 'progress': 70, 'size': 80, 'speed': 90}
 """The names of the columns with their width"""
 SEARCH_TIME = 30
 """Seconds to wait for answers"""
@@ -39,6 +39,10 @@ def create_table(parent: tk.Misc, columns: dict[str, int]) -> ttk.Treeview:
         table.column(name, width=width)
 
     return table
+
+
+def format_size(size: float) -> str:
+    return f"{size / 1024**2:.1f} MB"
 
 
 class Background:
@@ -98,14 +102,20 @@ class DownloadSection:
 
     def show(self, snapshot: TransferSnapshot) -> None:
         if snapshot.id not in self.rows:
-            values = (snapshot.username, snapshot.remote_path, '')
-            self.rows[snapshot.id] = self.files.insert('', 'end', values=values)
+            self.rows[snapshot.id] = self.files.insert('', 'end')
 
-        text = str(snapshot.state)
-        if snapshot.state is TransferState.TRANSFERRING and snapshot.size is not None and snapshot.size > 0:
-            text = f"{snapshot.bytes_transferred / snapshot.size:.0%}"
+        progress = size = speed = ''
+        # The size is not known until the other user tells it
+        if snapshot.size is not None:
+            size = format_size(snapshot.size)
+            if snapshot.size > 0:
+                progress = f"{snapshot.bytes_transferred / snapshot.size:.0%}"
 
-        self.files.set(self.rows[snapshot.id], 'state', text)
+        if snapshot.state is TransferState.TRANSFERRING:
+            speed = f"{format_size(snapshot.speed)}/s"
+
+        values = (snapshot.username, snapshot.remote_path, snapshot.state.value, progress, size, speed)
+        self.files.item(self.rows[snapshot.id], values=values)
 
 
 class SearchSection:
@@ -158,7 +168,7 @@ class SearchSection:
 
     def add(self, result: SearchResult) -> None:
         for file in result.files:
-            values = (result.username, file.remote_path, f"{file.size / 1024**2:.1f} MB")
+            values = (result.username, file.remote_path, format_size(file.size))
             row = self.files.insert('', 'end', values=values)
             self.found[row] = (result.username, file.remote_path)
 
