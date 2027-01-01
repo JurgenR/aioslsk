@@ -83,3 +83,23 @@ Shares a directory, and shows which searches find something and which files are 
 
 .. literalinclude:: ../../examples/share_directory.py
    :language: python
+
+
+A window
+========
+
+Shows the files that were found in a window, where you can select the ones to download. It uses
+``tkinter``, which comes with Python. Some Linux systems have it in a package of its own, such as
+``python3-tk``:
+
+.. code-block:: shell
+
+   python examples/gui.py --directory ~/Downloads
+
+A toolkit for windows and asyncio both want to run the program. Here asyncio runs it and updates the
+window many times per second, so events can change the window directly and no threads are needed. On
+Windows the client stops for as long as the window is being moved or resized. A larger application can
+run the client in a thread of its own, or use a toolkit that works with asyncio
+
+.. literalinclude:: ../../examples/gui.py
+   :language: python

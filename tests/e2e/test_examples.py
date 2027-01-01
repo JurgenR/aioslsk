@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 import sys
+import tkinter
 from typing import Any
 
 import pytest
@@ -29,6 +30,25 @@ def load(world: World, name: str) -> dict[str, Any]:
     names = {'__name__': 'example', 'print': lambda *values: world.printed.append(values)}
     exec(compile(path.read_text(encoding='utf-8'), path, 'exec'), names)
     return names
+
+
+def has_screen() -> bool:
+    """A window can be opened here
+
+    The first window of a process connects to the screen, and tkinter keeps that
+    connection for the windows that follow. So this is called before the tests,
+    which would otherwise see a file that is left open
+    """
+    try:
+        tkinter.Tk().destroy()
+
+    except tkinter.TclError:
+        return False
+
+    return True
+
+
+needs_screen = pytest.mark.skipif(not has_screen(), reason="there is no screen to open a window on")
 
 
 @asynccontextmanager
@@ -123,6 +143,78 @@ async def test_share_directory(world: World):
         await eventually(lambda: 'complete : music\\mine.mp3 to my_friend' in world.words)
 
     assert "my_friend found 1 files with 'mine'" in world.words
+
+
+@asynccontextmanager
+async def opened_window(world: World) -> AsyncIterator[Any]:
+    """The window of ``gui.py``, which has to end by itself when it is closed"""
+    names = load(world, 'gui.py')
+    windows: list[Any] = []
+
+    class KeptWindow(names['Window']):
+        def __init__(self, *args: object) -> None:
+            super().__init__(*args)
+            windows.append(self)
+
+    names['Window'] = KeptWindow
+    async with asyncio.timeout(DEADLINE), asyncio.TaskGroup() as group:
+        group.create_task(names['main'](world.root / 'downloads'))
+        await eventually(lambda: bool(windows))
+        try:
+            yield windows[0]
+
+        finally:
+            # The class refers to the list. With the window in it the garbage
+            # collector has to free the window, which can happen in another
+            # thread and then tkinter ends the process
+            windows.pop().close()
+
+
+@needs_screen
+async def test_gui_searches_and_downloads(world: World):
+    await world.start_friend()
+
+    async with opened_window(world) as window:
+        window.query.insert(0, 'artist track')
+        window.search_button.invoke()
+        await eventually(lambda: bool(window.files.get_children()))
+        (row,) = window.files.get_children()
+        assert window.files.set(row, 'user') == 'my_friend'
+        assert window.files.set(row, 'file') == REMOTE_PATH
+
+        window.files.selection_set(row)
+        window.download_button.invoke()
+        await eventually(lambda: window.files.set(row, 'download') == 'complete')
+
+        await world.clock.advance(31)
+        await eventually(lambda: window.status['text'] == '1 files found')
+
+    assert (world.root / 'downloads' / '01 - Track.flac').read_bytes() == TRACK
+
+
+@needs_screen
+async def test_gui_starts_over_with_another_search(world: World):
+    await world.start_friend()
+
+    async with opened_window(world) as window:
+        window.query.insert(0, 'artist track')
+        window.search_button.invoke()
+        await eventually(lambda: bool(window.files.get_children()))
+
+        window.query.delete(0, 'end')
+        window.query.insert(0, 'something else')
+        window.search_button.invoke()
+        assert not window.files.get_children()
+        await eventually(lambda: [search.query for search in window.client.search.active] == ['something else'])
+
+
+@needs_screen
+async def test_gui_shows_what_went_wrong(world: World):
+    async with opened_window(world) as window:
+        window.search_button.invoke()
+        await eventually(lambda: not window.tasks)
+
+        assert not window.status['text'].startswith(('Logged in', 'Searching'))
 
 
 @pytest.mark.parametrize('path', sorted(EXAMPLES.glob('*.py')), ids=lambda path: path.name)
