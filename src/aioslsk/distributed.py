@@ -106,6 +106,11 @@ class DistributedNetwork(BaseManager):
         parent
         """
         self.children: list[DistributedPeer] = []
+        """Distributed children. A child with two connections is only listed once,
+        with its newest connection
+        """
+        self._older_child_connections: dict[str, DistributedPeer] = {}
+        """Older connection of the children that have two connections, by username"""
         self.potential_parents: deque[str] = deque(maxlen=POTENTIAL_PARENTS_CACHE_SIZE)
         self.distributed_peers: list[DistributedPeer] = []
 
@@ -221,12 +226,15 @@ class DistributedNetwork(BaseManager):
         await asyncio.gather(*self._cancel_potential_parent_tasks(), return_exceptions=True)
 
         # Disconnect all distributed connections except for the children and the
-        # new parent. Other connections from the parent are kept as well, the
-        # parent could be about to replace its connection
+        # new parent. Newer connections from the parent are kept as well, the
+        # parent could be about to replace its connection. It does not use the
+        # older ones anymore
+        newer_peers = self.distributed_peers[self.distributed_peers.index(peer) :]
         connections_to_keep = [
             dpeer.connection
             for dpeer in self.distributed_peers
-            if dpeer in self.children or (dpeer.username == peer.username and dpeer != previous_parent)
+            if self._is_child_connection(dpeer)
+            or (dpeer.username == peer.username and dpeer in newer_peers and dpeer != previous_parent)
         ]
 
         disconnect_tasks = [
@@ -248,7 +256,7 @@ class DistributedNetwork(BaseManager):
         The search request is not enough if we don't know the branch values yet
         because we need to pass them on to the server and our children
         """
-        if peer in self.children:
+        if self._is_child_connection(peer):
             return
 
         if not peer.has_branch_values:
@@ -279,7 +287,9 @@ class DistributedNetwork(BaseManager):
             await peer.connection.disconnect(reason=CloseReason.REQUESTED)
 
     async def _disconnect_children(self):
-        await asyncio.gather(*[self._disconnect_child(child) for child in self.children], return_exceptions=True)
+        await asyncio.gather(
+            *[self._disconnect_child(child) for child in self._get_child_connections()], return_exceptions=True
+        )
 
     async def _disconnect_child(self, peer: DistributedPeer):
         await peer.connection.disconnect(CloseReason.REQUESTED)
@@ -384,6 +394,13 @@ class DistributedNetwork(BaseManager):
         else:
             logger.debug("not advertising child depth : session is destroyed")
 
+    def _get_child_connections(self) -> list[DistributedPeer]:
+        """Returns all connections of the children, including the older ones"""
+        return [*self._older_child_connections.values(), *self.children]
+
+    def _is_child_connection(self, peer: DistributedPeer) -> bool:
+        return peer in self._get_child_connections()
+
     def _has_room_for_children(self) -> bool:
         return len(self.children) < self._max_children
 
@@ -399,12 +416,12 @@ class DistributedNetwork(BaseManager):
 
     async def _check_if_new_child(self, peer: DistributedPeer):
         """Potentially adds a distributed connection to our list of children. If
-        the peer is already our child then the new connection replaces the
+        the peer is already our child then the new connection is kept next to the
         previous one
         """
         for child in self.children:
             if child.username == peer.username:
-                await self._replace_child(child, peer)
+                await self._add_child_connection(child, peer)
                 return
 
         if peer.username in self.potential_parents:
@@ -439,22 +456,43 @@ class DistributedNetwork(BaseManager):
         if self._has_room_for_children() != self._accept_children:
             await self._advertise_accept_children()
 
-    async def _replace_child(self, previous_peer: DistributedPeer, peer: DistributedPeer):
-        """Replaces the connection of a child. This happens when both the direct
+    async def _add_child_connection(self, child: DistributedPeer, peer: DistributedPeer):
+        """Adds another connection of a child. This happens when both the direct
         and indirect connection of the child succeed
 
-        :param previous_peer: current child, its connection will be disconnected
+        The child closes the connection it does not use, which one differs
+        between clients. We can't choose for it: Nicotine+ rejects the new
+        connection while it still has the previous one, closing the previous
+        connection as well would make it lose its parent
+
+        :param child: current child, its connection is kept
         :param peer: new connection of the same child
         """
-        logger.debug("replacing connection of child : %s", peer)
+        logger.debug("adding another connection of child : %s", peer)
         # The child only sends its depth again when it changes
-        peer.child_depth = previous_peer.child_depth
-        self.children[self.children.index(previous_peer)] = peer
+        peer.child_depth = child.child_depth
+        oldest = self._older_child_connections.get(child.username)
+        self._older_child_connections[child.username] = child
+        self.children[self.children.index(child)] = peer
 
-        # Send the values before disconnecting, this allows the child to continue
-        # on the new connection without losing its parent
+        # Only two connections are expected, the child could have lost the oldest
+        # without us knowing
+        if oldest:
+            await self._disconnect_child(oldest)
+
         await self._send_branch_values(peer)
-        await previous_peer.connection.disconnect(CloseReason.REQUESTED)
+
+    def _continue_on_older_connection(self, peer: DistributedPeer, older_peer: DistributedPeer):
+        """Called when a child closed the newest of its two connections"""
+        logger.debug("child continues on its older connection : %s", older_peer)
+        self.children[self.children.index(peer)] = older_peer
+
+        # New values were only sent on the connection that is now closed
+        if self._session:
+            root, level = self._get_advertised_branch_values()
+            older_peer.connection.queue_messages(
+                DistributedBranchLevel.Request(level), DistributedBranchRoot.Request(root)
+            )
 
     async def _send_branch_values(self, peer: DistributedPeer):
         """Lets a child know where we are in the distributed tree"""
@@ -681,10 +719,13 @@ class DistributedNetwork(BaseManager):
             logger.warning("distributed peer object not found for connection: %s : %s", connection, message)
             return
 
-        if peer not in self.children:
+        if not self._is_child_connection(peer):
             return
 
-        peer.child_depth = message.depth
+        for child in self._get_child_connections():
+            if child.username == peer.username:
+                child.child_depth = message.depth
+
         await self._advertise_child_depth()
 
     @on_message(GetUserStats.Response)
@@ -849,7 +890,15 @@ class DistributedNetwork(BaseManager):
 
                 previous_depth = self._get_advertised_child_depth()
                 if peer in self.children:
-                    self._remove_child(peer)
+                    older_peer = self._older_child_connections.pop(peer.username, None)
+                    if older_peer:
+                        self._continue_on_older_connection(peer, older_peer)
+
+                    else:
+                        self._remove_child(peer)
+
+                elif self._older_child_connections.get(peer.username) == peer:
+                    del self._older_child_connections[peer.username]
 
                 # Remove from the distributed connections
                 self.distributed_peers.remove(peer)
@@ -867,7 +916,10 @@ class DistributedNetwork(BaseManager):
         self,
         *messages: MessageDataclass | bytes,
     ):
-
+        """Sends messages to all children. Only the newest connection of each
+        child is used: it would receive searches twice, and aioslsk 1.7.6 closes
+        both connections if it receives new branch values on both
+        """
         for child in self.children:
             child.connection.queue_messages(*messages)
 
