@@ -166,6 +166,7 @@ from .peer import (
     PeerUserInfoRequest,
 )
 from .distributed import (
+    DistributedApplicationMessage,
     DistributedBranchLevel,
     DistributedBranchRoot,
     DistributedBroadcast,
@@ -207,6 +208,7 @@ __all__ = [
     'DeprecatedRoomTicker',
     'DisablePublicChat',
     'DistributedAliveInterval',
+    'DistributedApplicationMessage',
     'DistributedBranchLevel',
     'DistributedBranchRoot',
     'DistributedBroadcast',

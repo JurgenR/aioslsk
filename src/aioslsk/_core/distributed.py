@@ -34,6 +34,8 @@ from .._util.clock import Clock, TimerHandle
 from .._util.log import FieldLogger
 from .._util.tasks import ScopeClosedError, TaskScope
 from ..protocol import messages as m
+from ..protocol.codec import peek_application_code
+from ..protocol.distributed import SEARCH_APPLICATION_CODE
 from ..protocol.errors import ProtocolError
 from ..protocol.primitives import MessageDataclass
 from .ask import ServerSender, send_if_connected
@@ -72,8 +74,10 @@ MAX_SEARCH_SIZE: int = 16 * 1024
 """Bytes of a search that is passed on. The server can send more than a child
 accepts, and a query of a user is nowhere near it
 """
-SEARCH_CODE: int = 0x03
+APPLICATION_MESSAGE_CODE: int = int(m.DistributedSearchRequest.Request.MESSAGE_ID)
 """The only message that is known to be embedded in one of the server"""
+PACKED_MESSAGE_CODE: int = int(m.DistributedServerSearchRequest.Request.MESSAGE_ID)
+"""The message of the server, as older clients pass it on"""
 CODE_OFFSET: int = 4
 """Where the code of a message is, after the length"""
 
@@ -99,6 +103,19 @@ class _Peer:
     timer: TimerHandle | None = None
     frame: bytes = b''
     """The message that is being handled, as it was received"""
+
+
+def _can_be_parent(peer: _Peer) -> bool:
+    """Whether a search would make it our parent"""
+    return peer.role is _Role.CANDIDATE and peer.level is not None and peer.root is not None
+
+
+def _unpack(frame: bytes) -> bytes:
+    """The distributed message, when it is packed in the one of the server"""
+    if frame[CODE_OFFSET] != PACKED_MESSAGE_CODE:
+        return frame
+
+    return m.EmbeddedDistributedMessage.Response.deserialize(0, frame).to_distributed_message()
 
 
 class DistributedConnector(Protocol):
@@ -228,6 +245,7 @@ class Distributed:
         router.register(m.DistributedChildDepth.Request, self._on_child_depth, owner=owner)
         router.register(m.DistributedSearchRequest.Request, self._on_search, owner=owner)
         router.register(m.DistributedServerSearchRequest.Request, self._on_packed_search, owner=owner)
+        router.register(m.DistributedApplicationMessage.Request, self._on_application_message, owner=owner)
 
     # The session
 
@@ -636,11 +654,16 @@ class Distributed:
         self._pass_on(frame)
 
         code = frame[CODE_OFFSET]
-        if code != SEARCH_CODE:
+        if code != APPLICATION_MESSAGE_CODE:
             logger.debug("ignored embedded message with unsupported code %d", code)
             return
 
         try:
+            application_code = peek_application_code(frame)
+            if application_code != SEARCH_APPLICATION_CODE:
+                logger.debug("ignored embedded message with unsupported application code %d", application_code)
+                return
+
             search = m.DistributedSearchRequest.Request.deserialize(0, frame)
 
         except ProtocolError as exc:
@@ -654,7 +677,7 @@ class Distributed:
         self, message: m.DistributedServerSearchRequest.Request, connection: MessageConnection
     ) -> None:
         """Older clients pass on the whole message of the server"""
-        if message.distributed_code != SEARCH_CODE:
+        if message.distributed_code != APPLICATION_MESSAGE_CODE:
             logger.debug("ignored embedded message with unsupported code %d", message.distributed_code)
             return
 
@@ -662,9 +685,7 @@ class Distributed:
         if parent is None:
             return
 
-        # Same contents as the message of the server
-        embedded = m.EmbeddedDistributedMessage.Response.deserialize(0, parent.frame)
-        self._pass_on(embedded.to_distributed_message())
+        self._pass_on(_unpack(parent.frame))
         self._answer(message, SearchSource.DISTRIBUTED)
 
     def _on_search(self, message: m.DistributedSearchRequest.Request, connection: MessageConnection) -> None:
@@ -672,6 +693,21 @@ class Distributed:
         if parent is not None:
             self._pass_on(parent.frame)
             self._answer(message, SearchSource.DISTRIBUTED)
+
+    def _on_application_message(
+        self, message: m.DistributedApplicationMessage.Request, connection: MessageConnection
+    ) -> None:
+        """Something else than a search is for the children. It does not make a
+        parent, and does not show that the parent still gives searches
+
+        Without a parent it is taken from the users whose search we would take
+        """
+        peer = self._peers.get(connection)
+        if peer is None:
+            return
+
+        if peer is self._parent or (self._parent is None and _can_be_parent(peer)):
+            self._pass_on(_unpack(peer.frame))
 
     def _searching_parent(self, connection: MessageConnection) -> _Peer | None:
         """The parent, when a search came over its connection
@@ -684,7 +720,7 @@ class Distributed:
         if peer is None:
             return None
 
-        if peer.role is _Role.CANDIDATE and peer.level is not None and peer.root is not None:
+        if _can_be_parent(peer):
             self._adopt(peer)
 
         if peer is not self._parent:

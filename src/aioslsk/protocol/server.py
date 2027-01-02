@@ -25,7 +25,6 @@ from .primitives import (
     uint16,
     uint32,
     uint64,
-    uint8,
 )
 
 
@@ -1089,8 +1088,10 @@ class ExactFileSearch(ServerMessage):
     """Used by older clients but doesn't return anything. The ``pathname`` is
     optional but is still required to be sent
 
-    For the message sending: The first 4 parameters are verified, the meaning
-    of the final 5 bytes is unknown
+    For the message sending: The first 4 parameters are verified. The
+    ``checksum`` is probably a checksum of the file, older clients used that
+    name for it. ``firewalled`` probably tells whether we are unable to accept
+    incoming connections
 
     For the message receiving: message is never seen and is based on other
     documentation (PySlsk)
@@ -1106,7 +1107,7 @@ class ExactFileSearch(ServerMessage):
         pathname: str = field(metadata={'type': string})
         filesize: int = field(metadata={'type': uint64})
         checksum: int = field(metadata={'type': uint32})
-        unknown: int = field(metadata={'type': uint8})
+        firewalled: bool = field(metadata={'type': boolean})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
@@ -1403,12 +1404,13 @@ class CheckPrivileges(ServerMessage):
 
 class EmbeddedDistributedMessage(ServerMessage):
     """Distributed message sent by the server to the branch root. The branch
-    root handles the message itself and passes it on to its children. The only
-    message the server is known to send is :ref:`DistributedSearchRequest`
+    root handles the message itself and passes it on to its children. This can
+    be any distributed message, but the only one the server is known to send is
+    the :ref:`DistributedSearchRequest`
 
-    The ``distrib_message`` contains the distributed message, starting from the
-    message code. The length of the distributed message is not included and
-    should be added before passing it on
+    The ``distrib_message`` contains the code of the distributed message
+    followed by its contents. The length of the distributed message is not
+    included and should be added before passing it on
 
     :status: USED
     """

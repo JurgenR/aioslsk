@@ -44,6 +44,13 @@ FAST = 100 * 1024 * 5
 """The speed for 100 children, with the default ratio"""
 
 
+APPLICATION_MESSAGES = [
+    pytest.param(b'\x03\x30\0\0\0' + SEARCH.serialize()[9:], id='same contents as a search'),
+    pytest.param(b'\x03\x30\0\0\0\xff\xfe\xe9', id='cannot be a search'),
+    pytest.param(b'\x03\x30\0\0\0', id='no contents'),
+]
+
+
 def embedded(message: MessageDataclass) -> m.EmbeddedDistributedMessage.Response:
     return m.EmbeddedDistributedMessage.Response(message.serialize()[4:])
 
@@ -870,6 +877,69 @@ class TestSearches:
 
         assert child.sent == []
         assert h.log == []
+
+    @pytest.mark.parametrize('packed', [False, True])
+    @pytest.mark.parametrize('contents', APPLICATION_MESSAGES)
+    async def test_something_else_of_the_parent_is_only_passed_on(
+        self, h: Harness, clock: ManualClock, contents: bytes, packed: bool
+    ):
+        parent, child = await h.parent(), await h.child()
+        child.take()
+        frame = framed(b'\x5d\0\0\0' + contents if packed else contents)
+
+        await clock.advance(PARENT_SEARCH_TIMEOUT - 1)
+        await h.say(parent, frame)
+
+        assert child.frames_sent == [framed(contents)]
+        assert h.log == []
+
+        # It does not count as a search
+        await clock.advance(1)
+        assert h.distributed.parent is None
+        assert parent.closed.result() is CloseReason.TIMEOUT
+
+    @pytest.mark.parametrize('packed', [False, True])
+    @pytest.mark.parametrize('contents', APPLICATION_MESSAGES)
+    async def test_something_else_of_a_candidate_does_not_make_a_parent(
+        self, h: Harness, contents: bytes, packed: bool
+    ):
+        child = await h.child()
+        await h.offer('alice')
+        alice = await h.connected('alice')
+        frame = framed(b'\x5d\0\0\0' + contents if packed else contents)
+
+        await h.say(alice, frame)
+        assert child.frames_sent == []
+
+        # From here on a search would make it the parent
+        await h.say(alice, LEVEL(0), frame)
+
+        assert child.frames_sent == [framed(contents)]
+        assert h.distributed.parent is None
+        assert not alice.closed.done()
+        assert h.log == []
+
+    async def test_something_else_of_a_child_is_ignored(self, h: Harness):
+        child, other = await h.child('a'), await h.child('b')
+
+        await h.say(child, LEVEL(1), ROOT('root'), framed(b'\x03\x30\0\0\0'))
+
+        assert child.frames_sent == other.frames_sent == []
+
+    @pytest.mark.parametrize('contents', APPLICATION_MESSAGES)
+    async def test_something_else_of_the_server_is_passed_on_once(
+        self, h: Harness, clock: ManualClock, contents: bytes
+    ):
+        parent, child = await h.parent(), await h.child()
+
+        await clock.advance(PARENT_SEARCH_TIMEOUT - 1)
+        await h.wire.receive(m.EmbeddedDistributedMessage.Response(contents))
+
+        assert child.frames_sent == [framed(contents)]
+        assert h.log == []
+
+        await clock.advance(1)
+        assert parent.closed.result() is CloseReason.TIMEOUT
 
     async def test_only_the_parent_gives_searches(self, h: Harness):
         child, other = await h.child('a'), await h.child('b')

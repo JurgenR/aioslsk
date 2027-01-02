@@ -18,6 +18,9 @@ from .primitives import (
     uint8,
 )
 
+SEARCH_APPLICATION_CODE: int = 0x31
+"""Application code of a distributed message that contains a search request"""
+
 
 class DistributedPing(DistributedMessage):
     """Ping request from the parent. Most clients do not send this
@@ -79,7 +82,15 @@ class DistributedDirectMessage(DistributedMessage):
 
 
 class DistributedSearchRequest(DistributedMessage):
-    """Search request coming from the parent
+    """Search request that is distributed through the network, received from the
+    parent. This is the :ref:`DistributedApplicationMessage` with application
+    code 49
+
+    * ``code`` : Application code, 49 (0x31) identifies a search request.
+      Currently this is the only value that is known to be supported
+    * ``username`` : Username of the user performing the search
+    * ``ticket`` : Search ticket
+    * ``query`` : Search query
 
     :status: USED
     """
@@ -87,11 +98,35 @@ class DistributedSearchRequest(DistributedMessage):
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
         MESSAGE_ID = uint8(0x03)
-        # Should always be 0x31
-        unknown: int = field(metadata={'type': uint32})
+        code: int = field(metadata={'type': uint32})
         username: str = field(metadata={'type': string})
         ticket: int = field(metadata={'type': uint32})
         query: str = field(metadata={'type': string})
+
+
+class DistributedApplicationMessage:
+    """Distributes an application message through the distributed network. The
+    application code is not the same as the message code: it tells how the
+    ``payload`` should be interpreted
+
+    * ``code`` : Application code. The only known value used in this message is
+      49 (0x31), this is the :ref:`DistributedSearchRequest`
+    * ``payload`` : Contents of the message, depends on the ``code``
+
+    Messages with an unrecognized application code should be passed on without
+    interpreting the ``payload``. The library uses this class for those messages
+
+    :status: UNKNOWN
+    """
+
+    # Does not inherit from DistributedMessage because the message code is not
+    # enough to recognize it, decode_distributed
+    # looks at the application code
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint8(0x03)
+        code: int = field(metadata={'type': uint32})
+        payload: bytes = field(default=b'', metadata={'type': rawbytes})
 
 
 class DistributedBranchLevel(DistributedMessage):
@@ -164,11 +199,22 @@ class DistributedChildDepth(DistributedMessage):
 
 
 class DistributedServerSearchRequest(DistributedMessage):
-    """Deprecated message that was used to circumvent a bug in the SoulSeek
-    client: the branch root used to pass the EmbeddedDistributedMessage as-is to
-    all its children instead of unpacking it first; meaning we used to get this
-    message if we were at level 1. If we get this message we should translate it
-    to a proper DistributedSearchRequest message
+    """Legacy form of a distributed message that is embedded in a message from
+    the server. Due to a bug in older versions of SoulSeekQt the branch root
+    passed on the :ref:`EmbeddedDistributedMessage` as-is to its children
+    instead of extracting the distributed message. It should be extracted before
+    passing it on
+
+    The embedded message is not necessarily a search request, this depends on:
+
+    * ``distributed_code`` : Code of the embedded distributed message
+    * ``code`` : If the ``distributed_code`` is 3, the application code
+      described in :ref:`DistributedApplicationMessage`
+
+    The parameters below are the ones of a search request (3 and 49). The
+    library passes on messages with another application code as a
+    :ref:`DistributedApplicationMessage`, embedded messages with another
+    ``distributed_code`` are not supported and ignored
 
     :status: DEPRECATED
     """
@@ -177,7 +223,7 @@ class DistributedServerSearchRequest(DistributedMessage):
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x5D)
         distributed_code: int = field(metadata={'type': uint8})
-        unknown: int = field(metadata={'type': uint32})
+        code: int = field(metadata={'type': uint32})
         username: str = field(metadata={'type': string})
         ticket: int = field(metadata={'type': uint32})
         query: str = field(metadata={'type': string})
