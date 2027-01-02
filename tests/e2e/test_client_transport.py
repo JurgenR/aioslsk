@@ -21,7 +21,8 @@ from aioslsk._transport.connection import FileConnection, MessageConnection
 from aioslsk._transport.connector import IncomingPeer
 from aioslsk._transport.errors import ConnectionLost
 from aioslsk._transport.types import CloseReason, PeerKind
-from aioslsk.protocol.messages import PeerPlaceInQueueReply, PeerUserInfoRequest
+from aioslsk.protocol.messages import ConnectToPeer, PeerPlaceInQueueReply, PeerUserInfoRequest
+from aioslsk.protocol.primitives import MessageDataclass
 from tests.e2e.mock.server import MockServer
 from tests.e2e.test_mock_server import free_port
 from tests.waiting import eventually
@@ -112,6 +113,34 @@ async def connected(*peers: Peer) -> None:
 
     for peer in peers:
         await known(peer)
+
+
+async def connect_both_ways(server: MockServer, alice: Peer, bob: Peer) -> MessageConnection:
+    """Race to bob, who only hears that he has to connect as well when alice is
+    connected to him
+
+    The other way around there is one connection: when bob is first, alice gives
+    up a connection that she is still making
+    """
+    user = server.find_peer_by_name(bob.name)
+    assert user is not None
+    send_message = user.send_message
+    held: list[MessageDataclass] = []
+
+    async def hold(message: MessageDataclass) -> None:
+        if isinstance(message, ConnectToPeer.Response):
+            held.append(message)
+        else:
+            await send_message(message)
+
+    user.send_message = hold  # type: ignore[method-assign]
+    connection = await alice.client._run.pool.get(bob.name)
+    await eventually(lambda: held)
+    for message in held:
+        await send_message(message)
+
+    await eventually(lambda: len(bob.incoming[PeerKind.PEER]) == 2)
+    return connection
 
 
 class TestLogin:
@@ -272,23 +301,22 @@ class TestIndirectConnections:
         await eventually(lambda: bob.incoming[PeerKind.PEER])
         await connection.close()
 
-    async def test_the_race_with_a_reachable_peer_keeps_both_connections(self, make_peer):
+    async def test_the_race_with_a_reachable_peer_keeps_both_connections(self, mock_server, make_peer):
         alice = await make_peer('alice', connect_mode=PeerConnectMode.RACE)
         bob = await make_peer('bob')
 
-        connection = await alice.client._run.pool.get('bob')
+        connection = await connect_both_ways(mock_server[0], alice, bob)
 
         # Neither side knows which of the two the other one is going to use
         await eventually(lambda: len(alice.client._run.pool.connections('bob')) == 2)
-        await eventually(lambda: len(bob.incoming[PeerKind.PEER]) == 2)
+        assert [incoming.indirect for incoming in bob.incoming[PeerKind.PEER]] == [False, True]
         assert not connection.closed.done()
         assert len(alice.client._run.connector) == 0
 
-    async def test_a_reply_over_the_other_connection_of_a_race(self, make_peer):
+    async def test_a_reply_over_the_other_connection_of_a_race(self, mock_server, make_peer):
         alice = await make_peer('alice', connect_mode=PeerConnectMode.RACE)
         bob = await make_peer('bob')
-        connection = await alice.client._run.pool.get('bob')
-        await eventually(lambda: len(bob.incoming[PeerKind.PEER]) == 2)
+        connection = await connect_both_ways(mock_server[0], alice, bob)
         other = next(incoming for incoming in bob.incoming[PeerKind.PEER] if incoming.indirect)
 
         async with alice.client._run.requests.expect(PeerPlaceInQueueReply.Request, peer='bob', key='file') as reply:

@@ -51,7 +51,7 @@ from aioslsk.errors import (
     TransferFailedError,
     TransferRemovedError,
 )
-from aioslsk.events import TransferAdded, TransferEvent, TransferRemoved, TransferStateChanged
+from aioslsk.events import TransferAdded, TransferEvent, TransferRemoved, TransferStateChanged, TransfersProgressed
 from tests.e2e.mock.server import MockServer
 from tests.e2e.scripted_uploader import ScriptedUploader
 from tests.e2e.test_mock_server import free_port
@@ -234,7 +234,13 @@ class TestDownload:
         await world.uploader()
         bob = await world.start('bob')
         events: list[TransferEvent] = []
-        bob.events.on(TransferEvent, events.append)
+
+        def keep(event: TransferEvent) -> None:
+            # How many there are depends on how long the download takes
+            if not isinstance(event, TransfersProgressed):
+                events.append(event)
+
+        bob.events.on(TransferEvent, keep)
 
         transfer = await bob.transfers.download('alice', FILE)
         await finished(transfer.wait())
