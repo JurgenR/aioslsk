@@ -31,6 +31,7 @@ from .protocol.messages import (
     BranchRoot,
     ChildDepth,
     DistributedAliveInterval,
+    DistributedApplicationMessage,
     DistributedBranchLevel,
     DistributedBranchRoot,
     DistributedChildDepth,
@@ -256,15 +257,16 @@ class DistributedNetwork(BaseManager):
         The search request is not enough if we don't know the branch values yet
         because we need to pass them on to the server and our children
         """
-        if self._is_child_connection(peer):
-            return
-
-        if not peer.has_branch_values:
-            logger.debug("not setting parent, branch values are not known yet : %s", peer)
+        if not self._is_potential_parent(peer):
+            logger.debug("not setting parent, peer is a child or its branch values are not known yet : %s", peer)
             return
 
         self._last_search_time = time.monotonic()
         await self._set_parent(peer)
+
+    def _is_potential_parent(self, peer: DistributedPeer) -> bool:
+        """Whether the peer could become our parent if we don't have one"""
+        return not self._is_child_connection(peer) and peer.has_branch_values
 
     async def _on_branch_values_received(self, peer: DistributedPeer):
         """Called after BranchRoot or BranchLevel is received. Until we have a
@@ -816,6 +818,9 @@ class DistributedNetwork(BaseManager):
         elif isinstance(message, (DistributedSearchRequest.Request, DistributedServerSearchRequest.Request)):
             await self._on_search_request(message, event.connection, event.raw_message)  # type: ignore
 
+        elif isinstance(message, DistributedApplicationMessage.Request):
+            await self._on_application_message(message, event.connection, event.raw_message)  # type: ignore
+
     async def _on_search_request(
         self,
         message: DistributedSearchRequest.Request | DistributedServerSearchRequest.Request,
@@ -842,17 +847,43 @@ class DistributedNetwork(BaseManager):
 
         if peer and peer == self.parent:
             self._last_search_time = time.monotonic()
-            await self._pass_on_search_request(message, raw_message)
+            await self._pass_on_message(message, raw_message)
 
-    async def _pass_on_search_request(
+    async def _on_application_message(
         self,
-        message: DistributedSearchRequest.Request | DistributedServerSearchRequest.Request,
+        message: DistributedApplicationMessage.Request,
+        connection: PeerConnection | ServerConnection,
         raw_message: Optional[bytes],
     ):
-        """Passes on a search request to the children as-is"""
+        """Passes on a message that we don't know to the children. It is not a
+        search request: it does not make the peer our parent and does not show
+        that our parent still sends searches
+
+        Without a parent, the message is accepted from the peers that would
+        become our parent if they send a search request
+        """
+        if isinstance(connection, ServerConnection):
+            # Already passed on to the children
+            return
+
+        peer = self.get_distributed_peer(connection)
+        if not peer:
+            return
+
+        if peer == self.parent or (not self.parent and self._is_potential_parent(peer)):
+            await self._pass_on_message(message, raw_message)
+
+    async def _pass_on_message(
+        self,
+        message: DistributedSearchRequest.Request
+        | DistributedServerSearchRequest.Request
+        | DistributedApplicationMessage.Request,
+        raw_message: Optional[bytes],
+    ):
+        """Passes on a message to the children as-is"""
         raw_message = raw_message or message.serialize()
 
-        if isinstance(message, DistributedServerSearchRequest.Request):
+        if raw_message[4] == DistributedServerSearchRequest.Request.MESSAGE_ID:
             # Same contents as the message from the server
             embedded_message = EmbeddedDistributedMessage.Response.deserialize(0, raw_message)
             await self.send_messages_to_children(embedded_message.to_distributed_message())

@@ -2,6 +2,7 @@ from aioslsk.events import MessageReceivedEvent, SearchResultEvent
 from aioslsk.protocol.primitives import FileData
 from aioslsk.protocol.messages import (
     DistributedSearchRequest,
+    DistributedApplicationMessage,
     DistributedServerSearchRequest,
     UserSearch,
     FileSearch,
@@ -130,3 +131,18 @@ class TestSearchManager:
         )
 
         assert manager._query_shares_and_reply.await_args_list == ([call(1, username, 'Query')] if should_reply else [])
+
+    @pytest.mark.asyncio
+    async def test_receiveDistributedApplicationMessage_shouldNotReply(self, manager: SearchManager):
+        manager._session = Session(
+            user=User(name=DEFAULT_USER), ip_address='1.1.1.1', greeting='', client_version=100, minor_version=10
+        )
+        manager._query_shares_and_reply = AsyncMock()
+        # Same contents as a search request
+        payload = DistributedSearchRequest.Request(0x31, 'user0', 1, 'Query').serialize()[9:]
+
+        await manager._on_message_received(
+            MessageReceivedEvent(DistributedApplicationMessage.Request(0x30, payload), connection=Mock())
+        )
+
+        manager._query_shares_and_reply.assert_not_awaited()

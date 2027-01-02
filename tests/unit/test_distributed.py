@@ -48,7 +48,15 @@ from unittest.mock import AsyncMock, Mock, call
 
 DEFAULT_USERNAME = 'user1'
 DEFAULT_SETTINGS = {'credentials': {'username': DEFAULT_USERNAME, 'password': 'Test1234'}}
-SEARCH = DistributedSearchRequest.Request(unknown=0x31, username='user0', ticket=1, query='Query')
+APPLICATION_MESSAGES = [
+    # Same contents as a search request
+    bytes.fromhex('0330000000050000007573657230010000000100000061'),
+    # Cannot be a search request
+    bytes.fromhex('0330000000fffee9'),
+    # No contents
+    bytes.fromhex('0330000000'),
+]
+SEARCH = DistributedSearchRequest.Request(code=0x31, username='user0', ticket=1, query='Query')
 
 
 @pytest.fixture
@@ -84,6 +92,22 @@ async def receive(distributed_network: DistributedNetwork, connection: PeerConne
         await distributed_network._event_bus.emit(
             MessageReceivedEvent(message=message, connection=connection, raw_message=message.serialize())
         )
+
+
+async def receive_raw(
+    distributed_network: DistributedNetwork, connection: PeerConnection, content: bytes, packed: bool = False
+):
+    if packed:
+        content = bytes.fromhex('5d000000') + content
+
+    raw_message = len(content).to_bytes(4, 'little') + content
+    await distributed_network._event_bus.emit(
+        MessageReceivedEvent(
+            message=DistributedMessage.deserialize_request(raw_message),
+            connection=connection,
+            raw_message=raw_message,
+        )
+    )
 
 
 async def connect_child(distributed_network: DistributedNetwork, username: str) -> AsyncMock:
@@ -478,7 +502,7 @@ class TestDistributedNetwork:
 
         distributed_network._event_bus.register(MessageReceivedEvent, on_message_received)
         server = Mock(spec=ServerConnection)
-        search = DistributedSearchRequest.Request(unknown=0x31, username=username, ticket=1, query='Query')
+        search = DistributedSearchRequest.Request(code=0x31, username=username, ticket=1, query='Query')
         embedded = EmbeddedDistributedMessage.Response(search.serialize()[4:])
 
         await distributed_network._event_bus.emit(MessageReceivedEvent(message=embedded, connection=server))
@@ -599,6 +623,97 @@ class TestDistributedNetwork:
         )
 
         child.connection.queue_messages.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('packed', [False, True])
+    @pytest.mark.parametrize('content', APPLICATION_MESSAGES)
+    async def test_receiveApplicationMessageFromParent_shouldOnlyPassOn(
+        self, distributed_network: DistributedNetwork, content: bytes, packed: bool
+    ):
+        connection = await add_potential_parent(distributed_network, 'parent')
+        await receive(distributed_network, connection, DistributedBranchLevel.Request(0), SEARCH)
+        child = DistributedPeer(username='user2', connection=Mock())
+        distributed_network.children = [child]
+        distributed_network._last_search_time = 1.0
+
+        await receive_raw(distributed_network, connection, content, packed)
+
+        child.connection.queue_messages.assert_called_once_with(len(content).to_bytes(4, 'little') + content)
+        assert distributed_network._last_search_time == 1.0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('packed', [False, True])
+    @pytest.mark.parametrize('content', APPLICATION_MESSAGES)
+    @pytest.mark.parametrize('has_branch_values', [False, True])
+    async def test_receiveApplicationMessageFromPotentialParent_shouldNotSetParent(
+        self, distributed_network: DistributedNetwork, content: bytes, packed: bool, has_branch_values: bool
+    ):
+        connection = await add_potential_parent(distributed_network, 'user3')
+        if has_branch_values:
+            await receive(distributed_network, connection, DistributedBranchLevel.Request(0))
+        child = DistributedPeer(username='user2', connection=Mock())
+        distributed_network.children = [child]
+        last_search_time = distributed_network._last_search_time
+
+        await receive_raw(distributed_network, connection, content, packed)
+
+        assert distributed_network.parent is None
+        assert distributed_network._last_search_time == last_search_time
+        # Same peers as the ones we would accept a search request from
+        assert child.connection.queue_messages.call_count == int(has_branch_values)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('has_parent', [False, True])
+    async def test_receiveApplicationMessageFromChild_shouldNotPassOn(
+        self, distributed_network: DistributedNetwork, has_parent: bool
+    ):
+        children = [
+            DistributedPeer(
+                username=username, connection=Mock(username=username), branch_level=1, branch_root='root'
+            )
+            for username in ['user2', 'user3']
+        ]
+        distributed_network.children = children
+        distributed_network.distributed_peers = list(children)
+        if has_parent:
+            distributed_network.parent = DistributedPeer(username='parent', connection=Mock())
+
+        await receive_raw(distributed_network, children[0].connection, APPLICATION_MESSAGES[0])
+
+        for child in children:
+            child.connection.queue_messages.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_receiveApplicationMessageFromOtherPeer_hasParent_shouldNotPassOn(
+        self, distributed_network: DistributedNetwork
+    ):
+        connection = await add_potential_parent(distributed_network, 'user3')
+        await receive(distributed_network, connection, DistributedBranchLevel.Request(0))
+        child = DistributedPeer(username='user2', connection=Mock())
+        distributed_network.children = [child]
+        distributed_network.parent = DistributedPeer(username='parent', connection=Mock())
+
+        await receive_raw(distributed_network, connection, APPLICATION_MESSAGES[0])
+
+        child.connection.queue_messages.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('content', APPLICATION_MESSAGES)
+    async def test_receiveEmbeddedApplicationMessage_shouldPassOnOnce(
+        self, distributed_network: DistributedNetwork, content: bytes
+    ):
+        child = DistributedPeer(username='user2', connection=Mock())
+        distributed_network.children = [child]
+        distributed_network._last_search_time = 1.0
+
+        await distributed_network._event_bus.emit(
+            MessageReceivedEvent(
+                message=EmbeddedDistributedMessage.Response(content), connection=Mock(spec=ServerConnection)
+            )
+        )
+
+        child.connection.queue_messages.assert_called_once_with(len(content).to_bytes(4, 'little') + content)
+        assert distributed_network._last_search_time == 1.0
 
     @pytest.mark.asyncio
     async def test_receiveEmbeddedMessage_empty_shouldIgnore(self, distributed_network: DistributedNetwork):
