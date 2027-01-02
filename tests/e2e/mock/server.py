@@ -161,7 +161,7 @@ def build_message_map(obj: object) -> dict[type[MessageDataclass], Callable]:
 
 
 def create_embedded_search_request(sender: str, ticket: int, query: str) -> EmbeddedDistributedMessage.Response:
-    message = DistributedSearchRequest.Request(unknown=0x31, username=sender, ticket=ticket, query=query)
+    message = DistributedSearchRequest.Request(code=0x31, username=sender, ticket=ticket, query=query)
     # The length is not part of the embedded message
     return EmbeddedDistributedMessage.Response(message.serialize()[4:])
 

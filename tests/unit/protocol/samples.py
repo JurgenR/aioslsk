@@ -1,6 +1,6 @@
 """Sample messages generated from the field metadata of the message classes
 
-Nothing here is written per message: a new message class is covered as soon as it
+Nothing here is written per message, except for :const:`FIXED_VALUES`: a new message class is covered as soon as it
 exists. ``variant='full'`` sets every boolean and optional field, ``'minimal'``
 clears them, so both sides of every ``if_true``, ``if_false`` and ``optional`` are
 exercised
@@ -13,6 +13,11 @@ from typing import Any
 
 from aioslsk.protocol import codec
 from aioslsk.protocol.codec import Channel
+from aioslsk.protocol.distributed import (
+    SEARCH_APPLICATION_CODE,
+    DistributedSearchRequest,
+    DistributedServerSearchRequest,
+)
 from aioslsk.protocol.primitives import (
     MessageDataclass,
     array,
@@ -38,6 +43,11 @@ PRIMITIVE_SAMPLES: dict[type, Any] = {
     bytearr: b'\x00\x01\xfe\xff',
     rawbytes: b'\x02\x00\xff',
     ipaddr: '10.20.30.40',
+}
+# Values that decide which class a message is decoded to
+FIXED_VALUES: dict[type, dict[str, Any]] = {
+    DistributedSearchRequest.Request: {'code': SEARCH_APPLICATION_CODE},
+    DistributedServerSearchRequest.Request: {'distributed_code': 3, 'code': SEARCH_APPLICATION_CODE},
 }
 
 
@@ -74,7 +84,8 @@ def build(cls: Any, variant: str = 'full') -> Any:
         if not value_needed:
             continue
 
-        value = sample_value(meta['type'], meta.get('subtype'), variant)
+        fixed = FIXED_VALUES.get(cls, {})
+        value = fixed.get(fld.name, sample_value(meta['type'], meta.get('subtype'), variant))
         kwargs[fld.name] = value
         if meta['type'] is boolean:
             flags[fld.name] = bool(value)

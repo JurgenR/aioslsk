@@ -51,6 +51,7 @@ __all__ = [
     'frame_length',
     'message_class',
     'message_classes',
+    'peek_application_code',
     'peek_message_id',
 ]
 
@@ -61,6 +62,8 @@ HEADER_SIZE: int = struct.calcsize('<I')
 """:var HEADER_SIZE: Size of the length prefix of a frame"""
 OBFUSCATED_HEADER_SIZE: int = obfuscation.KEY_SIZE + HEADER_SIZE
 """:var OBFUSCATED_HEADER_SIZE: Size of the key and the (obfuscated) length prefix"""
+_APPLICATION_MESSAGE_ID: int = int(distributed.DistributedSearchRequest.Request.MESSAGE_ID)
+_PACKED_MESSAGE_ID: int = int(distributed.DistributedServerSearchRequest.Request.MESSAGE_ID)
 
 
 class Channel(enum.Enum):
@@ -215,7 +218,39 @@ def decode_peer(frame: bytes, limits: ProtocolLimits = DEFAULT_LIMITS) -> Messag
 
 
 def decode_distributed(frame: bytes, limits: ProtocolLimits = DEFAULT_LIMITS) -> MessageDataclass:
+    """Decode a message of a distributed connection
+
+    The code of a :class:`.DistributedSearchRequest` is not enough to know what
+    it contains. Without the application code of a search request it is decoded
+    as a :class:`.DistributedApplicationMessage`, also when it is packed in a
+    message of the server
+    """
+    check_frame_length(len(frame) - HEADER_SIZE, Channel.DISTRIBUTED, limits)
+
+    contents = frame
+    message_id = _DISTRIBUTED.peek_id(frame)
+    if message_id == _PACKED_MESSAGE_ID:
+        contents = server.EmbeddedDistributedMessage.Response.deserialize(0, frame).to_distributed_message()
+        message_id = _DISTRIBUTED.peek_id(contents)
+        if message_id != _APPLICATION_MESSAGE_ID:
+            raise UnknownMessageError(message_id, 'embedded distributed', frame)
+
+    if message_id == _APPLICATION_MESSAGE_ID and peek_application_code(contents) != distributed.SEARCH_APPLICATION_CODE:
+        return distributed.DistributedApplicationMessage.Request.deserialize(0, contents)
+
     return _DISTRIBUTED.decode(frame, limits)
+
+
+def peek_application_code(frame: bytes) -> int:
+    """Read what a distributed message contains without decoding it
+
+    :param frame: message with the code of a :class:`.DistributedSearchRequest`
+    """
+    pos = HEADER_SIZE + uint8.MIN_SIZE
+    if len(frame) < pos + uint32.MIN_SIZE:
+        raise MalformedMessageError(f"distributed frame of {len(frame)} bytes is too short for an application code")
+
+    return int(uint32.deserialize(pos, frame)[1])
 
 
 def peek_message_id(channel: Channel, frame: bytes, *, from_server: bool = True) -> int:
