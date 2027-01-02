@@ -57,7 +57,7 @@ Everything that happens is published as an event, see ``client.events``. A
 ``snapshot()`` tells what the transfer is now
 
 The ``examples`` directory has complete programs: searching and downloading, playing a file while
-it is downloaded and sharing a directory
+it is downloaded, sharing a directory and a window to search and download with
 
 
 Development
