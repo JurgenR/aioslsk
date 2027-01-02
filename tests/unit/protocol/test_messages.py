@@ -88,6 +88,7 @@ from aioslsk.protocol.messages import (
     ChildDepth,
     ConnectToPeer,
     DistributedAliveInterval,
+    DistributedApplicationMessage,
     DistributedBranchLevel,
     DistributedBranchRoot,
     DistributedChildDepth,
@@ -1139,7 +1140,7 @@ class TestExactFileSearch:
             pathname='mypath',
             filesize=0x1122334455667788,
             checksum=0x11223344,
-            unknown=1,
+            firewalled=True,
         )
         data = bytes.fromhex(
             '2d00000041000000d20400000a0000006d7966696c652e6d7033060000006d797061746888776655443322114433221101'
@@ -1153,7 +1154,7 @@ class TestExactFileSearch:
             pathname='mypath',
             filesize=0x1122334455667788,
             checksum=0x11223344,
-            unknown=1,
+            firewalled=True,
         )
         data = bytes.fromhex(
             '2d00000041000000d20400000a0000006d7966696c652e6d7033060000006d797061746888776655443322114433221101'
@@ -1455,7 +1456,7 @@ class TestEmbeddedDistributedMessage:
 
     def test_EmbeddedDistributedMessage_toDistributedMessage(self):
         distributed_message = DistributedSearchRequest.Request(
-            unknown=0x31, username='user0', ticket=1234, query='Query'
+            code=0x31, username='user0', ticket=1234, query='Query'
         ).serialize()
         message = EmbeddedDistributedMessage.Response(distributed_message[4:])
 
@@ -3606,14 +3607,72 @@ class TestDistributedPing:
 
 class TestDistributedSearchRequest:
     def test_DistributedSearchRequest_Request_serialize(self):
-        message = DistributedSearchRequest.Request(unknown=0x31, username='user0', ticket=1234, query='Query')
+        message = DistributedSearchRequest.Request(code=0x31, username='user0', ticket=1234, query='Query')
         data = bytes.fromhex('1b0000000331000000050000007573657230d2040000050000005175657279')
         assert message.serialize() == data
 
     def test_DistributedSearchRequest_Request_deserialize(self):
-        message = DistributedSearchRequest.Request(unknown=0x31, username='user0', ticket=1234, query='Query')
+        message = DistributedSearchRequest.Request(code=0x31, username='user0', ticket=1234, query='Query')
         data = bytes.fromhex('1b0000000331000000050000007573657230d2040000050000005175657279')
         assert DistributedSearchRequest.Request.deserialize(0, data) == message
+
+    def test_DistributedSearchRequest_Request_deserializeRequest(self):
+        message = DistributedSearchRequest.Request(code=0x31, username='user0', ticket=1234, query='Query')
+        data = bytes.fromhex('1b0000000331000000050000007573657230d2040000050000005175657279')
+        assert DistributedMessage.deserialize_request(data) == message
+
+    @pytest.mark.parametrize(
+        'message',
+        [
+            DistributedSearchRequest.Request(0x31, 'user0', 1234, 'Query'),
+            DistributedServerSearchRequest.Request(3, 0x31, 'user0', 1234, 'Query'),
+        ],
+    )
+    def test_searchRequest_unknown_shouldReturnCode(self, message):
+        assert message.code == message.unknown == 0x31
+
+    @pytest.mark.parametrize(
+        'data',
+        [
+            # No application code
+            '0100000003',
+            # Incomplete application code
+            '0400000003310000',
+            # Search request without a query
+            '120000000331000000050000007573657230d2040000',
+            # Username is longer than the message
+            '0a0000000331000000ff00000061',
+        ],
+    )
+    def test_invalidSearchRequest_shouldRaise(self, data: str):
+        with pytest.raises(Exception):
+            DistributedMessage.deserialize_request(bytes.fromhex(data))
+
+
+class TestDistributedApplicationMessage:
+    @pytest.mark.parametrize(
+        'payload',
+        [
+            b'',
+            # Not a valid string
+            b'\xff\xfe\x00\xe9',
+            # Same as a search request
+            bytes.fromhex('050000007573657230d2040000050000005175657279'),
+        ],
+    )
+    @pytest.mark.parametrize('code', [0, 0x30, 0x3100, 0xFFFFFFFF])
+    @pytest.mark.parametrize('packed', [False, True])
+    def test_unknownCode_shouldKeepPayload(self, code: int, payload: bytes, packed: bool):
+        content = b'\x03' + code.to_bytes(4, 'little') + payload
+        data = len(content).to_bytes(4, 'little') + content
+        received = data
+        if packed:
+            received = (len(content) + 4).to_bytes(4, 'little') + bytes.fromhex('5d000000') + content
+
+        message = DistributedMessage.deserialize_request(received)
+
+        assert message == DistributedApplicationMessage.Request(code=code, payload=payload)
+        assert message.serialize() == data
 
 
 class TestDistributedBranchLevel:
@@ -3655,17 +3714,37 @@ class TestDistributedChildDepth:
 class TestDistributedServerSearchRequest:
     def test_DistributedServerSearchRequest_Request_serialize(self):
         message = DistributedServerSearchRequest.Request(
-            distributed_code=3, unknown=0, username='user0', ticket=1234, query='Query'
+            distributed_code=3, code=0, username='user0', ticket=1234, query='Query'
         )
         data = bytes.fromhex('1f0000005d0000000300000000050000007573657230d2040000050000005175657279')
         assert message.serialize() == data
 
     def test_DistributedServerSearchRequest_Request_deserialize(self):
         message = DistributedServerSearchRequest.Request(
-            distributed_code=3, unknown=0, username='user0', ticket=1234, query='Query'
+            distributed_code=3, code=0, username='user0', ticket=1234, query='Query'
         )
         data = bytes.fromhex('1f0000005d0000000300000000050000007573657230d2040000050000005175657279')
         assert DistributedServerSearchRequest.Request.deserialize(0, data) == message
+
+    def test_DistributedServerSearchRequest_Request_deserializeRequest(self):
+        message = DistributedServerSearchRequest.Request(3, 0x31, 'user0', 1234, 'Query')
+        assert DistributedMessage.deserialize_request(message.serialize()) == message
+
+    @pytest.mark.parametrize(
+        'content',
+        [
+            # Other message
+            '5d0000000401000000',
+            # Same contents as a search request
+            '5d0000000431000000050000007573657230d2040000050000005175657279',
+            # Packed twice
+            '5d0000005d0000000331000000050000007573657230d2040000050000005175657279',
+        ],
+    )
+    def test_otherMessageInside_shouldRaise(self, content: str):
+        data = bytes.fromhex(content)
+        with pytest.raises(UnknownMessageError):
+            DistributedMessage.deserialize_request(len(data).to_bytes(4, 'little') + data)
 
 
 class TestDistributedBroadcast:

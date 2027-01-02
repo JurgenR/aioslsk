@@ -52,6 +52,9 @@ from .primitives import (
 
 logger = logging.getLogger(__name__)
 
+SEARCH_APPLICATION_CODE: int = 0x31
+"""Application code of a distributed message that contains a search request"""
+
 
 class ServerMessage:
     """Class for identifying server messages"""
@@ -114,7 +117,17 @@ class DistributedMessage:
 
     @classmethod
     def deserialize_request(cls, message: bytes):
+        """Deserializes a distributed message. Messages with an application code
+        that is not a search request are returned as a
+        :class:`.DistributedApplicationMessage`
+        """
         _, msg_id = uint8.deserialize(4, message)
+
+        if msg_id == DistributedSearchRequest.Request.MESSAGE_ID:
+            return _deserialize_application_message(message)
+
+        if msg_id == DistributedServerSearchRequest.Request.MESSAGE_ID:
+            return _deserialize_packed_message(message)
 
         for msg_class in cls.__subclasses__():
             request_cls = getattr(msg_class, 'Request', None)
@@ -1195,8 +1208,10 @@ class ExactFileSearch(ServerMessage):
     """Used by older clients but doesn't return anything. The ``pathname`` is
     optional but is still required to be sent
 
-    For the message sending: The first 4 parameters are verified, the meaning
-    of the final 5 bytes is unknown
+    For the message sending: The first 4 parameters are verified. The
+    ``checksum`` is probably a checksum of the file, older clients used that
+    name for it. ``firewalled`` probably tells whether we are unable to accept
+    incoming connections
 
     For the message receiving: message is never seen and is based on other
     documentation (PySlsk)
@@ -1212,7 +1227,7 @@ class ExactFileSearch(ServerMessage):
         pathname: str = field(metadata={'type': string})
         filesize: int = field(metadata={'type': uint64})
         checksum: int = field(metadata={'type': uint32})
-        unknown: int = field(metadata={'type': uint8})
+        firewalled: bool = field(metadata={'type': boolean})
 
     @dataclass(order=True, slots=True)
     class Response(MessageDataclass):
@@ -1515,12 +1530,13 @@ class SerializedDistributedMessage(bytes):
 
 class EmbeddedDistributedMessage(ServerMessage):
     """Distributed message sent by the server to the branch root. The branch
-    root handles the message itself and passes it on to its children. The only
-    message the server is known to send is :ref:`DistributedSearchRequest`
+    root handles the message itself and passes it on to its children. This can
+    be any distributed message, but the only one the server is known to send is
+    the :ref:`DistributedSearchRequest`
 
-    The ``distrib_message`` contains the distributed message, starting from the
-    message code. The length of the distributed message is not included and
-    should be added before passing it on
+    The ``distrib_message`` contains the code of the distributed message
+    followed by its contents. The length of the distributed message is not
+    included and should be added before passing it on
 
     :status: USED
     """
@@ -3022,7 +3038,15 @@ class DistributedDirectMessage(DistributedMessage):
 
 
 class DistributedSearchRequest(DistributedMessage):
-    """Search request coming from the parent
+    """Search request that is distributed through the network, received from the
+    parent. This is the :ref:`DistributedApplicationMessage` with application
+    code 49
+
+    * ``code`` : Application code, 49 (0x31) identifies a search request.
+      Currently this is the only value that is known to be supported
+    * ``username`` : Username of the user performing the search
+    * ``ticket`` : Search ticket
+    * ``query`` : Search query
 
     :status: USED
     """
@@ -3030,11 +3054,40 @@ class DistributedSearchRequest(DistributedMessage):
     @dataclass(order=True, slots=True)
     class Request(MessageDataclass):
         MESSAGE_ID = uint8(0x03)
-        # Should always be 0x31
-        unknown: int = field(metadata={'type': uint32})
+        code: int = field(metadata={'type': uint32})
         username: str = field(metadata={'type': string})
         ticket: int = field(metadata={'type': uint32})
         query: str = field(metadata={'type': string})
+
+        @property
+        def unknown(self) -> int:
+            """Previous name of ``code``"""
+            return self.code
+
+
+class DistributedApplicationMessage:
+    """Distributes an application message through the distributed network. The
+    application code is not the same as the message code: it tells how the
+    ``payload`` should be interpreted
+
+    * ``code`` : Application code. The only known value used in this message is
+      49 (0x31), this is the :ref:`DistributedSearchRequest`
+    * ``payload`` : Contents of the message, depends on the ``code``
+
+    Messages with an unrecognized application code should be passed on without
+    interpreting the ``payload``. The library uses this class for those messages
+
+    :status: UNKNOWN
+    """
+
+    # Does not inherit from DistributedMessage because the message code is not
+    # enough to recognize it, DistributedMessage.deserialize_request
+    # looks at the application code
+    @dataclass(order=True, slots=True)
+    class Request(MessageDataclass):
+        MESSAGE_ID = uint8(0x03)
+        code: int = field(metadata={'type': uint32})
+        payload: bytes = field(default=b'', metadata={'type': rawbytes})
 
 
 class DistributedBranchLevel(DistributedMessage):
@@ -3107,11 +3160,22 @@ class DistributedChildDepth(DistributedMessage):
 
 
 class DistributedServerSearchRequest(DistributedMessage):
-    """Deprecated message that was used to circumvent a bug in the SoulSeek
-    client: the branch root used to pass the EmbeddedDistributedMessage as-is to
-    all its children instead of unpacking it first; meaning we used to get this
-    message if we were at level 1. If we get this message we should translate it
-    to a proper DistributedSearchRequest message
+    """Legacy form of a distributed message that is embedded in a message from
+    the server. Due to a bug in older versions of SoulSeekQt the branch root
+    passed on the :ref:`EmbeddedDistributedMessage` as-is to its children
+    instead of extracting the distributed message. It should be extracted before
+    passing it on
+
+    The embedded message is not necessarily a search request, this depends on:
+
+    * ``distributed_code`` : Code of the embedded distributed message
+    * ``code`` : If the ``distributed_code`` is 3, the application code
+      described in :ref:`DistributedApplicationMessage`
+
+    The parameters below are the ones of a search request (3 and 49). The
+    library passes on messages with another application code as a
+    :ref:`DistributedApplicationMessage`, embedded messages with another
+    ``distributed_code`` are not supported and ignored
 
     :status: DEPRECATED
     """
@@ -3120,7 +3184,46 @@ class DistributedServerSearchRequest(DistributedMessage):
     class Request(MessageDataclass):
         MESSAGE_ID = uint32(0x5D)
         distributed_code: int = field(metadata={'type': uint8})
-        unknown: int = field(metadata={'type': uint32})
+        code: int = field(metadata={'type': uint32})
         username: str = field(metadata={'type': string})
         ticket: int = field(metadata={'type': uint32})
         query: str = field(metadata={'type': string})
+
+        @property
+        def unknown(self) -> int:
+            """Previous name of ``code``"""
+            return self.code
+
+
+def _has_search_request(message: bytes) -> bool:
+    """Whether the application code of a serialized distributed message is the
+    one of a search request
+    """
+    _, code = uint32.deserialize(5, message)
+    return code == SEARCH_APPLICATION_CODE
+
+
+def _deserialize_application_message(
+    message: bytes,
+) -> DistributedSearchRequest.Request | DistributedApplicationMessage.Request:
+    if _has_search_request(message):
+        return DistributedSearchRequest.Request.deserialize(0, message)
+
+    return DistributedApplicationMessage.Request.deserialize(0, message)
+
+
+def _deserialize_packed_message(
+    message: bytes,
+) -> DistributedServerSearchRequest.Request | DistributedApplicationMessage.Request:
+    """Deserializes a message from the server that a parent passed on without
+    unpacking it. Only messages with an application code are supported
+    """
+    embedded = EmbeddedDistributedMessage.Response.deserialize(0, message).to_distributed_message()
+    _, msg_id = uint8.deserialize(4, embedded)
+    if msg_id != DistributedSearchRequest.Request.MESSAGE_ID:
+        raise UnknownMessageError(msg_id, message, "Unknown embedded distributed message")
+
+    if _has_search_request(embedded):
+        return DistributedServerSearchRequest.Request.deserialize(0, message)
+
+    return DistributedApplicationMessage.Request.deserialize(0, embedded)

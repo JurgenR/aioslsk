@@ -308,8 +308,9 @@ clients do not send the :ref:`DistributedBranchRoot` if the branch level is zero
 itself is the branch root.
 
 These values are only remembered. The first potential parent that sends a search request
-(:ref:`DistributedSearchRequest`) is selected to be the parent: a peer that does not receive search
-requests itself has nothing to pass on. The other potential parents are disconnected and the following
+(:ref:`DistributedSearchRequest`, application code 49) is selected to be the parent: a peer that does not
+receive search requests itself has nothing to pass on. In SoulSeekQt, distributed application messages with
+an unrecognized application code do not select a parent. The other potential parents are disconnected and the following
 messages are then send to the server to let it know where we are in the hierarchy:
 
 * :ref:`BranchLevel` : BranchLevel from the parent + 1
@@ -326,7 +327,8 @@ will send us search requests.
 
 .. note::
    SoulSeekQt checks every 30 seconds when it last received a search request and disconnects the
-   parent if this is more than 60 seconds ago. Branch values do not count
+   parent if this is more than 60 seconds ago. Branch values and distributed application messages with an
+   unrecognized application code do not count as search activity
 
 .. note::
    SoulSeekQt 2018.11.16 does not send the :ref:`DistributedBranchRoot` if its branch level is zero,
@@ -447,27 +449,87 @@ none of the remaining children have advertised a depth
    server and was not found to send it to its parent
 
 
-Searches on the distributed network
+Messages on the distributed network
 -----------------------------------
 
-The branch root (level = 0) receives searches from the server in the form of an
-:ref:`EmbeddedDistributedMessage`: a distributed message, in this case a
-:ref:`DistributedSearchRequest`, inside of a server message. The branch root should pass on the
-distributed message as-is to all its children, and they pass it on as-is to their children. Clients
-should not decode and encode the message before passing it on: the username and query are not always
-encoded in UTF-8, and the results can't be delivered if the username changes. It is up to the peer
-to perform the query on the local filesystem and report the results to the peer making the query.
-This includes the searches made by the branch root itself: its children only receive those
-from the branch root
+The branch root (level = 0) receives distributed messages from the server in the form of an
+:ref:`EmbeddedDistributedMessage`. The branch root extracts the distributed message and passes it on to
+its children
+
+Peers that receive a distributed application message from their parent pass it on to their children,
+also when they do not recognize the application code. An application message starts with two codes, all
+integers are little-endian:
+
++----------+---------------------------------------------+
+|   Type   |                    Field                    |
++==========+=============================================+
+| uint32   | message length, excluding the length itself |
++----------+---------------------------------------------+
+| uint8    | distributed message code (3)                |
++----------+---------------------------------------------+
+| uint32   | application code                            |
++----------+---------------------------------------------+
+| rawbytes | application payload                         |
++----------+---------------------------------------------+
+
+The application code tells how the payload should be interpreted. **Currently 49 (0x31), a search
+request, is the only application code that is known to be supported** in this message, no others have
+been confirmed
+
+Clients should preserve the original contents when passing on a message. Decoding and encoding it again
+can change the contents, for example when the strings are not encoded in UTF-8. For a search request the
+results can't be delivered if the username changes
 
 .. note::
-   Older versions of SoulSeekQt pass on the whole :ref:`EmbeddedDistributedMessage` instead of the
-   distributed message inside of it. In the library this is implemented as the
-   :ref:`DistributedServerSearchRequest` and is still handled
+   The server can embed any distributed message in an :ref:`EmbeddedDistributedMessage`, but search
+   requests are the only messages that are currently known to be distributed this way
 
 .. note::
-   The server could send any distributed message this way, but it is only known to send
-   :ref:`DistributedSearchRequest`
+   Due to a bug in older versions of SoulSeekQt, the branch root passed on the entire
+   :ref:`EmbeddedDistributedMessage` instead of extracting the distributed message. This is the
+   :ref:`DistributedServerSearchRequest`. The implementation still handles it if there is an application
+   message inside, other messages are ignored
+
+.. note::
+   Application codes were already used in older versions of SoulSeek: versions 136b through 139 used them
+   inside of the :ref:`DistributedBroadcast` and :ref:`DistributedDirectMessage`, which list the known
+   values. Code 49 was kept when the current message was introduced
+
+
+Search requests
+~~~~~~~~~~~~~~~
+
+Search requests are distributed using the :ref:`DistributedSearchRequest`, the application message with
+code 49. The payload consists of:
+
++--------+---------------+
+|  Type  |     Field     |
++========+===============+
+| string | username      |
++--------+---------------+
+| uint32 | search ticket |
++--------+---------------+
+| string | search query  |
++--------+---------------+
+
+Each peer performs the search on its own shared files and sends the results directly to the user
+performing the search. This includes the searches made by the branch root itself: its children only
+receive those from the branch root
+
+
+Unrecognized application codes
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A message with another application code is passed on, but its payload is not processed as a search
+request. It does not make the sender our parent and does not count as search activity of the parent
+
+In the library this is the :ref:`DistributedApplicationMessage`. Just like search requests, they are only
+accepted from the server and the parent. While there is no parent they are also passed on when they
+come from a potential parent whose branch values are known, without selecting it as parent
+
+.. note::
+   Unlike SoulSeekQt, some older clients (140, 152, 156 and 157 were checked) also counted messages with
+   an unrecognized application code as search activity
 
 
 Transfer Flows

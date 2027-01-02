@@ -10,7 +10,9 @@ from sphinx.util.docutils import switch_source_input
 from sphinx.util.docutils import SphinxDirective
 from sphinx.util.typing import ExtensionMetadata
 from aioslsk.protocol.messages import (
+    DistributedApplicationMessage,
     DistributedMessage,
+    DistributedSearchRequest,
     PeerInitializationMessage,
     PeerMessage,
     ServerMessage
@@ -142,10 +144,13 @@ class ServerMessagesDirective(SphinxDirective):
 class _PeerMessagesDirectiveBase(SphinxDirective):
     BASE_MESSAGE_CLS = None
 
+    def _get_message_types(self) -> list[type]:
+        return self.BASE_MESSAGE_CLS.__subclasses__()
+
     def run(self) -> list[nodes.Node]:
         sections = []
 
-        for message_type in self.BASE_MESSAGE_CLS.__subclasses__():
+        for message_type in self._get_message_types():
             message_code = _find_message_code(message_type)
 
             target, section = _create_message_section(
@@ -183,6 +188,14 @@ class PeerMessagesDirective(_PeerMessagesDirectiveBase):
 
 class DistributedMessagesDirective(_PeerMessagesDirectiveBase):
     BASE_MESSAGE_CLS = DistributedMessage
+
+    def _get_message_types(self) -> list[type]:
+        # Has the same message code as the search request and is not a subclass
+        # of the base class
+        message_types = super()._get_message_types()
+        index = message_types.index(DistributedSearchRequest)
+        message_types.insert(index + 1, DistributedApplicationMessage)
+        return message_types
 
 
 def _get_optional_text(field) -> str:
