@@ -24,6 +24,7 @@ SAVE_INPUT = 'import pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(sys.std
 """A player that writes what it gets to a file"""
 HAS_TKINTER = find_spec('_tkinter') is not None
 """Some systems have tkinter in a package of its own, which may not be there"""
+WINDOW_ATTEMPTS = 3
 
 
 def load(world: World, name: str) -> dict[str, Any]:
@@ -160,7 +161,17 @@ async def opened_window(world: World) -> AsyncIterator[Any]:
 
     class KeptWindow(names['Window']):
         def __init__(self, *args: object) -> None:
-            super().__init__(*args)
+            for attempt in range(1, WINDOW_ATTEMPTS + 1):
+                try:
+                    super().__init__(*args)
+                    break
+
+                except names['tk'].TclError as exc:
+                    # The Windows machines of the CI cannot always read this
+                    # file of Python, also when an earlier window could
+                    if 'init.tcl' not in str(exc) or attempt == WINDOW_ATTEMPTS:
+                        raise
+
             windows.append(self)
 
     names['Window'] = KeptWindow
